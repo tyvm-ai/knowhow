@@ -233,7 +233,7 @@ describe("M0 SDK: clipboard", () => {
       setTimeout(() => { svc._state.clipboard = "ITEM TEXT"; }, 30);
     };
     const result = await start(
-      `const t = await sdk.copySelection({ timeoutMs: 500 }); sdk.log({ t });`,
+      `const t = await sdk.copySelection({ timeoutMs: 500, holdMs: 0 }); sdk.log({ t });`,
       svc
     ).promise;
     expect(logsOf(result)).toContainEqual({ t: "ITEM TEXT" });
@@ -245,7 +245,7 @@ describe("M0 SDK: clipboard", () => {
   test("copySelection returns null on timeout and still restores", async () => {
     const svc = makeSvc();
     const result = await start(
-      `const t = await sdk.copySelection({ timeoutMs: 80, chord: ["alt", "c"] }); sdk.log({ t });`,
+      `const t = await sdk.copySelection({ timeoutMs: 80, chord: ["alt", "c"], holdMs: 0 }); sdk.log({ t });`,
       svc
     ).promise;
     expect(logsOf(result)).toContainEqual({ t: null });
@@ -253,10 +253,31 @@ describe("M0 SDK: clipboard", () => {
     expect(svc._state.hotkeys).toEqual([["alt", "c"]]);
   });
 
+  test("copySelection holds each chord key by default (games miss instant chords)", async () => {
+    const svc = makeSvc();
+    const times = [];
+    svc.keyDown = async (k) => { svc._state.keyDowns.push(k); times.push(Date.now()); };
+    svc.keyUp = async (k) => {
+      svc._state.keyUps.push(k);
+      times.push(Date.now());
+      if (k === "c") svc._state.clipboard = "HELD ITEM";
+    };
+    const result = await start(
+      `const t = await sdk.copySelection({ timeoutMs: 500, chord: ["alt", "c"] }); sdk.log({ t });`,
+      svc
+    ).promise;
+    expect(logsOf(result)).toContainEqual({ t: "HELD ITEM" });
+    expect(svc._state.hotkeys).toEqual([]);
+    expect(svc._state.keyDowns).toEqual(["alt", "c"]);
+    expect(svc._state.keyUps).toEqual(["c", "alt"]);
+    // c is held ~50 ms before release
+    expect(times[2] - times[1]).toBeGreaterThanOrEqual(40);
+  });
+
   test("copySelection restore:false leaves the copied text", async () => {
     const svc = makeSvc();
     svc.hotkey = async () => { svc._state.clipboard = "COPIED"; };
-    await start(`await sdk.copySelection({ restore: false });`, svc).promise;
+    await start(`await sdk.copySelection({ restore: false, holdMs: 0 });`, svc).promise;
     expect(svc._state.clipboard).toBe("COPIED");
   });
 

@@ -29,6 +29,96 @@ import {
 import * as hostOps from "../host/hostOps";
 import { AUTOMATION_SDK_EXTENSION, AutomationSdkExtension } from "../automationExtensions";
 
+/** Build a data URL whose MIME type matches the actual image bytes. */
+export function imageDataUrl(buf: Buffer): string {
+  let mime = "image/png";
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) mime = "image/jpeg";
+  else if (buf.length >= 4 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) mime = "image/gif";
+  else if (buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") mime = "image/webp";
+  return `data:${mime};base64,${buf.toString("base64")}`;
+}
+
+// ── model-facing image encoding ────────────────────────────────────────────
+//
+// Every screenshot returned to the model is re-sent on every later turn of the
+// conversation, so its byte size compounds. A 1728x1084 PNG window capture is
+// ~3.5 MB (~4.6 MB base64); the same pixels as JPEG are a small fraction of
+// that and cost the same number of tokens (tokens depend on pixel dimensions,
+// not bytes). Default to JPEG and let the agent opt into PNG, a smaller scale,
+// or a sub-region when it needs to.
+
+export type ModelImageFormat = "jpeg" | "png";
+export const DEFAULT_SCREENSHOT_FORMAT: ModelImageFormat = "jpeg";
+export const DEFAULT_JPEG_QUALITY = 80;
+/**
+ * Anthropic downsamples images whose long edge exceeds ~1568 px before the
+ * model sees them, so pixel positions read off a larger image no longer match
+ * the reported scale. Surface a warning instead of silently mis-aiming.
+ */
+export const MODEL_MAX_IMAGE_EDGE = 1568;
+
+export interface ModelImageOptions {
+  format: ModelImageFormat;
+  quality: number;
+}
+
+export function resolveImageOptions(format?: string, quality?: number): ModelImageOptions {
+  if (format !== undefined && format !== null && format !== "jpeg" && format !== "png")
+    throw new Error(`Screenshot format must be "jpeg" or "png" (got ${JSON.stringify(format)})`);
+  if (quality !== undefined && quality !== null && (!Number.isFinite(quality) || quality < 1 || quality > 100))
+    throw new Error(`Screenshot quality must be between 1 and 100 (got ${quality})`);
+  return {
+    format: (format as ModelImageFormat) || DEFAULT_SCREENSHOT_FORMAT,
+    quality: Math.round(quality ?? DEFAULT_JPEG_QUALITY),
+  };
+}
+
+/** Validate an output downscale factor: (0, 1], default 1 (native 1:1 pixels). */
+export function resolveOutputScale(scale?: number): number {
+  if (scale === undefined || scale === null) return 1;
+  if (!Number.isFinite(scale) || scale <= 0 || scale > 1)
+    throw new Error(`Screenshot scale must be greater than 0 and at most 1 (got ${scale})`);
+  return scale;
+}
+
+function isJpeg(buf: Buffer): boolean {
+  return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+}
+
+function isPng(buf: Buffer): boolean {
+  return buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+}
+
+/**
+ * Ensure the image handed to the model is in the requested format. Buffers
+ * already in that format pass through untouched (no double JPEG compression).
+ * JPEG uses 4:4:4 chroma so small coloured UI text stays legible.
+ */
+export async function encodeForModel(buf: Buffer, image: ModelImageOptions): Promise<Buffer> {
+  if (image.format === "jpeg" ? isJpeg(buf) : isPng(buf)) return buf;
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const sharp = require("sharp");
+  const pipeline = sharp(buf);
+  return image.format === "jpeg"
+    ? pipeline.flatten({ background: "#ffffff" }).jpeg({ quality: image.quality, chromaSubsampling: "4:4:4" }).toBuffer()
+    : pipeline.png().toBuffer();
+}
+
+/** Size/format facts appended to screenshot metadata so the agent can budget. */
+export function imageBudgetInfo(buf: Buffer, width: number, height: number): Record<string, unknown> {
+  const info: Record<string, unknown> = {
+    imageFormat: isJpeg(buf) ? "jpeg" : isPng(buf) ? "png" : "unknown",
+    imageBytes: buf.length,
+  };
+  if (Math.max(width, height) > MODEL_MAX_IMAGE_EDGE) {
+    info.sizeWarning =
+      `Long edge ${Math.max(width, height)}px exceeds ${MODEL_MAX_IMAGE_EDGE}px; some models downsample it, so ` +
+      "pixel positions read off this image may not match scaleX/scaleY. For precise aiming capture a smaller region " +
+      "(or use tiles); for a layout overview pass scale (e.g. 0.5).";
+  }
+  return info;
+}
+
 /**
  * Resolve the ComputerUse service from the bound ToolsService context.
  *
@@ -82,7 +172,9 @@ export async function computerUseScreenshot(
   scale?: number,
   grid?: boolean,
   crosshair?: { x: number; y: number },
-  out?: string
+  out?: string,
+  format?: ModelImageFormat,
+  quality?: number
 ): Promise<
   | (
       | { type: "text"; text: string }
@@ -91,10 +183,15 @@ export async function computerUseScreenshot(
   | string
 > {
   const svc = getService(this) as any;
+  const image = resolveImageOptions(format, quality);
   const opts: any = {};
   if (displayId !== undefined) opts.displayId = displayId;
   if (region) opts.region = region;
   if (scale !== undefined) opts.captureScale = scale;
+  // Capture losslessly and encode once at the end so quality/format apply
+  // without double compression. Files written via `out` keep the service's
+  // configured format.
+  if (!out) opts.format = "png";
 
   let buf: Buffer;
   try {
@@ -119,7 +216,6 @@ export async function computerUseScreenshot(
     return `Wrote screenshot to ${out} (${buf.length} bytes)`;
   }
 
-  const b64 = buf.toString("base64");
   // Attach an explicit image->desktop coordinate mapping so the agent never has
   // to GUESS the downscale factor. The returned image may be smaller than the
   // captured desktop/region (the configured screenshotScale, e.g. 0.5 on 4K,
@@ -130,6 +226,7 @@ export async function computerUseScreenshot(
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const sharp = require("sharp");
   const meta = await sharp(buf).metadata();
+  buf = await encodeForModel(buf, image);
     const outW = meta.width || 0;
     const outH = meta.height || 0;
     // The captured desktop-space size this image represents: the requested
@@ -156,6 +253,7 @@ export async function computerUseScreenshot(
       imageHeight: outH,
       scaleX: Number(scaleX.toFixed(4)),
       scaleY: Number(scaleY.toFixed(4)),
+      ...imageBudgetInfo(buf, outW, outH),
       note:
         "This image is downscaled by scaleX/scaleY. Multiply an image pixel by 1/scale (and add regionX/regionY) to get the absolute desktop coordinate to pass to clickAt. If grid=true, the printed grid labels are ALREADY these desktop coordinates — read them directly.",
   });
@@ -167,16 +265,17 @@ export async function computerUseScreenshot(
   if (mappingText) parts.push({ type: "text", text: mappingText });
   parts.push({
     type: "image_url",
-    image_url: { url: `data:image/jpeg;base64,${b64}` },
+    image_url: { url: imageDataUrl(buf) },
   });
   return parts;
 }
 
 /** Capture a verified window as a row-major set of native-resolution tiles. */
 export async function computerUseScreenshotWindowTiles(
-  this: ToolsService, windowId: number, columns = 2, rows = 2
+  this: ToolsService, windowId: number, columns = 2, rows = 2, format?: ModelImageFormat, quality?: number
 ): Promise<(TextPart | ImagePart)[]> {
   const service = getService(this) as any;
+  const image = resolveImageOptions(format, quality);
   if (!Number.isInteger(columns) || !Number.isInteger(rows) || columns < 1 || rows < 1 || columns > 8 || rows > 8)
     throw new Error("Tile columns and rows must be integers between 1 and 8");
   const listed = (await service.listWindows()).find((candidate: any) => candidate.id === windowId);
@@ -205,7 +304,8 @@ export async function computerUseScreenshotWindowTiles(
     const bottom = Math.floor(bounds.height * (row + 1) / rows);
     const region = { x: bounds.x + left, y: bounds.y + top, width: right - left, height: bottom - top };
     if (region.width < 1 || region.height < 1) throw new Error("Window is too small for requested tile grid");
-    const buf = await service.screenshot({ displayId: display.id, region, captureScale: 1, scale: 1 });
+    const captured = await service.screenshot({ displayId: display.id, region, captureScale: 1, scale: 1, format: "png" });
+    const buf = await encodeForModel(captured, image);
     const meta = await sharp(buf).metadata();
     tiles.push({ order: tiles.length, row, column: col, windowId, windowTitle: current.title, application: current.app,
       displayId: display.id, displayBounds: display.bounds, absoluteBounds: region, absoluteDesktopBounds: region,
@@ -213,7 +313,7 @@ export async function computerUseScreenshotWindowTiles(
       imageWidth: meta.width, imageHeight: meta.height, imageDimensions: { width: meta.width, height: meta.height },
       scaleX: (meta.width || 0) / region.width, scaleY: (meta.height || 0) / region.height,
       imageScale: { x: (meta.width || 0) / region.width, y: (meta.height || 0) / region.height } });
-    parts.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${buf.toString("base64")}` } });
+    parts.push({ type: "image_url", image_url: { url: imageDataUrl(buf) } });
   }
   parts.unshift({ type: "text", text: JSON.stringify({ windowId, windowBounds: bounds, windowTitle: current.title, application: current.app,
     displayId: display.id, displayBounds: display.bounds, columns, rows, tileCount: tiles.length, tiles }) });
@@ -223,18 +323,37 @@ export async function computerUseScreenshotWindowTiles(
 export async function computerUseScreenshotWindow(
   this: ToolsService,
   windowId: number,
-  grid?: boolean
+  grid?: boolean,
+  region?: { x: number; y: number; width: number; height: number },
+  scale?: number,
+  format?: ModelImageFormat,
+  quality?: number
 ): Promise<({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } })[]> {
   const service = getService(this) as ComputerService;
+  // Validate cheap arguments before focusing anything.
+  resolveImageOptions(format, quality);
+  resolveOutputScale(scale);
   const window = (await service.listWindows()).find(candidate => candidate.id === windowId);
   if (!window?.bounds) throw new Error(`Unknown, stale, or unbounded window ID: ${windowId}`);
+  let capture = window.bounds;
+  if (region) {
+    const { x: rx, y: ry, width: rw, height: rh } = region;
+    const { width: ww, height: wh } = window.bounds;
+    if (![rx, ry, rw, rh].every(Number.isFinite) || rx < 0 || ry < 0 || rw < 2 || rh < 2 ||
+      rx + rw > ww || ry + rh > wh)
+      throw new Error(
+        `Window-relative region ${JSON.stringify(region)} must be at least 2x2 and lie inside the ${ww}x${wh} window`
+      );
+    capture = { x: window.bounds.x + rx, y: window.bounds.y + ry, width: rw, height: rh };
+  }
   if (!(await service.focusWindowById(windowId))) throw new Error(`Could not focus window ID ${windowId}`);
   await requireExpectedWindow(service, undefined, windowId);
-  const { x, y, width, height } = window.bounds;
-  const parts = await computerUseScreenshotRegion.call(this, x, y, width, height, undefined, grid);
+  const { x, y, width, height } = capture;
+  const parts = await computerUseScreenshotRegion.call(this, x, y, width, height, undefined, grid, scale, format, quality);
   const metadata = JSON.parse((parts[0] as { type: "text"; text: string }).text);
   metadata.windowId = windowId;
   metadata.windowBounds = window.bounds;
+  if (region) metadata.windowRelativeRegion = region;
   metadata.windowTitle = window.title;
   metadata.application = window.app;
   (parts[0] as { type: "text"; text: string }).text = JSON.stringify(metadata);
@@ -248,7 +367,10 @@ export async function computerUseScreenshotRegion(
   width: number,
   height: number,
   displayId?: number,
-  grid?: boolean
+  grid?: boolean,
+  scale?: number,
+  format?: ModelImageFormat,
+  quality?: number
 ): Promise<
   (
     | { type: "text"; text: string }
@@ -258,6 +380,8 @@ export async function computerUseScreenshotRegion(
   const svc = getService(this) as any;
   if (![x, y, width, height].every(Number.isFinite) || width < 2 || height < 2)
     throw new Error("Screenshot region must use finite coordinates and dimensions of at least 2x2");
+  const image = resolveImageOptions(format, quality);
+  const outputScale = resolveOutputScale(scale);
   const displays = await svc.getDisplays();
   const containingDisplay = displays.find((display: any) => {
     const bounds = display.bounds;
@@ -273,11 +397,14 @@ export async function computerUseScreenshotRegion(
   // Region captures are already bounded and are primarily used for aiming.
   // Keep them at 1:1 desktop pixels so image coordinates remain directly
   // usable as desktop coordinates instead of silently applying the service's
-  // bandwidth-oriented default downscale.
+  // bandwidth-oriented default downscale. Capture losslessly (PNG) so the
+  // single final encode below is the only lossy step; an explicit `scale` is
+  // applied there and reported in scaleX/scaleY.
   const opts: any = {
     region: { x, y, width, height },
     captureScale: 1,
     scale: 1,
+    format: "png",
   };
   if (displayId !== undefined) opts.displayId = displayId;
   let buf: Buffer;
@@ -317,8 +444,19 @@ export async function computerUseScreenshotRegion(
         "the capture was clipped or scaled unexpectedly"
       );
     }
-    const scaleX = outW / width;
-    const scaleY = outH / height;
+    // Final (and only lossy) encode: optional agent-requested downscale plus
+    // the requested model format. Grid labels drawn above stay in desktop
+    // coordinates, so they remain correct after downscaling.
+    let imgW = outW;
+    let imgH = outH;
+    if (outputScale < 1) {
+      imgW = Math.max(1, Math.round(outW * outputScale));
+      imgH = Math.max(1, Math.round(outH * outputScale));
+      buf = await sharp(buf).resize(imgW, imgH).png().toBuffer();
+    }
+    buf = await encodeForModel(buf, image);
+    const scaleX = imgW / width;
+    const scaleY = imgH / height;
     mappingText = JSON.stringify({
       coordinateMapping:
         "desktopX = regionX + imageX / scaleX; desktopY = regionY + imageY / scaleY",
@@ -328,18 +466,22 @@ export async function computerUseScreenshotRegion(
       actualCapturedRegion: { x, y, width: outW, height: outH },
       displayId: containingDisplay.id,
       clipped: false,
-      imageWidth: outW,
-      imageHeight: outH,
+      imageWidth: imgW,
+      imageHeight: imgH,
       scaleX: Number(scaleX.toFixed(4)),
       scaleY: Number(scaleY.toFixed(4)),
-      note:
-        "Pass the resulting desktop x/y directly to clickAt. Do not add any extra offset or scale. If grid=true, the printed grid labels are already these desktop coordinates.",
+      ...imageBudgetInfo(buf, imgW, imgH),
+      note: outputScale < 1
+        ? "This image is downscaled: divide an image pixel by scaleX/scaleY and add regionX/regionY to get the desktop coordinate for clickAt. For precise aiming, re-capture a small region at scale 1. If grid=true, the printed grid labels are already desktop coordinates."
+        : "Pass the resulting desktop x/y directly to clickAt. Do not add any extra offset or scale. If grid=true, the printed grid labels are already these desktop coordinates.",
     });
   } catch (error) {
     // Geometry mismatches are unsafe to aim from; never disguise them as a
     // successful image-only response.
     if (error instanceof Error && error.message.startsWith("Invalid region capture:"))
       throw error;
+    // A downscaled image without its mapping would make the agent mis-aim.
+    if (outputScale < 1) throw error;
     // sharp is optional; fall back to image-only if metadata can't be read.
   }
   const parts: (
@@ -347,10 +489,9 @@ export async function computerUseScreenshotRegion(
     | { type: "image_url"; image_url: { url: string } }
   )[] = [];
   if (mappingText) parts.push({ type: "text", text: mappingText });
-  const b64 = buf.toString("base64");
   parts.push({
     type: "image_url",
-    image_url: { url: `data:image/jpeg;base64,${b64}` },
+    image_url: { url: imageDataUrl(buf) },
   });
   return parts;
 }

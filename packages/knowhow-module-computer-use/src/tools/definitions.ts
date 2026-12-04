@@ -7,6 +7,18 @@ const noArgs = {
   required: [] as string[],
 };
 
+/** Shared image-budget parameters for screenshot tools (order matters: positional). */
+const imageFormatParam = {
+  type: "string",
+  enum: ["jpeg", "png"],
+  description:
+    "Image encoding (default jpeg). JPEG is several times smaller for the same pixels and token cost; every image is re-sent on each later turn, so prefer it. Use png only when you need lossless pixels (exact colors, tiny text).",
+};
+const imageQualityParam = {
+  type: "number",
+  description: "JPEG quality 1-100 (default 80). Ignored for png.",
+};
+
 export const computerToolDefinitions: Tool[] = [
   {
     type: "function",
@@ -32,13 +44,33 @@ export const computerToolDefinitions: Tool[] = [
     type: "function",
     function: {
       name: "computerUseScreenshotWindow",
-      description: "Focus and capture one exact stable OS window at 1:1 pixels. Returns verified window and coordinate metadata and rejects stale IDs, clipping, or geometry mismatches.",
+      description:
+        "Focus and capture one exact stable OS window (default 1:1 pixels, JPEG). Returns verified window and coordinate metadata (incl. imageBytes) and rejects stale IDs, clipping, or geometry mismatches. " +
+        "Capture only what you need: pass region (window-relative) to look at one panel/tooltip, or scale (e.g. 0.5) for a cheap layout overview, then capture a small region at scale 1 to read text or aim precisely.",
       parameters: {
         type: "object",
         positional: true,
         properties: {
           windowId: { type: "number", description: "Stable ID from computerUseListWindows." },
           grid: { type: "boolean", description: "Overlay absolute desktop coordinate labels." },
+          region: {
+            type: "object",
+            description:
+              "Optional crop RELATIVE TO THE WINDOW's top-left: {x, y, width, height}. Must lie inside the window. Returned coordinate metadata is still absolute desktop coordinates.",
+            properties: {
+              x: { type: "number" },
+              y: { type: "number" },
+              width: { type: "number" },
+              height: { type: "number" },
+            },
+          },
+          scale: {
+            type: "number",
+            description:
+              "Optional output downscale in (0, 1], default 1. The returned scaleX/scaleY tell you how to map image pixels back to desktop coordinates.",
+          },
+          format: imageFormatParam,
+          quality: imageQualityParam,
         },
         required: ["windowId"],
       },
@@ -55,6 +87,8 @@ export const computerToolDefinitions: Tool[] = [
           windowId: { type: "number", description: "Stable ID from computerUseListWindows." },
           columns: { type: "number", description: "Tile columns (default 2, maximum 8)." },
           rows: { type: "number", description: "Tile rows (default 2, maximum 8)." },
+          format: imageFormatParam,
+          quality: imageQualityParam,
         },
         required: ["windowId"],
       },
@@ -116,6 +150,8 @@ export const computerToolDefinitions: Tool[] = [
             description:
               "Optional output file path (png/jpeg). If set, writes to disk and returns a status string instead of the image.",
           },
+          format: imageFormatParam,
+          quality: imageQualityParam,
         },
         required: [],
       },
@@ -217,6 +253,13 @@ export const computerToolDefinitions: Tool[] = [
             description:
               "Overlay a labeled coordinate grid (default false). Labels are absolute desktop coordinates including this region's offset — pass them straight to computerUseClickAt.",
           },
+          scale: {
+            type: "number",
+            description:
+              "Optional output downscale in (0, 1], default 1 (1:1 desktop pixels). Use scale 1 for aiming; the returned scaleX/scaleY map image pixels back to desktop coordinates.",
+          },
+          format: imageFormatParam,
+          quality: imageQualityParam,
         },
         required: ["x", "y", "width", "height"],
       },

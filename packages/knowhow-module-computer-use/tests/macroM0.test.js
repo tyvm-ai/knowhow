@@ -40,7 +40,7 @@ describe("M0 macro steps", () => {
   test("copySelection reports the copied text and restores the clipboard", async () => {
     const svc = makeService();
     const results = await runMacro(svc, [
-      { action: "copySelection", chord: ["alt", "c"], timeoutMs: 300 },
+      { action: "copySelection", chord: ["alt", "c"], timeoutMs: 300, holdMs: 0 },
     ]);
     expect(results).toEqual([{ step: 0, action: "copySelection", ok: true, detail: "SELECTED" }]);
     expect(svc._state.hotkeys).toEqual([["alt", "c"]]);

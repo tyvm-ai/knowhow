@@ -24,6 +24,55 @@ export interface CopySelectionOptions {
   timeoutMs?: number;
   /** Restore the previous clipboard text afterwards. Default true. */
   restore?: boolean;
+  /**
+   * How long each key of the chord is held (ms). Games (e.g. Path of Exile)
+   * poll keyboard state per frame and miss chords whose keys are only held a
+   * few ms, so the chord is pressed key-by-key with this hold. Default 50 ms;
+   * 0 uses the driver's fast native hotkey.
+   */
+  holdMs?: number;
+}
+
+/** Default per-key hold for copySelection chords. */
+export const DEFAULT_COPY_HOLD_MS = 50;
+
+export interface ChordKeys {
+  hotkey(...keys: string[]): Promise<void>;
+  keyDown(key: string): Promise<void>;
+  keyUp(key: string): Promise<void>;
+}
+
+/**
+ * Press `keys` as a chord holding each key for `holdMs` (keyDown in order,
+ * keyUp in reverse; every pressed key is released even on error). Falls back
+ * to the native hotkey when `holdMs <= 0`.
+ */
+export async function pressChordHeld(
+  svc: ChordKeys,
+  keys: string[],
+  holdMs: number = DEFAULT_COPY_HOLD_MS
+): Promise<void> {
+  if (!(holdMs > 0)) {
+    await svc.hotkey(...keys);
+    return;
+  }
+  const down: string[] = [];
+  try {
+    for (const k of keys) {
+      await svc.keyDown(k);
+      down.push(k);
+      await sleep(holdMs);
+    }
+  } finally {
+    for (const k of down.reverse()) {
+      try {
+        await svc.keyUp(k);
+      } catch {
+        /* best-effort release */
+      }
+      await sleep(Math.min(holdMs, 30));
+    }
+  }
 }
 
 export type RunCommand = (

@@ -37,7 +37,7 @@ import {
   WatchScreenOptions,
 } from "./tracking";
 import { analyzeGridFrame, GridVisionOptions, GridVisionResult } from "./gridVision";
-import { ClipboardSnapshot, CopySelectionOptions } from "./clipboard";
+import { ClipboardSnapshot, CopySelectionOptions, pressChordHeld } from "./clipboard";
 import { normalizeKeyName, normalizeKeyNames } from "./keyAliases";
 import { hasWindowSelectors, windowMatches, WindowMatch } from "./windowMatch";
 import { createStore, Store } from "./store";
@@ -2098,7 +2098,7 @@ export class AutomationRunner {
         if (!c) throw new Error("Clipboard is not available from this computer service.");
         return c.copySelection(o, async (keys) => {
           if (!self.canAct()) return;
-          await svc.hotkey(...normalizeKeyNames(keys));
+          await pressChordHeld(svc as any, normalizeKeyNames(keys), o.holdMs);
         });
       },
 

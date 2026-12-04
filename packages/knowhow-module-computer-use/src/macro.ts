@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import { ComputerUseService, MouseButton } from "./contracts";
 import { normalizeKeyName, normalizeKeyNames } from "./keyAliases";
+import { pressChordHeld } from "./clipboard";
 
 export interface AccessibilityTarget {
   /** A fresh ID from an earlier accessibilityElements step in this same run. */
@@ -33,7 +34,7 @@ export type MacroStep =
   | { action: "keyDown"; key: string }
   | { action: "keyUp"; key: string }
   | { action: "clipboardSet"; text: string }
-  | { action: "copySelection"; chord?: string[]; timeoutMs?: number; restore?: boolean }
+  | { action: "copySelection"; chord?: string[]; timeoutMs?: number; restore?: boolean; holdMs?: number }
   | { action: "focus"; match: string }
   | { action: "accessibilityTrusted" }
   | { action: "accessibilityElements"; maxDepth?: number; maxElements?: number; interactiveOnly?: boolean }
@@ -230,7 +231,7 @@ export async function runMacro(
           }
           const text = await anySvc.clipboard.copySelection(
             { chord: step.chord, timeoutMs: step.timeoutMs, restore: step.restore },
-            (chord: string[]) => svc.hotkey(...normalizeKeyNames(chord))
+            (chord: string[]) => pressChordHeld(svc as any, normalizeKeyNames(chord), step.holdMs)
           );
           // A timeout (nothing copied) is a soft failure the macro can see.
           rec(text !== null, text === null ? "timeout: nothing copied" : text);
