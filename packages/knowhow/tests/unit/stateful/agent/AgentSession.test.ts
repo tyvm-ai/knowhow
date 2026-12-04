@@ -149,15 +149,37 @@ describe("AgentSession (fs channel)", () => {
       ],
     ] as any;
     const msgs = buildResumeMessages(threads, 0, "continue please");
-    expect(msgs[0].content).toContain("task");
-    expect(msgs[0].content).toContain("[RESUME CONTEXT]: continue please");
+    // Thread ends with an assistant turn: append a fresh user message
+    // (Anthropic rejects assistant-final requests as "prefill").
+    expect(msgs[0].content).toBe("task");
+    expect(msgs[msgs.length - 1]).toEqual({ role: "user", content: "continue please" });
+
+    // Thread ends with a user turn: the resume prompt is merged into it.
+    const merged = buildResumeMessages([[{ role: "user", content: "task" }]] as any, 0, "continue please");
+    expect(merged).toHaveLength(1);
+    expect(merged[0].content).toContain("[RESUME CONTEXT]: continue please");
+
+    // Rollback leaving a tool result last still ends with a user message.
+    const rolled = buildResumeMessages(
+      [[
+        { role: "user", content: "task" },
+        { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "x", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "ok" },
+        { role: "assistant", content: "done" },
+      ]] as any,
+      1,
+      "go"
+    );
+    expect(rolled.map((m) => m.role)).toEqual(["user", "assistant", "tool", "user"]);
+
     const { agent, session } = await make({
       prompt: "continue please",
       history: { mode: "resume", threads },
     });
     agent.release();
     await session.start();
-    expect(agent.sawMessages?.[0].content).toContain("[RESUME CONTEXT]");
+    const seen = agent.sawMessages ?? [];
+    expect(seen[seen.length - 1]).toEqual({ role: "user", content: "continue please" });
     await session.close();
   });
 });

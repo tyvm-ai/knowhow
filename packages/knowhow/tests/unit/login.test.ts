@@ -262,4 +262,107 @@ describe("login public-key bootstrap", () => {
     expect(authenticateWithKey).not.toHaveBeenCalled();
     expect(browserLogin).toHaveBeenCalledTimes(1);
   });
+
+  it("--org (bare) skips key auth for the saved org and lets the user pick the org in the browser", async () => {
+    hasKeyPair.mockReturnValue(true);
+    getConfig.mockResolvedValue({ orgId: "org-old", modelProviders: [] });
+    registerPublicKey.mockResolvedValueOnce(undefined);
+    const { BrowserLoginService } = jest.requireMock("../../src/auth/browserLogin");
+
+    await expect(login(false, "/keys/dev", undefined, undefined, { org: true })).resolves.toBeUndefined();
+
+    expect(authenticateWithKey).not.toHaveBeenCalled();
+    expect(BrowserLoginService).toHaveBeenLastCalledWith("https://api.example", undefined);
+    expect(browserLogin).toHaveBeenCalledTimes(1);
+    // The key gets registered for whichever org was chosen, and that org is saved.
+    expect(registerPublicKey).toHaveBeenCalled();
+    expect(updateConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        remotes: expect.objectContaining({ "api.example": expect.objectContaining({ orgId: "org-1" }) }),
+      })
+    );
+  });
+
+  it("--org <name> resolves the org by name and authenticates the key for it", async () => {
+    hasKeyPair.mockReturnValue(true);
+    getConfig.mockResolvedValue({ orgId: "org-1", modelProviders: [] });
+    httpGet.mockResolvedValueOnce({
+      data: {
+        orgId: "org-1",
+        user: {
+          email: "user@example.com",
+          orgs: [
+            { organizationId: "org-1", organization: { id: "org-1", name: "Org" } },
+            { organizationId: "org-2", organization: { id: "org-2", name: "Acme Corp" } },
+          ],
+        },
+      },
+    });
+    authenticateWithKey.mockResolvedValueOnce(true);
+
+    await expect(login(false, "/keys/dev", undefined, undefined, { org: "acme" })).resolves.toBeUndefined();
+
+    expect(authenticateWithKey).toHaveBeenCalledWith("org-2", "https://api.example", "/keys/dev");
+    expect(browserLogin).not.toHaveBeenCalled();
+  });
+
+  it("--org <uuid> works without a valid session", async () => {
+    hasKeyPair.mockReturnValue(true);
+    getConfig.mockResolvedValue({ orgId: "org-1", modelProviders: [] });
+    httpGet.mockRejectedValueOnce(new Error("JWT expired"));
+    authenticateWithKey.mockResolvedValueOnce(true);
+    const target = "50175dca-32e6-4e2e-a43f-310fca5739bb";
+
+    await expect(login(false, "/keys/dev", undefined, undefined, { org: target })).resolves.toBeUndefined();
+
+    expect(authenticateWithKey).toHaveBeenCalledWith(target, "https://api.example", "/keys/dev");
+  });
+});
+
+describe("matchOrg", () => {
+  const { matchOrg } = jest.requireActual("../../src/login");
+  const orgs = [
+    { id: "aaaa-1", name: "Personal", current: true },
+    { id: "bbbb-2", name: "Acme", current: false },
+    { id: "cccc-3", name: "Acme Labs", current: false },
+  ];
+
+  it("prefers an exact name over substring matches", () => {
+    expect(matchOrg(orgs, "acme").id).toBe("bbbb-2");
+  });
+
+  it("matches an id prefix", () => {
+    expect(matchOrg(orgs, "cccc").id).toBe("cccc-3");
+  });
+
+  it("rejects ambiguous and unknown queries", () => {
+    expect(() => matchOrg(orgs, "ac")).toThrow(/more than one/);
+    expect(() => matchOrg(orgs, "nope")).toThrow(/No organization matches/);
+  });
+});
+
+describe("listUserOrgs", () => {
+  const { listUserOrgs } = jest.requireActual("../../src/login");
+
+  it("hides archived (soft-deleted) organizations", async () => {
+    const fetchMe = jest.fn().mockResolvedValue({
+      data: {
+        orgId: "aaaa-1",
+        user: {
+          orgs: [
+            { organizationId: "aaaa-1", organization: { name: "Personal", deletedAt: null } },
+            { organizationId: "bbbb-2", organization: { name: "Old", deletedAt: "2026-01-01T00:00:00.000Z" } },
+            { organizationId: "cccc-3", organization: { name: "Acme" } },
+          ],
+        },
+      },
+    });
+
+    const orgs = await listUserOrgs({ apiUrl: "https://api.example" }, fetchMe);
+
+    expect(orgs).toEqual([
+      { id: "aaaa-1", name: "Personal", current: true },
+      { id: "cccc-3", name: "Acme", current: false },
+    ]);
+  });
 });

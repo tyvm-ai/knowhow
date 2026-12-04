@@ -75,6 +75,15 @@ export function buildResumeMessages(
   const rolledBack = rollbackAgentInteractions(normalized, rollbackInteractions);
   const last = rolledBack.length ? rolledBack[rolledBack.length - 1] : [];
   const messages = [...last];
+  const tail = messages[messages.length - 1];
+  // The request must end with a user turn: providers like Anthropic reject an
+  // assistant-final conversation ("assistant message prefill"), and a dangling
+  // tool result needs a follow-up too. Only merge into the last user message when
+  // it is literally the final message; otherwise append a fresh user message.
+  if (!tail || tail.role !== "user" || typeof tail.content !== "string") {
+    messages.push({ role: "user", content: resumePrompt });
+    return messages;
+  }
   const reversed = [...messages]
     .reverse()
     .findIndex((m) => m.role === "user" && typeof m.content === "string");

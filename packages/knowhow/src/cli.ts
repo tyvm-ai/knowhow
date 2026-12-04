@@ -65,6 +65,7 @@ import { addHashCommand } from "./commands/hash";
 import { addSandboxCommand } from "./commands/sandbox";
 import { addProcessesCommand } from "./commands/processes";
 import { addRemoteCommand } from "./commands/remote";
+import { addOrgCommand } from "./commands/org";
 import { addTaskCommand } from "./commands/task";
 import { addToolCommand } from "./commands/tool";
 import { addRepoCommand } from "./commands/repo";
@@ -114,6 +115,7 @@ async function main() {
   addInitCommand(program);
   addLoginCommand(program);
   addRemoteCommand(program);
+  addOrgCommand(program);
   addUpdateCommand(program);
   addGenerateCommand(program);
   addEmbedCommands(program);

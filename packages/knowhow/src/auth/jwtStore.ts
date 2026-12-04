@@ -4,6 +4,18 @@ import { findRemoteForApiSync, resolveJwtPath } from "../remotes";
 
 const PRODUCTION_API_HOST = "api.knowhow.tyvm.ai";
 
+/**
+ * Clean up a pasted/echoed JWT: surrounding whitespace/newlines, wrapping quotes, and a stray leading `-n` (what
+ * `echo -n "$JWT" > .jwt` leaves behind in shells whose echo does not support -n) all produce "Invalid token".
+ */
+export function sanitizeJwt(raw: string | undefined | null): string {
+  let jwt = (raw ?? "").trim();
+  jwt = jwt.replace(/^-n\s+/, "").trim();
+  jwt = jwt.replace(/^(["'])(.*)\1$/s, "$2").trim();
+  jwt = jwt.replace(/^Bearer\s+/i, "").trim();
+  return jwt;
+}
+
 /** Return a readable, environment-specific JWT filename for an API URL. */
 export function getJwtFileName(apiUrl: string): string {
   try {
@@ -49,7 +61,7 @@ export function loadJwtFromDisk(apiUrl: string, legacyPath?: string): string {
     ? resolveJwtPath(configuredPath)
     : path.join(path.dirname(basePath), getJwtFileName(apiUrl));
   return fs.existsSync(jwtPath)
-    ? fs.readFileSync(jwtPath, "utf8").trim()
+    ? sanitizeJwt(fs.readFileSync(jwtPath, "utf8"))
     : "";
 }
 
@@ -60,7 +72,7 @@ export function storeJwtForApi(jwt: string, apiUrl: string, configuredPath?: str
   const temporaryPath = `${jwtFilePath}.${process.pid}.tmp`;
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   try {
-    fs.writeFileSync(temporaryPath, jwt, { mode: 0o600, flag: "wx" });
+    fs.writeFileSync(temporaryPath, sanitizeJwt(jwt), { mode: 0o600, flag: "wx" });
     fs.renameSync(temporaryPath, jwtFilePath);
     fs.chmodSync(jwtFilePath, 0o600);
   } finally {

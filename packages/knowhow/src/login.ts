@@ -13,7 +13,7 @@ import {
   registerPublicKey,
 } from "./auth/keyAuth";
 import { getDefaultPrivateKeyPath, getOrCreatePublicKey } from "./auth/keyManager";
-import { storeJwtForApi } from "./auth/jwtStore";
+import { sanitizeJwt, storeJwtForApi } from "./auth/jwtStore";
 import { getOrgIdForApi, setOrgIdForApi } from "./auth/environmentAuth";
 import {
   createRemote,
@@ -37,12 +37,15 @@ import { KnowhowRemote } from "./types";
  *
  * @param jwtFlag      True when --jwt flag is passed.
  * @param identityPath Optional path to a specific private key file (--identity flag).
+ * @param options.org  `true` (bare `--org`): ignore the saved org and pick one in the browser.
+ *                     A string: log in to that org (id or name).
  */
 export async function login(
   jwtFlag?: boolean,
   identityPath?: string,
   apiUrl: string = KNOWHOW_API_URL,
-  remoteName?: string
+  remoteName?: string,
+  options: { org?: string | boolean } = {}
 ): Promise<void> {
   const config = await getConfig();
   const remote = findRemoteForApi(config, apiUrl) ??
@@ -52,9 +55,17 @@ export async function login(
     const jwt = await ask("Enter your JWT: ");
     const jwtFile = storeJwtForApi(jwt, remote.apiUrl, remote.jwtPath);
     console.log(`JWT updated successfully in ${path.relative(process.cwd(), jwtFile)}.`);
+  } else if (options.org === true) {
+    // Reset the org: skip key auth (it is bound to the saved org) and let the user choose on the approval page.
+    const selectedIdentityPath = identityPath ?? getDefaultPrivateKeyPath();
+    console.log("Choose the organization on the browser approval page.");
+    await doBrowserLogin(remote, selectedIdentityPath, undefined, false);
+    identityPath = selectedIdentityPath;
   } else {
     const selectedIdentityPath = identityPath ?? getDefaultPrivateKeyPath();
-    const orgId = getOrgIdForApi(config, remote.apiUrl);
+    const orgId = typeof options.org === "string" && options.org
+      ? await resolveOrgIdForLogin(remote, options.org)
+      : getOrgIdForApi(config, remote.apiUrl);
     // True when the server already knows this key (it answered the key challenge), so browser login must not
     // register it again.
     let keyAlreadyRegistered = false;
@@ -85,6 +96,78 @@ export async function login(
   }
 
   await postLoginConfigUpdate(remote, identityPath);
+}
+
+export interface KnowhowOrgSummary {
+  id: string;
+  name: string;
+  current: boolean;
+}
+
+/** Organizations of the user behind the stored JWT for this remote, with the token's current org marked. */
+export async function listUserOrgs(
+  remote: KnowhowRemote,
+  /** Optional `/api/users/me` fetcher, e.g. a KnowhowSimpleClient that renews an expired JWT with the CLI key. */
+  fetchMe?: () => Promise<{ data: any }>
+): Promise<KnowhowOrgSummary[]> {
+  const response = fetchMe
+    ? await fetchMe()
+    : await http.get(`${remote.apiUrl}/api/users/me`, {
+        headers: { Authorization: `Bearer ${await loadJwt(remote)}` },
+      });
+  const currentOrgId = response.data.orgId;
+  const orgs: Array<{
+    organizationId: string;
+    organization?: { id?: string; name?: string; deletedAt?: string | null };
+  }> = response.data.user?.orgs ?? [];
+  return orgs
+    // Archived orgs are soft-deleted (deletedAt set); hide them like the web app does.
+    .filter((org) => !org.organization?.deletedAt)
+    .map((org) => ({
+      id: org.organizationId,
+      name: org.organization?.name ?? org.organizationId,
+      current: org.organizationId === currentOrgId,
+    }));
+}
+
+/** Pick one org by exact id, exact name (case-insensitive), or a unique id prefix / name substring. */
+export function matchOrg(orgs: KnowhowOrgSummary[], query: string): KnowhowOrgSummary {
+  const q = query.trim().toLowerCase();
+  const exact = orgs.filter((o) => o.id.toLowerCase() === q || o.name.toLowerCase() === q);
+  const candidates = exact.length > 0
+    ? exact
+    : orgs.filter((o) => o.id.toLowerCase().startsWith(q) || o.name.toLowerCase().includes(q));
+  if (candidates.length === 1) return candidates[0];
+  const available = orgs.map((o) => `  ${o.name} - ${o.id}`).join("\n");
+  if (candidates.length === 0) {
+    throw new Error(`No organization matches '${query}'. Your organizations:\n${available}`);
+  }
+  throw new Error(
+    `'${query}' matches more than one organization:\n` +
+      candidates.map((o) => `  ${o.name} - ${o.id}`).join("\n") +
+      "\nUse the full name or id."
+  );
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Turn `--org <name|id>` into an org id. A full id is used as-is (works without a valid session); a name needs
+ * the stored JWT to look up the user's orgs.
+ */
+async function resolveOrgIdForLogin(remote: KnowhowRemote, query: string): Promise<string> {
+  let orgs: KnowhowOrgSummary[];
+  try {
+    orgs = await listUserOrgs(remote);
+  } catch (error) {
+    if (UUID_PATTERN.test(query.trim())) return query.trim();
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Can't look up organization '${query}' without a valid session (${message}). ` +
+        "Pass the organization id instead, or run `knowhow login --org` to pick it in the browser."
+    );
+  }
+  return matchOrg(orgs, query).id;
 }
 
 /** Complete browser PKCE, then best-effort bootstrap the selected identity. */
@@ -191,11 +274,16 @@ async function postLoginConfigUpdate(
 }
 
 export async function loadJwt(remote?: KnowhowRemote): Promise<string> {
+  // Cloud workers / CI inject KNOWHOW_JWT; honour it like loadKnowhowJwt does instead of requiring a jwt file.
+  if (process.env.KNOWHOW_JWT) {
+    return sanitizeJwt(process.env.KNOWHOW_JWT);
+  }
+
   const selectedRemote = remote ??
     findRemoteForApi(await getConfig(), KNOWHOW_API_URL) ??
     createRemote(inferRemoteName(KNOWHOW_API_URL), KNOWHOW_API_URL);
   const jwtFile = resolveJwtPath(selectedRemote.jwtPath);
-  const jwt = fs.existsSync(jwtFile) ? fs.readFileSync(jwtFile, "utf8").trim() : "";
+  const jwt = fs.existsSync(jwtFile) ? sanitizeJwt(fs.readFileSync(jwtFile, "utf8")) : "";
 
   if (!jwt) {
     if (!fs.existsSync(jwtFile)) {

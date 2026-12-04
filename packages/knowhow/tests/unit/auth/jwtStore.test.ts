@@ -4,6 +4,7 @@ import path from "path";
 import {
   getJwtFileName,
   loadJwtFromDisk,
+  sanitizeJwt,
   storeJwtForApi,
 } from "../../../src/auth/jwtStore";
 
@@ -51,5 +52,39 @@ describe("environment-specific JWT storage", () => {
     expect(getJwtFileName("https://api.staging.example.com:8443")).toBe(
       ".jwt.api.staging.example.com-8443"
     );
+  });
+});
+
+describe("sanitizeJwt", () => {
+  it("trims whitespace and newlines", () => {
+    expect(sanitizeJwt("  abc.def.ghi\n")).toBe("abc.def.ghi");
+  });
+
+  it("strips a stray leading -n left by `echo -n`", () => {
+    expect(sanitizeJwt("-n abc.def.ghi\n")).toBe("abc.def.ghi");
+  });
+
+  it("strips wrapping quotes and a Bearer prefix", () => {
+    expect(sanitizeJwt('"abc.def.ghi"')).toBe("abc.def.ghi");
+    expect(sanitizeJwt("Bearer abc.def.ghi")).toBe("abc.def.ghi");
+  });
+
+  it("leaves a clean token untouched and tolerates empty input", () => {
+    expect(sanitizeJwt("abc.def.ghi")).toBe("abc.def.ghi");
+    expect(sanitizeJwt(undefined)).toBe("");
+  });
+
+  it("cleans a token with -n when loaded from disk", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "knowhow-jwt-sanitize-"));
+    const cwd = process.cwd();
+    process.chdir(dir);
+    try {
+      fs.mkdirSync(path.join(dir, ".knowhow"));
+      fs.writeFileSync(path.join(dir, ".knowhow", ".jwt.local"), "-n abc.def.ghi\n");
+      expect(loadJwtFromDisk("http://localhost:4000")).toBe("abc.def.ghi");
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

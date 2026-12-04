@@ -32,6 +32,13 @@ import {
 } from "../clients/types";
 import { getConfig } from "../config";
 import {
+  agentsTableLayout,
+  clipLine,
+  formatAgentsHeader,
+  formatAgentsRow,
+  ruleLine,
+} from "./agentsTable";
+import {
   findReportPath,
   getAgentStatus,
   lastAssistantOfMeta,
@@ -367,47 +374,42 @@ async function cmdList(opts: {
     return;
   }
 
-  // Table output
-  const COL_IDX = 4;
-  const COL_ID = 55;
-  const COL_AGENT = 14;
-  const COL_STATUS = 12;
-  const COL_COST = 8;
-  const COL_ELAPSED = 10;
+  // Table output (cells are truncated/clipped to the terminal: see agentsTable.ts)
+  const layout = agentsTableLayout(
+    process.stdout.isTTY ? process.stdout.columns : undefined
+  );
 
-  const header =
-    "#".padEnd(COL_IDX) +
-    "TASK ID".padEnd(COL_ID) +
-    "AGENT".padEnd(COL_AGENT) +
-    "STATUS".padEnd(COL_STATUS) +
-    "COST".padEnd(COL_COST) +
-    "ELAPSED".padEnd(COL_ELAPSED) +
-    "LAST UPDATE";
-
-  console.log("\n" + header);
-  console.log("─".repeat(120));
+  console.log("\n" + formatAgentsHeader(layout));
+  console.log(ruleLine(layout));
 
   rows.forEach((row, idx) => {
     process.stdout.write(
-      String(idx + 1).padEnd(COL_IDX) +
-        row.displayId.padEnd(COL_ID) +
-        row.agentName.padEnd(COL_AGENT) +
-        row.status.padEnd(COL_STATUS) +
-        row.cost.padEnd(COL_COST) +
-        row.elapsed.padEnd(COL_ELAPSED) +
-        row.lastUpdate +
-        "\n"
+      formatAgentsRow(layout, {
+        n: idx + 1,
+        id: row.displayId,
+        agent: row.agentName,
+        status: row.status,
+        cost: row.cost,
+        elapsed: row.elapsed,
+        lastUpdate: row.lastUpdate,
+      }) + "\n"
     );
     if (opts.wide) {
       // Orchestrator view: who spawned it, what it last said, where its report is.
       if (row.parentTaskId) {
-        process.stdout.write(`    parent: ${shortId(row.parentTaskId, 80)}\n`);
+        process.stdout.write(
+          clipLine(`    parent: ${shortId(row.parentTaskId, 80)}`, layout.maxWidth) + "\n"
+        );
       }
       if (row.lastMessage) {
-        process.stdout.write(`    last:   ${row.lastMessage}\n`);
+        process.stdout.write(
+          clipLine(`    last:   ${row.lastMessage}`, layout.maxWidth) + "\n"
+        );
       }
       if (row.reportPath) {
-        process.stdout.write(`    report: ${row.reportPath}\n`);
+        process.stdout.write(
+          clipLine(`    report: ${row.reportPath}`, layout.maxWidth) + "\n"
+        );
       }
     }
   });

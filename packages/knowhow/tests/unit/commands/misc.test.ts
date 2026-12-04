@@ -87,8 +87,28 @@ describe("login command", () => {
       undefined,
       undefined,
       "https://api.dev.knowhow.tyvm.ai",
-      "dev"
+      "dev",
+      { org: undefined }
     );
+  });
+
+  it("passes bare --org as a request to pick the organization in the browser", async () => {
+    await program.parseAsync(["node", "knowhow", "login", "--org"]);
+
+    expect(login).toHaveBeenCalledWith(undefined, undefined, undefined, undefined, { org: true });
+  });
+
+  it("passes --org <name> through to login", async () => {
+    await program.parseAsync(["node", "knowhow", "login", "--org", "Acme"]);
+
+    expect(login).toHaveBeenCalledWith(undefined, undefined, undefined, undefined, { org: "Acme" });
+  });
+
+  it("rejects --org with --jwt", async () => {
+    await expect(
+      program.parseAsync(["node", "knowhow", "login", "--org", "--jwt"])
+    ).rejects.toThrow("--org cannot be used with --jwt or --register-identity");
+    expect(login).not.toHaveBeenCalled();
   });
 
   it("rejects incompatible flag combinations with --key-gen", async () => {

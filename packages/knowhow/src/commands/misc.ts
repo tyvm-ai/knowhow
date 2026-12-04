@@ -31,6 +31,10 @@ export function addLoginCommand(program: Command): void {
     .option("--key-gen", "Generate or validate the CLI Ed25519 identity keypair and exit")
     .option("--api-url <url>", "API base URL override (falls back to KNOWHOW_API_URL env)")
     .option("--remote <name>", "Authenticate against a named remote (dev is built in)")
+    .option(
+      "--org [name-or-id]",
+      "Change organization: bare --org picks it in the browser; with a value logs in to that org"
+    )
     .action(async (options: {
       jwt?: boolean;
       identity?: string;
@@ -38,6 +42,7 @@ export function addLoginCommand(program: Command): void {
       keyGen?: boolean;
       apiUrl?: string;
       remote?: string;
+      org?: string | boolean;
     }) => {
       if (options.keyGen) {
         if (options.jwt || options.registerIdentity) {
@@ -62,6 +67,10 @@ export function addLoginCommand(program: Command): void {
         throw new Error("--remote cannot be used with --api-url");
       }
 
+      if (options.org !== undefined && (options.jwt || options.registerIdentity)) {
+        throw new Error("--org cannot be used with --jwt or --register-identity");
+      }
+
       let apiUrl = options.apiUrl;
       if (options.remote) {
         const remote = getRemoteByName(await getConfig(), options.remote);
@@ -81,7 +90,7 @@ export function addLoginCommand(program: Command): void {
         return;
       }
 
-      await login(options.jwt, options.identity, apiUrl, options.remote);
+      await login(options.jwt, options.identity, apiUrl, options.remote, { org: options.org });
     });
 }
 
