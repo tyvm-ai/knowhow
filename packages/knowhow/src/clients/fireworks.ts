@@ -22,6 +22,12 @@ export class GenericFireworksClient extends HttpClient {
    * Our pricing map is the authoritative source of truth for available models.
    */
   async getModels(_type = "all"): Promise<ModelInfo[]> {
+    // Fireworks models here are text/chat (+ embedding) only: never report
+    // them as image/audio/video/transcription models.
+    if (["image", "audio", "video", "transcription"].includes(_type)) {
+      return [];
+    }
+
     // Return embedding/reranker models when requested
     if (_type === "embedding") {
       return Object.keys(FireworksEmbeddingPricing).map((id) => ({

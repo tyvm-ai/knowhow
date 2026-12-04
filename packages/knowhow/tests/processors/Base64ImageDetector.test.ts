@@ -1040,3 +1040,70 @@ describe("Base64ImageDetector - image path hint detection", () => {
     });
   });
 });
+
+describe("Base64ImageDetector media type correction", () => {
+  // Real PNG header bytes (signature + IHDR start), padded
+  const pngB64 = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.alloc(120, 1),
+  ]).toString("base64");
+  const jpegB64 = Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+    Buffer.alloc(120, 1),
+  ]).toString("base64");
+
+  const run = (messages: any[]) => {
+    const p = new Base64ImageProcessor().createProcessor();
+    p(messages, messages);
+    return messages;
+  };
+
+  it("relabels PNG bytes declared as image/jpeg in tool image_url parts", () => {
+    const msgs = run([
+      {
+        role: "tool",
+        tool_call_id: "1",
+        content: JSON.stringify([
+          { type: "text", text: "shot" },
+          { type: "image_url", image_url: { url: `data:image/jpeg;base64,${pngB64}` } },
+        ]),
+      },
+    ]);
+    const img = (msgs[0].content as any[]).find((p) => p.type === "image_url");
+    expect(img.image_url.url.startsWith("data:image/png;base64,")).toBe(true);
+  });
+
+  it("relabels MCP image parts whose mimeType lies", () => {
+    const msgs = run([
+      {
+        role: "tool",
+        tool_call_id: "1",
+        content: JSON.stringify({
+          content: [{ type: "image", data: jpegB64, mimeType: "image/png" }],
+        }),
+      },
+    ]);
+    const img = (msgs[0].content as any[]).find((p) => p.type === "image_url");
+    expect(img.image_url.url.startsWith("data:image/jpeg;base64,")).toBe(true);
+  });
+
+  it("relabels mismatched image_url parts in user messages", () => {
+    const msgs = run([
+      {
+        role: "user",
+        content: [
+          { type: "image_url", image_url: { url: `data:image/jpeg;base64,${pngB64}` } },
+        ],
+      },
+    ]);
+    expect((msgs[0].content as any[])[0].image_url.url.startsWith("data:image/png;")).toBe(true);
+  });
+
+  it("leaves correctly labelled images untouched", () => {
+    const url = `data:image/png;base64,${pngB64}`;
+    const msgs = run([
+      { role: "user", content: [{ type: "image_url", image_url: { url } }] },
+    ]);
+    expect((msgs[0].content as any[])[0].image_url.url).toBe(url);
+  });
+});

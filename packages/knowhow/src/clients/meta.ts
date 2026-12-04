@@ -22,6 +22,7 @@ export class GenericMetaClient extends HttpClient {
    */
   async getModels(type: ModelModality | "all" = "all") {
     if (type === "embedding") return [];
+    if (["image", "audio", "video", "transcription"].includes(type)) return [];
     return super.getModels(type as string);
   }
 }

@@ -34,6 +34,56 @@ const IMAGE_EXTENSIONS = ["png", "jpeg", "jpg", "gif", "webp", "bmp", "svg"];
 const TIP_SENTINEL = "[TIP: An image file path was detected:";
 const TIP_SENTINEL_MULTI = "[TIP: Image file paths were detected.";
 
+/**
+ * Sniffs the real image format from the first bytes of base64 data.
+ * Returns a subtype ("png" | "jpeg" | "gif" | "webp") or undefined if unknown.
+ */
+export function sniffBase64ImageType(base64: string): string | undefined {
+  if (typeof base64 !== "string" || base64.length < 16) return undefined;
+  let bytes: Buffer;
+  try {
+    // 24 base64 chars -> 18 bytes, enough for every signature below
+    bytes = Buffer.from(base64.slice(0, 24), "base64");
+  } catch {
+    return undefined;
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return "png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "jpeg";
+  }
+  if (bytes.length >= 4 && bytes.toString("latin1", 0, 4) === "GIF8") {
+    return "gif";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes.toString("latin1", 0, 4) === "RIFF" &&
+    bytes.toString("latin1", 8, 12) === "WEBP"
+  ) {
+    return "webp";
+  }
+  return undefined;
+}
+
+/**
+ * If a base64 data URL declares a media type that doesn't match its actual
+ * bytes (e.g. PNG bytes labelled image/jpeg), rewrite the header so it matches.
+ * Providers like Anthropic reject mismatched media types with a 400, which
+ * poisons the whole conversation. Non-data URLs are returned unchanged.
+ */
+export function correctImageDataUrl(url: string): string {
+  if (typeof url !== "string") return url;
+  const match = url.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,/);
+  if (!match) return url;
+  const data = url.slice(match[0].length);
+  const actual = sniffBase64ImageType(data);
+  if (!actual) return url;
+  const declared = match[1].toLowerCase() === "jpg" ? "jpeg" : match[1].toLowerCase();
+  if (declared === actual) return url;
+  return `data:image/${actual};base64,${data}`;
+}
+
 export class Base64ImageProcessor {
   private imageDetail: "auto" | "low" | "high" = "auto";
   private supportedFormats = ["png", "jpeg", "jpg", "gif", "webp"];
@@ -54,7 +104,12 @@ export class Base64ImageProcessor {
     if (match) {
       const [, mimeType, data] = match;
       if (this.supportedFormats.includes(mimeType.toLowerCase())) {
-        return { isImage: true, mimeType, data };
+        // Trust the bytes over the declared label when they disagree
+        return {
+          isImage: true,
+          mimeType: sniffBase64ImageType(data) || mimeType,
+          data,
+        };
       }
     }
 
@@ -126,6 +181,18 @@ export class Base64ImageProcessor {
           } else {
             newContent.push(item as TextContent);
           }
+        } else if (
+          item &&
+          (item as any).type === "image_url" &&
+          typeof (item as any).image_url?.url === "string"
+        ) {
+          const img = item as ImageContent;
+          const fixed = correctImageDataUrl(img.image_url.url);
+          newContent.push(
+            fixed === img.image_url.url
+              ? img
+              : { ...img, image_url: { ...img.image_url, url: fixed } }
+          );
         } else {
           newContent.push(item as TextContent | ImageContent);
         }
@@ -297,23 +364,39 @@ export class Base64ImageProcessor {
         typeof p.data === "string" &&
         p.data.length > 0
       ) {
-        const mimeType =
-          typeof p.mimeType === "string" && p.mimeType.startsWith("image/")
-            ? p.mimeType
-            : `image/${this.isBase64Image(p.data).mimeType || "png"}`;
+        // Prefer the type sniffed from the bytes; a declared mimeType can lie
+        // (e.g. PNG screenshots labelled image/jpeg), which providers reject.
+        const sniffed = sniffBase64ImageType(p.data);
+        const mimeType = sniffed
+          ? `image/${sniffed}`
+          : typeof p.mimeType === "string" && p.mimeType.startsWith("image/")
+          ? p.mimeType
+          : "image/png";
         const url = p.data.startsWith("data:")
-          ? p.data
+          ? correctImageDataUrl(p.data)
           : `data:${mimeType};base64,${p.data}`;
         return {
           type: "image_url",
           image_url: { url, detail: this.imageDetail },
         };
       }
+      if (p && p.type === "image_url" && typeof p.image_url?.url === "string") {
+        const fixed = correctImageDataUrl(p.image_url.url);
+        if (fixed !== p.image_url.url) {
+          return { ...p, image_url: { ...p.image_url, url: fixed } };
+        }
+      }
       return p;
     });
   }
 
   private processToolMessageContent(message: Message): void {
+    // Tool results persisted after a previous request are already multimodal
+    // arrays; still repair mislabelled data URLs (e.g. PNG bytes tagged jpeg).
+    if (Array.isArray(message.content)) {
+      message.content = this.normalizeToolParts(message.content) as any;
+      return;
+    }
     // Tool messages have string content that might be a JSON string containing image data
     if (typeof message.content === "string" && message.content.trim()) {
       try {

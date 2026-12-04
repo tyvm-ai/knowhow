@@ -108,6 +108,7 @@ export class HttpMediaClient extends HttpClient {
     config: HttpMediaClientConfig = {}
   ) {
     super(baseUrl, options);
+    this.servesMediaModels = true;
     this.modelsByModality = config.modelsByModality;
     this.voicesConfigured = Array.isArray(config.voices);
     this.voices = normalizeVoices(config.voices);

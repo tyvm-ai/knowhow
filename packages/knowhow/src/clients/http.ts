@@ -34,6 +34,13 @@ export interface HttpClientOptions {
  */
 export type RefreshTokenFn = () => Promise<void>;
 
+const NON_TEXT_MEDIA_MODALITIES = new Set([
+  "image",
+  "audio",
+  "video",
+  "transcription",
+]);
+
 export class HttpClient implements GenericClient {
   /** Timeout in milliseconds for HTTP requests. Default: 30000 (30s). Use 0 to disable. */
   protected timeout: number;
@@ -717,7 +724,18 @@ export class HttpClient implements GenericClient {
     });
   }
 
+  /**
+   * Plain OpenAI-compatible HTTP providers only serve chat/embedding models.
+   * Their `/v1/models` endpoint ignores `type`, so without this guard every
+   * completion model would be registered as an image/audio/video model.
+   * Media-capable subclasses (HttpMediaClient) set this to true.
+   */
+  protected servesMediaModels = false;
+
   async getModels(type = "all") {
+    if (!this.servesMediaModels && NON_TEXT_MEDIA_MODALITIES.has(type)) {
+      return [];
+    }
     await this.refreshIfNeeded();
     return this.withRetry(async () => {
       const response = await http.get(

@@ -73,6 +73,28 @@ export function isThinkingBindingError(err: unknown): boolean {
   );
 }
 
+/**
+ * Detect an image's MIME type from its base64 magic bytes. Anthropic rejects
+ * requests whose declared media_type does not match the actual bytes, so a
+ * mislabeled image (e.g. PNG sent as image/jpeg) would fail the whole task.
+ */
+export function sniffBase64ImageMediaType(
+  base64: string,
+  fallback: string
+): string {
+  const head = base64.slice(0, 16);
+  if (head.startsWith("iVBORw0KGgo")) return "image/png";
+  if (head.startsWith("/9j/")) return "image/jpeg";
+  if (head.startsWith("R0lGOD")) return "image/gif";
+  if (head.startsWith("UklGR")) {
+    try {
+      const bytes = Buffer.from(base64.slice(0, 16), "base64");
+      if (bytes.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+    } catch {}
+  }
+  return fallback;
+}
+
 export class GenericAnthropicClient implements GenericClient {
   private client: Anthropic;
   private apiKey?: string;
@@ -493,9 +515,12 @@ export class GenericAnthropicClient implements GenericClient {
                     } as Anthropic.ImageBlockParam;
                   } else {
                     const base64Data = isDataUrl ? url.split(",")[1] : url;
-                    const mediaType = isDataUrl
-                      ? url.match(/data:([^;]+);/)?.[1] || "image/jpeg"
-                      : "image/jpeg";
+                    const mediaType = sniffBase64ImageMediaType(
+                      base64Data,
+                      isDataUrl
+                        ? url.match(/data:([^;]+);/)?.[1] || "image/jpeg"
+                        : "image/jpeg"
+                    );
                     return {
                       type: "image" as const,
                       source: {
@@ -572,10 +597,13 @@ export class GenericAnthropicClient implements GenericClient {
           const dataUrlMatch = e.image_url.url.match(
             /^data:([^;]+);base64,(.*)$/s
           );
-          const mediaType = dataUrlMatch ? dataUrlMatch[1] : "image/jpeg";
           const data = dataUrlMatch
             ? dataUrlMatch[2]
             : e.image_url.url.replace(/^data:[^,]*,/, "");
+          const mediaType = sniffBase64ImageMediaType(
+            data,
+            dataUrlMatch ? dataUrlMatch[1] : "image/jpeg"
+          );
           return {
             type: "image",
             source: {
