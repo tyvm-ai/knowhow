@@ -20,6 +20,7 @@ import {
 export const OpenAiModels = {
   GPT_6_Astra: "gpt-6-astra",
   GPT_61_Sol: "gpt-6.1-sol",
+  GPT_61_Terra: "gpt-6.1-terra",
   GPT_6_Sol: "gpt-6-sol",
   GPT_6_Luna: "gpt-6-luna",
   GPT_56_Sol: "gpt-5.6-sol",
@@ -108,6 +109,7 @@ export const OpenAiEmbeddingModels: Record<string, string> = {
 export const OpenAiReasoningModels: string[] = [
   OpenAiModels.GPT_6_Astra,
   OpenAiModels.GPT_61_Sol,
+  OpenAiModels.GPT_61_Terra,
   OpenAiModels.GPT_6_Sol,
   OpenAiModels.GPT_6_Luna,
   OpenAiModels.GPT_5,
@@ -140,6 +142,7 @@ export const OpenAiReasoningModels: string[] = [
 export const OpenAiChatModels: string[] = [
   OpenAiModels.GPT_6_Astra,
   OpenAiModels.GPT_61_Sol,
+  OpenAiModels.GPT_61_Terra,
   OpenAiModels.GPT_6_Sol,
   OpenAiModels.GPT_6_Luna,
   OpenAiModels.GPT_4o,
@@ -174,6 +177,7 @@ export const OpenAiEmbeddingModelsList: string[] = [
 export const OpenAiResponsesOnlyModels: string[] = [
   OpenAiModels.GPT_6_Astra,
   OpenAiModels.GPT_61_Sol,
+  OpenAiModels.GPT_61_Terra,
   OpenAiModels.GPT_6_Sol,
   OpenAiModels.GPT_6_Luna,
   OpenAiModels.GPT_5,
@@ -274,6 +278,13 @@ export const OpenAiTextPricing: Record<string, ModelPricing> = {
     long_context_threshold: 272_000,
     reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
   },
+  // gpt-6.1-terra: $1 / $5 per 1M (OpenRouter listing; 1.05M context, long-context tier above 272K)
+  [OpenAiModels.GPT_61_Terra]: {
+    input: 1.0, cached_input: 0.05, cache_write: 1.25, output: 5.0,
+    input_gt_200k: 2.0, cached_input_gt_200k: 0.1,
+    cache_write_gt_200k: 2.5, output_gt_200k: 7.5,
+    long_context_threshold: 272_000,
+  },
   [OpenAiModels.GPT_6_Sol]: {
     input: 2.0, cached_input: 0.2, cache_write: 2.5, output: 10.0,
     input_gt_200k: 4.0, cached_input_gt_200k: 0.4,
@@ -314,7 +325,7 @@ export const OpenAiTextPricing: Record<string, ModelPricing> = {
     ],
     replacedBy: OpenAiModels.GPT_6_Sol,
   },
-  [OpenAiModels.GPT_56_Terra]: { input: 2.0, cached_input: 0.20, cache_write: 2.5, output: 12.0, input_gt_200k: 4.0, cached_input_gt_200k: 0.40, cache_write_gt_200k: 5.0, output_gt_200k: 18.0, long_context_threshold: 272_000, replacedBy: OpenAiModels.GPT_6_Sol },
+  [OpenAiModels.GPT_56_Terra]: { input: 2.0, cached_input: 0.20, cache_write: 2.5, output: 12.0, input_gt_200k: 4.0, cached_input_gt_200k: 0.40, cache_write_gt_200k: 5.0, output_gt_200k: 18.0, long_context_threshold: 272_000, replacedBy: OpenAiModels.GPT_61_Terra },
   [OpenAiModels.GPT_56_Luna]:  { input: 0.2, cached_input: 0.02, cache_write: 0.25, output: 1.2, input_gt_200k: 0.4, cached_input_gt_200k: 0.04, cache_write_gt_200k: 0.5, output_gt_200k: 1.8, long_context_threshold: 272_000, replacedBy: OpenAiModels.GPT_6_Luna },
   [OpenAiModels.GPT_56_Cyber]: {
     input: 12.5, cached_input: 1.25, cache_write: 15.625, output: 75.0,
@@ -512,6 +523,7 @@ const OpenAiExplicitCache: ModelInfo["promptCache"] = {
 export const OpenAiExplicitCacheModels: string[] = [
   OpenAiModels.GPT_6_Astra,
   OpenAiModels.GPT_61_Sol,
+  OpenAiModels.GPT_61_Terra,
   OpenAiModels.GPT_6_Sol,
   OpenAiModels.GPT_6_Luna,
   OpenAiModels.GPT_56_Sol,
