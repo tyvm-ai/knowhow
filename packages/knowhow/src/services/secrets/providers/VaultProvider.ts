@@ -1,0 +1,423 @@
+import crypto from "crypto";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { CredentialProvider, ResolveOptions, SecretRef } from "../types";
+import { Envelope, KDF_PARAMS, decryptWithKey, deriveKey, encryptWithKey, keyForEnvelope } from "../crypto";
+import { SecretsSession } from "../session";
+import { readHidden } from "../prompt";
+
+export type UnlockPolicy = "session" | "always";
+export interface GroupMeta {
+  unlock: UnlockPolicy;
+  description?: string;
+  /**
+   * Name of a registered PassphraseSource (e.g. "keychain") allowed to supply
+   * this group's passphrase. Unset = sources are never consulted (default).
+   */
+  passphraseSource?: string;
+}
+
+/**
+ * Something that can supply (and optionally remember) a vault group's
+ * passphrase, e.g. the OS keychain. Registered by modules via
+ * `Secrets.vault.addPassphraseSource()` / `Secrets.registerPassphraseSource()`.
+ * Only consulted for groups whose metadata opts in with
+ * `passphraseSource: "<name>"`.
+ */
+export interface PassphraseSource {
+  name: string;
+  get(group: string): Promise<string | undefined>;
+  store?(group: string, passphrase: string): Promise<void>;
+  forget?(group: string): Promise<void>;
+}
+
+/** Write a file atomically (temp file in the same dir + rename). */
+export function writeFileAtomic(file: string, data: string, mode = 0o600) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmp, data, { mode });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+export const DEFAULT_GROUP = "default";
+
+export function defaultSecretsDir() {
+  return process.env.KNOWHOW_SECRETS_DIR || path.join(os.homedir(), ".knowhow", "secrets");
+}
+
+export interface VaultProviderOptions {
+  dir?: string;
+  /** Supplies the passphrase (default: KNOWHOW_VAULT_PASSPHRASE or a hidden TTY prompt) */
+  getPassphrase?: (prompt: string, confirm: boolean) => Promise<string>;
+}
+
+/**
+ * Local encrypted vault. `vault://group/NAME` (alias `secret://group/NAME`).
+ * Each group is stored in its own file `<dir>/vault/<group>.enc`
+ * (scrypt + AES-256-GCM) so `always` groups never share a cached key with
+ * `session` groups. Group metadata lives in `<dir>/groups.json`.
+ */
+export class VaultProvider implements CredentialProvider {
+  scheme = "vault";
+  aliases = ["secret"];
+  readonly dir: string;
+  readonly session: SecretsSession;
+  private keys = new Map<string, Buffer>();
+  private getPassphrase: (prompt: string, confirm: boolean) => Promise<string>;
+  private passphraseSources = new Map<string, PassphraseSource>();
+
+  constructor(options: VaultProviderOptions = {}) {
+    this.dir = options.dir || defaultSecretsDir();
+    this.session = new SecretsSession(this.dir);
+    this.getPassphrase = options.getPassphrase || VaultProvider.defaultPassphrase;
+  }
+
+  static async defaultPassphrase(prompt: string, confirm: boolean) {
+    if (process.env.KNOWHOW_VAULT_PASSPHRASE) return process.env.KNOWHOW_VAULT_PASSPHRASE;
+    const value = await readHidden(prompt);
+    if (confirm && (await readHidden("Confirm passphrase: ")) !== value) {
+      throw new Error("Passphrases do not match");
+    }
+    if (!value) throw new Error("Empty passphrase");
+    return value;
+  }
+
+  static parsePath(refPath: string) {
+    const idx = refPath.indexOf("/");
+    if (idx < 0) return { group: DEFAULT_GROUP, name: refPath };
+    return { group: refPath.slice(0, idx), name: refPath.slice(idx + 1) };
+  }
+
+  static validateGroup(group: string) {
+    if (!/^[A-Za-z0-9_.-]+$/.test(group) || group.startsWith(".")) {
+      throw new Error(`Invalid group name '${group}' (use letters, digits, _ . -)`);
+    }
+  }
+
+  // ── passphrase sources ──────────────────────────────────────────────────
+  addPassphraseSource(source: PassphraseSource) {
+    this.passphraseSources.set(source.name, source);
+    return this;
+  }
+
+  removePassphraseSource(name: string) {
+    this.passphraseSources.delete(name);
+  }
+
+  getPassphraseSource(name: string) {
+    return this.passphraseSources.get(name);
+  }
+
+  listPassphraseSources() {
+    return [...this.passphraseSources.keys()].sort();
+  }
+
+  /** Throws if `passphrase` does not decrypt the group. */
+  verifyPassphrase(group: string, passphrase: string) {
+    const env = this.readEnvelope(group);
+    if (!env) throw new Error(`Secrets group '${group}' does not exist`);
+    decryptWithKey(keyForEnvelope(passphrase, env), env);
+  }
+
+  /**
+   * Let `sourceName` supply this group's passphrase: verifies the passphrase
+   * (prompting if not given), stores it in the source and records the opt-in
+   * in groups.json.
+   */
+  async enablePassphraseSource(group: string, sourceName: string, passphrase?: string) {
+    const source = this.passphraseSources.get(sourceName);
+    if (!source) throw new Error(`Passphrase source '${sourceName}' is not available (is its module loaded?)`);
+    if (!source.store) throw new Error(`Passphrase source '${sourceName}' cannot store passphrases`);
+    const pass = passphrase ?? (await this.getPassphrase(`Passphrase for secrets group '${group}': `, false));
+    this.verifyPassphrase(group, pass);
+    await source.store(group, pass);
+    this.setGroup(group, { passphraseSource: sourceName });
+  }
+
+  /** Stop using the group's passphrase source and remove the stored passphrase. */
+  async disablePassphraseSource(group: string) {
+    const meta = this.getGroup(group);
+    const source = meta.passphraseSource ? this.passphraseSources.get(meta.passphraseSource) : undefined;
+    if (source?.forget) await source.forget(group);
+    const groups = this.readGroups();
+    if (groups[group]) {
+      delete groups[group].passphraseSource;
+      this.writeGroups(groups);
+    }
+    return meta.passphraseSource;
+  }
+
+  // ── group metadata ──────────────────────────────────────────────────────
+  private groupsFile() {
+    return path.join(this.dir, "groups.json");
+  }
+
+  readGroups(): Record<string, GroupMeta> {
+    try {
+      return JSON.parse(fs.readFileSync(this.groupsFile(), "utf8")).groups || {};
+    } catch {
+      return {};
+    }
+  }
+
+  getGroup(group: string): GroupMeta {
+    return this.readGroups()[group] || { unlock: "session" };
+  }
+
+  setGroup(group: string, meta: Partial<GroupMeta>) {
+    VaultProvider.validateGroup(group);
+    const groups = this.readGroups();
+    groups[group] = { ...(groups[group] || { unlock: "session" }), ...meta };
+    this.writeGroups(groups);
+  }
+
+  private writeGroups(groups: Record<string, GroupMeta>) {
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    writeFileAtomic(this.groupsFile(), JSON.stringify({ groups }, null, 2));
+  }
+
+  groupFile(group: string) {
+    VaultProvider.validateGroup(group);
+    return path.join(this.dir, "vault", `${group}.enc`);
+  }
+
+  listGroups(): string[] {
+    const names = new Set(Object.keys(this.readGroups()));
+    try {
+      for (const f of fs.readdirSync(path.join(this.dir, "vault"))) {
+        if (f.endsWith(".enc")) names.add(f.slice(0, -4));
+      }
+    } catch {
+      // no vault yet
+    }
+    return [...names].sort();
+  }
+
+  // ── keys / unlock ───────────────────────────────────────────────────────
+  private readEnvelope(group: string): Envelope | undefined {
+    try {
+      return JSON.parse(fs.readFileSync(this.groupFile(group), "utf8"));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Returns the group's derived key, prompting (or using the session cache) as needed. */
+  private async keyFor(group: string, env: Envelope, options?: ResolveOptions): Promise<Buffer> {
+    const meta = this.getGroup(group);
+    const cached = this.keys.get(group) || (meta.unlock === "session" ? this.session.getKey(group) : undefined);
+    if (cached) {
+      try {
+        decryptWithKey(cached, env);
+        this.keys.set(group, cached);
+        return cached;
+      } catch {
+        this.keys.delete(group);
+      }
+    }
+    let key: Buffer | undefined;
+    // Opt-in passphrase source (e.g. OS keychain). A missing / wrong stored
+    // passphrase falls through to the normal prompt.
+    const source = meta.passphraseSource ? this.passphraseSources.get(meta.passphraseSource) : undefined;
+    if (source) {
+      try {
+        const stored = await source.get(group);
+        if (stored) {
+          const candidate = keyForEnvelope(stored, env);
+          decryptWithKey(candidate, env);
+          key = candidate;
+        }
+      } catch {
+        process.stderr.write(
+          `⚠️  Passphrase from '${source.name}' did not unlock group '${group}'; falling back to prompt\n`
+        );
+      }
+    }
+    if (!key) {
+      const why = options?.reason ? ` (${options.reason})` : "";
+      const pass = await this.getPassphrase(`Passphrase for secrets group '${group}'${why}: `, false);
+      key = keyForEnvelope(pass, env);
+      decryptWithKey(key, env); // throws on wrong passphrase
+    }
+    if (meta.unlock === "session") {
+      this.keys.set(group, key);
+      this.session.putKey(group, key);
+    }
+    return key;
+  }
+
+  async unlock(group = DEFAULT_GROUP, options?: ResolveOptions) {
+    const env = this.readEnvelope(group);
+    if (!env) throw new Error(`Secrets group '${group}' does not exist`);
+    await this.keyFor(group, env, options);
+  }
+
+  /** Forget in-process keys and the inherited session. */
+  lock() {
+    this.keys.clear();
+    this.session.clear();
+  }
+
+  async readGroup(group: string, options?: ResolveOptions): Promise<Record<string, string>> {
+    const env = this.readEnvelope(group);
+    if (!env) return {};
+    const key = await this.keyFor(group, env, options);
+    return JSON.parse(decryptWithKey(key, env));
+  }
+
+  async writeGroup(group: string, values: Record<string, string>) {
+    let env = this.readEnvelope(group);
+    let key: Buffer;
+    let salt: Buffer;
+    if (env) {
+      key = await this.keyFor(group, env);
+      salt = Buffer.from(env.salt, "base64");
+    } else {
+      salt = crypto.randomBytes(16);
+      const pass = await this.getPassphrase(`New passphrase for secrets group '${group}': `, true);
+      key = deriveKey(pass, salt);
+      if (this.getGroup(group).unlock === "session") {
+        this.keys.set(group, key);
+        this.session.putKey(group, key);
+      }
+    }
+    const params = env ? { N: env.N, r: env.r, p: env.p } : KDF_PARAMS;
+    env = encryptWithKey(key, salt, JSON.stringify(values), params);
+    if (!this.readGroups()[group]) this.setGroup(group, {});
+    writeFileAtomic(this.groupFile(group), JSON.stringify(env));
+  }
+
+  /**
+   * Re-encrypt a group under a new passphrase with a fresh salt and the
+   * current KDF parameters (so this also upgrades old parameters).
+   * Unlocks with the old passphrase first. Updates the in-process key, the
+   * session cache (session groups) and the group's passphrase source.
+   */
+  async rekey(group: string, newPassphrase?: string) {
+    const env = this.readEnvelope(group);
+    if (!env) throw new Error(`Secrets group '${group}' does not exist`);
+    const oldKey = await this.keyFor(group, env, { reason: "rekey: current passphrase" });
+    const plaintext = decryptWithKey(oldKey, env);
+    const pass = newPassphrase ?? (await this.getPassphrase(`New passphrase for secrets group '${group}': `, true));
+    if (!pass) throw new Error("Empty passphrase");
+    const salt = crypto.randomBytes(16);
+    const key = deriveKey(pass, salt, KDF_PARAMS);
+    writeFileAtomic(this.groupFile(group), JSON.stringify(encryptWithKey(key, salt, plaintext, KDF_PARAMS)));
+    const meta = this.getGroup(group);
+    this.keys.delete(group);
+    if (meta.unlock === "session") {
+      this.keys.set(group, key);
+      this.session.putKey(group, key);
+    }
+    const source = meta.passphraseSource ? this.passphraseSources.get(meta.passphraseSource) : undefined;
+    let sourceUpdated: string | undefined;
+    if (source?.store) {
+      await source.store(group, pass);
+      sourceUpdated = source.name;
+    } else if (meta.passphraseSource) {
+      process.stderr.write(
+        `⚠️  Group '${group}' uses passphrase source '${meta.passphraseSource}', which is not loaded; update it manually\n`
+      );
+    }
+    return { group, kdf: { ...KDF_PARAMS }, sourceUpdated };
+  }
+
+  // ── CredentialProvider ──────────────────────────────────────────────────
+  async resolveMany(refs: SecretRef[], options?: ResolveOptions) {
+    const out: Record<string, string | undefined> = {};
+    const byGroup = new Map<string, SecretRef[]>();
+    for (const ref of refs) {
+      const { group } = VaultProvider.parsePath(ref.path);
+      byGroup.set(group, [...(byGroup.get(group) || []), ref]);
+    }
+    for (const [group, groupRefs] of byGroup) {
+      const values = await this.readGroup(group, options);
+      for (const ref of groupRefs) {
+        out[ref.raw] = values[VaultProvider.parsePath(ref.path).name];
+      }
+    }
+    return out;
+  }
+
+  async set(refPath: string, value: string) {
+    const { group, name } = VaultProvider.parsePath(refPath);
+    const values = await this.readGroup(group);
+    values[name] = value;
+    await this.writeGroup(group, values);
+  }
+
+  async setMany(group: string, entries: Record<string, string>) {
+    const values = await this.readGroup(group);
+    await this.writeGroup(group, { ...values, ...entries });
+  }
+
+  /** Names only, as `group/NAME`. Requires unlocking each listed group. */
+  async list(prefix?: string) {
+    const groups = prefix ? [VaultProvider.parsePath(prefix).group] : this.listGroups();
+    const names: string[] = [];
+    for (const group of groups) {
+      if (!this.readEnvelope(group)) continue;
+      for (const name of Object.keys(await this.readGroup(group))) names.push(`${group}/${name}`);
+    }
+    return names.sort();
+  }
+
+  async delete(refPath: string) {
+    const { group, name } = VaultProvider.parsePath(refPath);
+    if (!this.readEnvelope(group)) return false;
+    const values = await this.readGroup(group);
+    if (!(name in values)) return false;
+    delete values[name];
+    await this.writeGroup(group, values);
+    return true;
+  }
+
+  missingHint(ref: SecretRef) {
+    const { group, name } = VaultProvider.parsePath(ref.path);
+    return `run: knowhow secrets set ${group}/${name}`;
+  }
+
+  // ── backup ──────────────────────────────────────────────────────────────
+  /** Export encrypted group envelopes as-is (never decrypted). */
+  exportBundle(groups?: string[]) {
+    const out: { kind: string; v: 1; groups: Record<string, { meta: GroupMeta; envelope: Envelope }> } = {
+      kind: "knowhow-vault-export",
+      v: 1,
+      groups: {},
+    };
+    for (const group of groups?.length ? groups : this.listGroups()) {
+      const envelope = this.readEnvelope(group);
+      if (envelope) out.groups[group] = { meta: this.getGroup(group), envelope };
+    }
+    return out;
+  }
+
+  /**
+   * Import a bundle. New groups are copied verbatim (still encrypted with the
+   * exporting passphrase). Existing groups are merged (needs both passphrases).
+   */
+  async importBundle(bundle: ReturnType<VaultProvider["exportBundle"]>) {
+    if (bundle?.kind !== "knowhow-vault-export") throw new Error("Not a knowhow vault export file");
+    const result: { group: string; action: "created" | "merged"; count?: number }[] = [];
+    for (const [group, { meta, envelope }] of Object.entries(bundle.groups)) {
+      if (!this.readEnvelope(group)) {
+        // Never carry over a passphrase-source opt-in from another machine.
+        const { passphraseSource: _ignored, ...portableMeta } = meta || ({ unlock: "session" } as GroupMeta);
+        this.setGroup(group, portableMeta);
+        writeFileAtomic(this.groupFile(group), JSON.stringify(envelope));
+        result.push({ group, action: "created" });
+        continue;
+      }
+      const pass = await this.getPassphrase(`Passphrase of the backup for group '${group}': `, false);
+      const incoming = JSON.parse(decryptWithKey(keyForEnvelope(pass, envelope), envelope));
+      await this.setMany(group, incoming);
+      result.push({ group, action: "merged", count: Object.keys(incoming).length });
+    }
+    return result;
+  }
+}

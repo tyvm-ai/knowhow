@@ -18,6 +18,7 @@ import { ExtensionsService } from "./ExtensionsService";
 
 import { ConversionService } from "./conversion/ConversionService";
 import { TracingService } from "./TracingService";
+import { SecretsService } from "./secrets/SecretsService";
 
 export * from "./AgentService";
 export * from "./InteractiveAgentRuntime";
@@ -44,6 +45,7 @@ export * from "./conversion";
 export * from "./RuntimeReloadService";
 export * from "./ExtensionsService";
 export { BehaviorsService } from "./BehaviorsService";
+export * from "./secrets";
 
 let Singletons = {} as {
   Tools: ToolsService;
@@ -63,6 +65,7 @@ let Singletons = {} as {
   Behaviors: BehaviorsService;
   RuntimeReload: RuntimeReloadService;
   Extensions: ExtensionsService;
+  Secrets: SecretsService;
 };
 
 export const services = (): typeof Singletons => {
@@ -72,6 +75,8 @@ export const services = (): typeof Singletons => {
     const Agents = new AgentService(Tools, Events);
     const MediaProcessor = new MediaProcessorService(Clients);
     const Behaviors = new BehaviorsService();
+    const Secrets = new SecretsService();
+    Clients.setSecrets(Secrets);
     const Conversion = new ConversionService(Clients, MediaProcessor);
     const Plugins = new CliPluginService({
       Agents,
@@ -89,7 +94,7 @@ export const services = (): typeof Singletons => {
       Events,
       Embeddings: new EmbeddingsService(),
       Flags: new FlagsService(),
-      Mcp: new McpService(),
+      Mcp: new McpService(Secrets),
       MediaProcessor,
       Conversion,
       Plugins,
@@ -98,6 +103,7 @@ export const services = (): typeof Singletons => {
       Behaviors,
       RuntimeReload: new RuntimeReloadService(),
       Extensions: new ExtensionsService(),
+      Secrets,
     };
 
     Singletons.Tools.setContext({
@@ -107,6 +113,7 @@ export const services = (): typeof Singletons => {
       Clients,
       Behaviors,
       Extensions: Singletons.Extensions,
+      Secrets,
     });
   }
 

@@ -71,6 +71,8 @@ import { addToolCommand } from "./commands/tool";
 import { addRepoCommand } from "./commands/repo";
 import { addAppCommand } from "./commands/app";
 import { addHistoryCommand } from "./commands/history";
+import { addSecretsCommand } from "./commands/secrets";
+import { addEnvCommand } from "./commands/env";
 
 // Handle unhandled promise rejections gracefully — particularly from MCP SDK
 // which fires errors via event emitters that can bypass Promise.allSettled.
@@ -115,6 +117,8 @@ async function main() {
   addInitCommand(program);
   addLoginCommand(program);
   addRemoteCommand(program);
+  addSecretsCommand(program);
+  addEnvCommand(program);
   addOrgCommand(program);
   addUpdateCommand(program);
   addGenerateCommand(program);
@@ -173,6 +177,11 @@ async function main() {
           // .Tools in the early phase too (no service graph is spun up).
           Extensions: coreServices().Extensions,
           Tools: coreServices().Tools,
+          // Lets modules register credential providers / passphrase sources
+          // (e.g. keychain://, op://) before any command resolves references.
+          // Secrets is a singleton, so setupServices() (MCP + model clients)
+          // sees providers registered here.
+          Secrets: coreServices().Secrets,
         }
       );
     }

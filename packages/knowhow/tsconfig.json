@@ -28,7 +28,8 @@
     "node_modules",
     "**/*.ignore.ts",
     "tests/**/fixtures/**/*.ts",
-    "tests/tree-sitter/test-files/**/*.ts"
+    "tests/tree-sitter/test-files/**/*.ts",
+    "tests/unit/services/secrets/KeychainModule.test.ts"
 
   ]
 }

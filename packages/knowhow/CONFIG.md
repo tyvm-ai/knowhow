@@ -88,6 +88,26 @@ Here is an overview of examples from various `knowhow.json` configuration files 
   ],
 ```
 
+MCP server processes do **not** inherit your whole shell environment. They get a minimal
+safe set (`HOME, PATH, SHELL, TERM, USER, LOGNAME`) plus their `env` block. Values in `env` and
+`authorization_token` can be literals or secret references:
+
+```json
+    {
+      "name": "github",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "vault://dev/GITHUB_TOKEN" },
+      "inheritEnv": ["HTTPS_PROXY"]
+    }
+```
+
+- `env://NAME`, `file:///path`, `vault://group/NAME` (alias `secret://`) are resolved at connect time.
+  With `@tyvm/knowhow-module-keychain` in `modules`, `keychain://service/account`, `op://vault/item/field` and `bw://item/field` work as well.
+- `inheritEnv: ["A", "B"]` passes only those parent variables; `inheritEnv: true` restores the old behaviour (full env)
+
+See [docs/secrets.md](./docs/secrets.md) for `knowhow secrets` / `knowhow env`.
+
 ## Expose Tools to Knowhow Site via workers
 After you've connected via `knowhow login` you can connect tools from your local machine
 Run `knowhow worker` to generate a block like below. Edit it to include the tools you want to expose.
@@ -135,6 +155,24 @@ Then run `knowhow worker` again to connect
     }
   ],
 ```
+
+## Model provider API keys from the vault / keychain
+`apiKey` and `headers` values in `modelProviders` can be secret references. They are resolved in memory,
+never written to `process.env`, and `apiKey` takes precedence over `envKey`. A reference that can't be resolved
+gives a warning, and only that provider is skipped.
+```json
+  "modules": ["@tyvm/knowhow-module-keychain"],
+  "modelProviders": [
+    { "provider": "openai", "apiKey": "vault://ai/OPENAI_API_KEY" },
+    {
+      "provider": "gateway",
+      "url": "https://llm.internal",
+      "apiKey": "keychain://knowhow/GATEWAY_KEY",
+      "headers": { "X-Team-Token": "op://Eng/Gateway/team-token" }
+    }
+  ],
+```
+See [docs/secrets.md](./docs/secrets.md) for `secrets push`, `rekey` and keychain-backed vault passphrases.
 
 ## Agent Tasks: rename all video files in a folder
 ```

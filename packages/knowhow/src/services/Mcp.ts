@@ -1,4 +1,4 @@
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import Anthropic from "@anthropic-ai/sdk";
 import { spawn } from "child_process";
@@ -18,6 +18,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { StdioServerParameters } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { MCPWebSocketTransport } from "./McpWebsocketTransport";
+import { SecretsService } from "./secrets/SecretsService";
 
 type CachedTool = Anthropic.Tool;
 export type McpTool = CachedTool & {
@@ -98,11 +99,56 @@ function removeStaleStartupLock(lockPath: string) {
   }
 }
 
+let defaultSecrets: SecretsService | undefined;
+function getDefaultSecrets() {
+  return (defaultSecrets ??= new SecretsService());
+}
+
+/**
+ * Build the environment for an MCP child process.
+ *
+ * The child does NOT inherit the full parent environment (which may hold API
+ * keys for unrelated services). It gets:
+ *   1. the SDK's safe defaults (HOME, LOGNAME, PATH, SHELL, TERM, USER / Windows equivalents)
+ *   2. `inheritEnv: true` → all of process.env, or `inheritEnv: [names]` → only those
+ *   3. explicit `env` values (already resolved from secret references)
+ */
+export function buildMcpChildEnv(
+  mcp: Pick<McpConfig, "env" | "inheritEnv">,
+  resolvedEnv: Record<string, string> = (mcp.env as Record<string, string>) || {},
+  parentEnv: NodeJS.ProcessEnv = process.env
+): Record<string, string> {
+  const env: Record<string, string> = { ...getDefaultEnvironment() };
+  if (mcp.inheritEnv === true) {
+    for (const [key, value] of Object.entries(parentEnv)) {
+      if (value !== undefined) env[key] = value;
+    }
+  } else if (Array.isArray(mcp.inheritEnv)) {
+    for (const key of mcp.inheritEnv) {
+      const value = parentEnv[key];
+      if (value !== undefined) env[key] = value;
+    }
+  }
+  return { ...env, ...resolvedEnv };
+}
+
+/** Resolve secret references in `mcp.env` and build the child env. */
+export async function resolveMcpChildEnv(
+  mcp: McpConfig,
+  secrets: SecretsService = getDefaultSecrets()
+): Promise<Record<string, string>> {
+  const resolved = await secrets.resolveRecord(mcp.env, { reason: `MCP server '${mcp.name}'` });
+  return buildMcpChildEnv(mcp, resolved);
+}
+
 /**
  * If an MCP config has both a localhost `url` and a `command`, this function
  * ensures the server is running. A cross-process lock prevents process storms.
  */
-export async function ensureLocalServer(mcp: McpConfig): Promise<void> {
+export async function ensureLocalServer(
+  mcp: McpConfig,
+  secrets: SecretsService = getDefaultSecrets()
+): Promise<void> {
   if (!mcp.url || !mcp.command) return;
   if (!isLocalhostUrl(mcp.url)) {
     throw new Error(`MCP '${mcp.name}': refusing to auto-start a command for non-local URL ${mcp.url}`);
@@ -129,11 +175,12 @@ export async function ensureLocalServer(mcp: McpConfig): Promise<void> {
 
   if (lockFd !== undefined) {
     try {
+      const childEnv = await resolveMcpChildEnv(mcp, secrets);
       console.log(`MCP '${mcp.name}': starting server with command: ${mcp.command} ${(mcp.args || []).join(" ")}`);
       const child = spawn(mcp.command, mcp.args || [], {
         detached: true,
         stdio: "ignore",
-        env: mcp.env ? { ...process.env, ...mcp.env } : process.env,
+        env: childEnv,
       });
       let startupFailure: Error | undefined;
       child.once("error", (error) => { startupFailure = error; });
@@ -177,6 +224,9 @@ export class McpService {
   mcpPrefix = "mcp";
   toolAliases: Record<string, string> = {};
 
+  /** Resolves secret references in `env` / `authorization_token`. */
+  constructor(public secrets: SecretsService = getDefaultSecrets()) {}
+
   async createStdioClients(mcpServers: McpConfig[] = []) {
     if (this.clients.length) {
       return this.clients;
@@ -195,12 +245,12 @@ export class McpService {
    * are picked up without restarting the agent process.
    */
   async createTransport(mcp: McpConfig): Promise<Transport> {
-    await ensureLocalServer(mcp);
+    await ensureLocalServer(mcp, this.secrets);
     if (mcp.command && !mcp.url) {
       const stdioParams: StdioServerParameters = {
         command: mcp.command,
         args: mcp.args,
-        env: mcp.env ? { ...process.env, ...mcp.env } : undefined,
+        env: await resolveMcpChildEnv(mcp, this.secrets),
       };
       return new StdioClientTransport(stdioParams);
     }
@@ -218,13 +268,18 @@ export class McpService {
           mcp.authorization_token = token.trim();
         }
       }
+      // Resolve secret references (vault://, env://, file://, ...) in memory only;
+      // the config object keeps the reference.
+      const authToken = await this.secrets.resolve(mcp.authorization_token, {
+        reason: `MCP server '${mcp.name}'`,
+      });
       const scheme = mcp.authorization_scheme === "basic" ? "Basic" : "Bearer";
       const transport = new StreamableHTTPClientTransport(new URL(mcp.url), {
         requestInit: {
           headers: {
             "User-Agent": knowhowMcpClient.name,
-            ...(mcp.authorization_token && {
-              Authorization: `${scheme} ${mcp.authorization_token}`,
+            ...(authToken && {
+              Authorization: `${scheme} ${authToken}`,
             }),
           },
         },

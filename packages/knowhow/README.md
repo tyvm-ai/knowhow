@@ -218,6 +218,18 @@ Knowhow reads your project configuration from:
 
 Full reference: [`autodoc/config-reference.md`](autodoc/config-reference.md)
 
+### 🔐 Secrets & env groups
+
+Keep API keys out of your shell env with the local encrypted vault, and run commands with a group injected:
+
+```bash
+knowhow secrets import --from-env OPENAI_API_KEY,ANTHROPIC_API_KEY --as-group ai
+knowhow env run ai -- npm test
+```
+
+MCP servers get an isolated env (safe defaults plus their own `env`). Use `vault://`, `env://`, or `file://` references, and `inheritEnv` to pass extra variables through.
+Guide: [`docs/secrets.md`](docs/secrets.md)
+
 ---
 
 ## 🔌 Plugins

@@ -56,6 +56,9 @@ export function ensureDefaultMic(): ReturnType<typeof import("./microphone").ens
 // ── classes / values ────────────────────────────────────────────────────────
 
 export { ExtensionsService } from "./services/ExtensionsService";
+export { SecretsService } from "./services/secrets/SecretsService";
+export { VaultProvider, EnvProvider, FileProvider, MissingSecretError } from "./services/secrets";
+export type { CredentialProvider, SecretRef, ResolveOptions, PassphraseSource, GroupMeta } from "./services/secrets";
 export { ToolsService } from "./services/Tools";
 export { BaseAgent } from "./agents/base/base";
 export { BaseInteractiveAgentHandle, isInteractiveAgent } from "./services/InteractiveAgentRuntime";

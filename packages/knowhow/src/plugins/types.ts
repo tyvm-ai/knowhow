@@ -33,4 +33,5 @@ export interface PluginContext {
   Tools?: ToolsService;
   Plugins?: PluginService;
   Behaviors?: BehaviorsService;
+  Secrets?: import("../services/secrets/SecretsService").SecretsService;
 }

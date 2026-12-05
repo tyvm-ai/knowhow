@@ -38,6 +38,11 @@ function globalResolvePaths(): string[] {
   ];
 }
 
+export interface LoadModulesOptions {
+  /** Only run each module's `register()` phase (see registerModulesFromConfig). */
+  registerOnly?: boolean;
+}
+
 export class ModulesService {
   private _loadedModules: {
     modulePath: string;
@@ -58,7 +63,8 @@ export class ModulesService {
   async loadModulesFrom(
     config: { modules: string[] } & any,
     context?: Partial<ModuleContext>,
-    resolvePaths: string[] = localResolvePaths()
+    resolvePaths: string[] = localResolvePaths(),
+    options: LoadModulesOptions = {}
   ) {
     // If no context provided, fall back to global singletons
     if (!context) {
@@ -179,6 +185,8 @@ export class ModulesService {
       }
 
       if (!loaded) {
+        // Register-only pre-pass: stay quiet, the full pass reports failures.
+        if (options.registerOnly) continue;
         // All candidates failed — report the last (most fully-resolved) error.
         const last = errors[errors.length - 1];
         const detail = last
@@ -197,6 +205,8 @@ export class ModulesService {
         module: importedModule,
       });
     }
+
+    if (options.registerOnly) return;
 
     // Phase 2: init every successfully-loaded module now that all `register`
     // phases have run and injected their services into `context`.
@@ -288,7 +298,21 @@ export class ModulesService {
     }
   }
 
-  async loadModulesFromConfig(context?: ModuleContext) {
+  /**
+   * Run only the modules' `register()` phase (no init, no tool/agent/client
+   * registration). Used before MCP servers / model providers are connected so
+   * modules can register credential providers (keychain://, op://, ...) and
+   * vault passphrase sources first. `register()` is idempotent by contract.
+   */
+  async registerModulesFromConfig(context: Partial<ModuleContext>) {
+    try {
+      await this.loadModulesFromConfig(context as ModuleContext, { registerOnly: true });
+    } catch {
+      // Non-fatal: the full load reports module errors.
+    }
+  }
+
+  async loadModulesFromConfig(context?: ModuleContext, options: LoadModulesOptions = {}) {
     const config = await getConfig();
 
     const globalConfig = await getGlobalConfig();
@@ -310,7 +334,8 @@ export class ModulesService {
       await this.loadModulesFrom(
         { ...globalConfig, ...config, modules: globalModules },
         context,
-        globalResolvePaths()
+        globalResolvePaths(),
+        options
       );
     }
 
@@ -320,7 +345,8 @@ export class ModulesService {
       await this.loadModulesFrom(
         { ...config, modules: localModules },
         context,
-        localResolvePaths()
+        localResolvePaths(),
+        options
       );
     }
   }

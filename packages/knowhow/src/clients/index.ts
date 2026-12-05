@@ -32,6 +32,7 @@ import { KnowhowGenericClient } from "./knowhow";
 import { HttpClient } from "./http";
 import { HttpMediaClient, normalizeCustomProviderUrl } from "./httpMedia";
 import { ModelProvider } from "../types";
+import type { SecretsService } from "../services/secrets/SecretsService";
 import { getConfig, getConfigSync, getGlobalConfig } from "../config";
 import { loadKnowhowJwt, KNOWHOW_API_URL } from "../services/KnowhowClient";
 import { keyPairExists } from "../auth/keyManager";
@@ -182,6 +183,35 @@ export class AIClient {
     ...BUILT_IN_PROVIDER_REGISTRY,
   };
 
+  /** Secret resolver for `apiKey` / `headers` references (defaults to the core singleton). */
+  private secrets?: SecretsService;
+
+  setSecrets(secrets: SecretsService) {
+    this.secrets = secrets;
+  }
+
+  private getSecrets(): SecretsService {
+    // Lazy: services() constructs AIClient, so avoid a require cycle at load time.
+    return (this.secrets ??= require("../services").services().Secrets);
+  }
+
+  /**
+   * Resolve secret references in `apiKey` and `headers` (in memory only).
+   * Returns a copy of the entry; entries without references are returned as-is.
+   */
+  async resolveProviderSecrets(entry: ModelProvider): Promise<ModelProvider> {
+    const headerValues = Object.values(entry.headers || {});
+    if (entry.apiKey === undefined && !headerValues.length) return entry;
+    const secrets = this.getSecrets();
+    const hasRef = (entry.apiKey !== undefined && secrets.isRef(entry.apiKey)) || headerValues.some((v) => secrets.isRef(v));
+    if (!hasRef) return entry;
+    const reason = `model provider '${entry.provider}'`;
+    const resolved: ModelProvider = { ...entry };
+    if (entry.apiKey !== undefined) resolved.apiKey = await secrets.resolve(entry.apiKey, { reason });
+    if (entry.headers) resolved.headers = await secrets.resolveRecord(entry.headers, { reason });
+    return resolved;
+  }
+
   constructor() {
     // _initDefaultProviders is async but we fire-and-forget here.
     // Call registerModelProviders() or registerConfiguredModels() after construction
@@ -214,6 +244,20 @@ export class AIClient {
 
     // 2. Known clientClass
     if (reg?.clientClass) {
+      // An explicit apiKey (already resolved from a secret reference) wins over envKey.
+      if (entry.apiKey) {
+        const client = new reg.clientClass(entry.apiKey);
+        if (client instanceof HttpClient) {
+          client.setOptions({
+            timeout: entry.timeout,
+            headers: entry.headers,
+            extra_body: entry.extra_body,
+          });
+          if (entry.pricing) client.setPrices(entry.pricing);
+        }
+        return client;
+      }
+
       // Use the entry's envKey, or fall back to the DEFAULT_PROVIDERS envKey for this provider
       const effectiveEnvKey =
         entry.envKey ??
@@ -268,6 +312,9 @@ export class AIClient {
       );
       if (entry.jwtFile) {
         client.loadJwtFile(entry.jwtFile);
+      }
+      if (entry.apiKey) {
+        client.setKey(entry.apiKey);
       }
       // For custom HTTP providers, use entry.pricing if available
       if (entry.pricing) client.setPrices(entry.pricing);
@@ -349,7 +396,15 @@ export class AIClient {
    * For HTTP-only providers, falls back to loadProviderModels() (live /models call).
    */
   async registerModelProviders(providers: ModelProvider[]) {
-    for (const entry of providers) {
+    for (const configured of providers) {
+      let entry: ModelProvider;
+      try {
+        entry = await this.resolveProviderSecrets(configured);
+      } catch (error: any) {
+        // Missing / locked secret: skip this provider, never crash startup.
+        console.warn(`⚠️  Skipping model provider '${configured.provider}': ${error?.message || error}`);
+        continue;
+      }
       const client = this.resolveClient(entry);
 
       if (!client) {

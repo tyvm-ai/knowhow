@@ -539,7 +539,7 @@ async function getLocalMcp(name: string) {
 // Remote (backend) operations
 // ──────────────────────────────────────────────────────────────────────────────
 
-async function getRemoteClient() {
+export async function getRemoteClient() {
   const client = new KnowhowSimpleClient();
   await client.checkJwt();
   return client;
@@ -797,6 +797,27 @@ function parseEnvList(envList: string[]): Record<string, string> {
 // ──────────────────────────────────────────────────────────────────────────────
 // Remote secrets operations
 // ──────────────────────────────────────────────────────────────────────────────
+
+/** HTTP implementation of the remote secrets API, used by `knowhow secrets push`. */
+export function createRemoteSecretsApi(): import("../services/secrets/remote").RemoteSecretsApi {
+  let clientPromise: Promise<KnowhowSimpleClient> | undefined;
+  const headers = async () => ((await (clientPromise ??= getRemoteClient())) as any).headers;
+  const base = `${KNOWHOW_API_URL}/api/secrets`;
+  return {
+    async list(scope) {
+      const response = await http.get(`${base}/${scope}`, { headers: await headers() });
+      const list = (response as any).data || response;
+      return Array.isArray(list) ? list : [];
+    },
+    async create(scope, name, value) {
+      const response = await http.post(`${base}/${scope}`, { name, value }, { headers: await headers() });
+      return (response as any).data || response || {};
+    },
+    async update(scope, id, value) {
+      await http.put(`${base}/${scope}/${encodeURIComponent(id)}`, { value }, { headers: await headers() });
+    },
+  };
+}
 
 async function listRemoteSecrets() {
   const client = await getRemoteClient();

@@ -79,6 +79,8 @@ export interface ModuleContext {
   Program?: Command;
   Behaviors?: BehaviorsService;
   Extensions?: ExtensionsService;
+  /** Secret resolution; modules may `Secrets.register(provider)` (e.g. keychain, op://) */
+  Secrets?: import("../secrets/SecretsService").SecretsService;
   [key: string]: any;
   Tracing?: typeof TracingServiceType;
 }

@@ -210,7 +210,17 @@ export type McpConfig = {
   command?: string;
   url?: string;
   args?: string[];
+  /**
+   * Extra env vars for the server process. Values may be literals or secret
+   * references (`vault://group/NAME`, `secret://…`, `env://NAME`, `file:///path`).
+   */
   env?: { [key: string]: string };
+  /**
+   * By default stdio/auto-started MCP servers only receive a minimal safe env
+   * (HOME, PATH, SHELL, TERM, USER, …) plus `env`. Set `true` to pass the full
+   * parent environment (legacy behaviour) or a list of variable names to pass.
+   */
+  inheritEnv?: boolean | string[];
   params?: Partial<{ socket: WebSocket }>;
   authorization_token?: string;
   authorization_token_file?: string;
@@ -221,6 +231,15 @@ export type ModelProvider = {
   url?: string;
   provider: string;
   envKey?: string;
+  /**
+   * API key for this provider, normally a secret reference such as
+   * `vault://ai/OPENAI_API_KEY`, `env://MY_KEY`, `keychain://knowhow/openai`
+   * or `op://Private/OpenAI/credential`. Resolved in memory at registration
+   * time (never written to process.env); takes precedence over `envKey`.
+   * For custom `url` providers it is sent as `Authorization: Bearer <key>`.
+   */
+  apiKey?: string;
+  /** Header values may also be secret references. */
   headers?: { [key: string]: string };
   jwtFile?: string;
   timeout?: number;

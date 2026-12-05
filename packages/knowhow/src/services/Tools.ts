@@ -50,6 +50,7 @@ export interface ToolContext {
   Mcp?: McpService;
   Behaviors?: BehaviorsService;
   Extensions?: import("./ExtensionsService").ExtensionsService;
+  Secrets?: import("./secrets/SecretsService").SecretsService;
   metadata?: { [key: string]: any };
   /**
    * Services injected by modules (e.g. computer-use sets `ComputerUse`).

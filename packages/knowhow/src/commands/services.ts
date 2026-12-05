@@ -23,6 +23,7 @@ export async function setupServices() {
     Behaviors,
     RuntimeReload,
     Extensions,
+    Secrets,
   } = services();
 
   await Plugins.refreshConfiguredState();
@@ -96,6 +97,12 @@ export async function setupServices() {
     console.warn(`⚠ Could not renew the Knowhow session before startup: ${message}`);
   }
 
+  // Let modules register credential providers / vault passphrase sources
+  // (register() phase only) before MCP env and model-provider apiKey
+  // references are resolved below.
+  const modulesService = new ModulesService();
+  await modulesService.registerModulesFromConfig({ Secrets, Extensions, Events });
+
   console.log("🔌 Connecting to MCP...");
   try {
     await Mcp.connectToConfigured(Tools);
@@ -111,7 +118,6 @@ export async function setupServices() {
   console.log("✓ Services are set up and ready to go!");
 
   console.log("📦 Loading modules from config...");
-  const modulesService = new ModulesService();
   const moduleContext = {
     Agents,
     Embeddings,
@@ -123,6 +129,7 @@ export async function setupServices() {
     Events,
     Tracing: TracingService,
     Extensions,
+    Secrets,
   };
 
   // Call destroy() on all modules when the process is shutting down so they
@@ -152,6 +159,7 @@ export async function setupServices() {
     } catch (_) {}
 
     await Behaviors.initFromConfig();
+    await modulesService.registerModulesFromConfig({ Secrets, Extensions, Events });
     await Mcp.connectToConfigured(Tools);
     await Clients.registerConfiguredModels();
     await modulesService.loadModulesFromConfig(moduleContext);

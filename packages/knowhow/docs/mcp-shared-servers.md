@@ -16,3 +16,12 @@ lsof -nP -iTCP:9222 -sTCP:LISTEN
 ```
 
 Chrome's built-in debugging mode may expose only the WebSocket path from `DevToolsActivePort`, rather than `/json/version`. In that case the Playwright MCP bootstrap command must read both lines and pass the resulting `ws://127.0.0.1:<port>/devtools/browser/<uuid>` to `--cdp-endpoint`. Chrome asks the user to allow each new controlling application.
+
+## Environment of started servers
+
+Servers started by Knowhow, whether stdio `command` servers or the detached bootstrap of a
+`url` + `command` server, do **not** inherit Knowhow's full environment. They receive only the
+safe defaults (`HOME, LOGNAME, PATH, SHELL, TERM, USER`), the variables listed in `inheritEnv`
+(or everything with `inheritEnv: true`), and their `env` block. Secret references
+(`vault://`, `env://`, `file://`) in that block are resolved first. Note that a shared server
+keeps the env of whichever client started it. See [secrets.md](./secrets.md).
