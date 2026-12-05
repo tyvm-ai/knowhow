@@ -18,6 +18,8 @@ import {
 // ─── Model IDs ────────────────────────────────────────────────────────────────
 
 export const OpenAiModels = {
+  GPT_62_Astra: "gpt-6.2-astra",
+  GPT_62_Sol: "gpt-6.2-sol",
   GPT_6_Astra: "gpt-6-astra",
   GPT_61_Sol: "gpt-6.1-sol",
   GPT_61_Terra: "gpt-6.1-terra",
@@ -107,6 +109,8 @@ export const OpenAiEmbeddingModels: Record<string, string> = {
 // ─── Modality arrays ──────────────────────────────────────────────────────────
 
 export const OpenAiReasoningModels: string[] = [
+  OpenAiModels.GPT_62_Astra,
+  OpenAiModels.GPT_62_Sol,
   OpenAiModels.GPT_6_Astra,
   OpenAiModels.GPT_61_Sol,
   OpenAiModels.GPT_61_Terra,
@@ -140,6 +144,8 @@ export const OpenAiReasoningModels: string[] = [
 ];
 
 export const OpenAiChatModels: string[] = [
+  OpenAiModels.GPT_62_Astra,
+  OpenAiModels.GPT_62_Sol,
   OpenAiModels.GPT_6_Astra,
   OpenAiModels.GPT_61_Sol,
   OpenAiModels.GPT_61_Terra,
@@ -175,6 +181,8 @@ export const OpenAiEmbeddingModelsList: string[] = [
 ];
 
 export const OpenAiResponsesOnlyModels: string[] = [
+  OpenAiModels.GPT_62_Astra,
+  OpenAiModels.GPT_62_Sol,
   OpenAiModels.GPT_6_Astra,
   OpenAiModels.GPT_61_Sol,
   OpenAiModels.GPT_61_Terra,
@@ -263,13 +271,31 @@ export const OpenAiSearchModels: string[] = [
 
 // ─── Pricing (USD per 1M tokens) ──────────────────────────────────────────────
 
+// Standard-tier prices verified against https://developers.openai.com/api/docs/pricing (2026-12-05).
+// Long context (>272K input) is 2× input / cached / cache-write and 1.5× output.
+// Deprecation dates + replacements follow https://developers.openai.com/api/docs/deprecations (2026-12-05).
 export const OpenAiTextPricing: Record<string, ModelPricing> = {
+  [OpenAiModels.GPT_62_Astra]: {
+    input: 8.0, cached_input: 0.4, cache_write: 10.0, output: 40.0,
+    input_gt_200k: 16.0, cached_input_gt_200k: 0.8,
+    cache_write_gt_200k: 20.0, output_gt_200k: 60.0,
+    long_context_threshold: 272_000,
+    reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+  },
+  [OpenAiModels.GPT_62_Sol]: {
+    input: 2.0, cached_input: 0.1, cache_write: 2.5, output: 10.0,
+    input_gt_200k: 4.0, cached_input_gt_200k: 0.2,
+    cache_write_gt_200k: 5.0, output_gt_200k: 15.0,
+    long_context_threshold: 272_000,
+    reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+  },
   [OpenAiModels.GPT_6_Astra]: {
     input: 10.0, cached_input: 1.0, cache_write: 12.5, output: 50.0,
     input_gt_200k: 20.0, cached_input_gt_200k: 2.0,
     cache_write_gt_200k: 25.0, output_gt_200k: 75.0,
     long_context_threshold: 272_000,
     reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+    replacedBy: OpenAiModels.GPT_62_Astra,
   },
   [OpenAiModels.GPT_61_Sol]: {
     input: 2.0, cached_input: 0.1, cache_write: 2.5, output: 10.0,
@@ -277,8 +303,9 @@ export const OpenAiTextPricing: Record<string, ModelPricing> = {
     cache_write_gt_200k: 5.0, output_gt_200k: 15.0,
     long_context_threshold: 272_000,
     reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+    replacedBy: OpenAiModels.GPT_62_Sol,
   },
-  // gpt-6.1-terra: $1 / $5 per 1M (OpenRouter listing; 1.05M context, long-context tier above 272K)
+  // gpt-6.1-terra: $1 / $5 per 1M (verified on OpenAI's pricing page; long-context tier above 272K)
   [OpenAiModels.GPT_61_Terra]: {
     input: 1.0, cached_input: 0.05, cache_write: 1.25, output: 5.0,
     input_gt_200k: 2.0, cached_input_gt_200k: 0.1,
@@ -302,14 +329,14 @@ export const OpenAiTextPricing: Record<string, ModelPricing> = {
   },
   // gpt-5.6 series — long-context pricing applies above 272K input tokens
   [OpenAiModels.GPT_56_Sol]: {
-    input: 4.0,
-    cached_input: 0.40,
-    cache_write: 5.00,
-    output: 20.0,
-    input_gt_200k: 8.0,
-    cached_input_gt_200k: 0.80,
-    cache_write_gt_200k: 10.0,
-    output_gt_200k: 30.0,
+    input: 5.0,
+    cached_input: 0.50,
+    cache_write: 6.25,
+    output: 30.0,
+    input_gt_200k: 10.0,
+    cached_input_gt_200k: 1.0,
+    cache_write_gt_200k: 12.5,
+    output_gt_200k: 45.0,
     long_context_threshold: 272_000,
     changelog: [
       {
@@ -321,6 +348,11 @@ export const OpenAiTextPricing: Record<string, ModelPricing> = {
         date: "2026-08-21",
         note: "Promotional price reduction announced for three months (through November 21, 2026)",
         pricing: { input: 4.0, cached_input: 0.4, cache_write: 5.0, output: 20.0, input_gt_200k: 8.0, cached_input_gt_200k: 0.8, cache_write_gt_200k: 10.0, output_gt_200k: 30.0, long_context_threshold: 272_000 },
+      },
+      {
+        date: "2026-11-22",
+        note: "Promotion ended; back to launch pricing",
+        pricing: { input: 5.0, cached_input: 0.5, cache_write: 6.25, output: 30.0, input_gt_200k: 10.0, cached_input_gt_200k: 1.0, cache_write_gt_200k: 12.5, output_gt_200k: 45.0, long_context_threshold: 272_000 },
       },
     ],
     replacedBy: OpenAiModels.GPT_6_Sol,
@@ -336,7 +368,7 @@ export const OpenAiTextPricing: Record<string, ModelPricing> = {
   [OpenAiModels.GPT_55_Pro]: { input: 30.0, cached_input: 0, output: 180.0, reasoningLevels: ["medium", "high", "xhigh"], replacedBy: OpenAiModels.GPT_6_Astra },
   [OpenAiModels.GPT_54]: { input: 2.5, cached_input: 0.25, output: 15.0, replacedBy: OpenAiModels.GPT_55 },
   [OpenAiModels.GPT_54_Mini]: { input: 0.75, cached_input: 0.075, output: 4.5, replacedBy: OpenAiModels.GPT_56_Luna },
-  [OpenAiModels.GPT_54_Nano]: { input: 0.2, cached_input: 0.02, output: 1.25, replacedBy: OpenAiModels.GPT_56_Luna },
+  [OpenAiModels.GPT_54_Nano]: { input: 0.2, cached_input: 0.02, output: 1.25, deprecated: true, deprecationDate: "2027-04-01", replacedBy: OpenAiModels.GPT_6_Luna },
   [OpenAiModels.GPT_54_Pro]: { input: 30.0, cached_input: 0, output: 180.0, replacedBy: OpenAiModels.GPT_55_Pro },
   [OpenAiModels.GPT_53_Chat]: {
     input: 1.75,
@@ -348,7 +380,9 @@ export const OpenAiTextPricing: Record<string, ModelPricing> = {
     input: 1.75,
     cached_input: 0.175,
     output: 14.0,
-    replacedBy: OpenAiModels.GPT_54,
+    deprecated: true,
+    deprecationDate: "2027-04-01",
+    replacedBy: OpenAiModels.GPT_62_Sol,
   },
   [OpenAiModels.GPT_53_Codex_Spark]: {
     input: 1.75,
@@ -361,31 +395,31 @@ export const OpenAiTextPricing: Record<string, ModelPricing> = {
   [OpenAiModels.GPT_52_Chat]:  { input: 1.75, cached_input: 0.175, output: 14.0, deprecated: true, deprecationDate: "2026-07-23" },
   [OpenAiModels.GPT_52_Codex]: { input: 1.75, cached_input: 0.175, output: 14.0, deprecated: true, deprecationDate: "2026-07-23" },
   [OpenAiModels.GPT_52_Pro]: { input: 21.0, cached_input: 0, output: 168.0, reasoningLevels: ["medium", "high", "xhigh"], replacedBy: OpenAiModels.GPT_54_Pro },
-  [OpenAiModels.GPT_51]: { input: 1.25, cached_input: 0.125, output: 10.0, replacedBy: OpenAiModels.GPT_52 },
+  [OpenAiModels.GPT_51]: { input: 1.25, cached_input: 0.125, output: 10.0, deprecated: true, deprecationDate: "2027-04-01", replacedBy: OpenAiModels.GPT_62_Sol },
   [OpenAiModels.GPT_51_Chat]:      { input: 1.25, cached_input: 0.125, output: 10.0, deprecated: true, deprecationDate: "2026-07-23" },
   [OpenAiModels.GPT_51_Codex]:     { input: 1.25, cached_input: 0.125, output: 10.0, deprecated: true, deprecationDate: "2026-07-23" },
   [OpenAiModels.GPT_51_Codex_Max]: { input: 1.25, cached_input: 0.125, output: 10.0, deprecated: true, deprecationDate: "2026-07-23" },
   [OpenAiModels.GPT_51_Codex_Mini]:{ input: 0.25, cached_input: 0.025, output: 2.0,  deprecated: true, deprecationDate: "2026-07-23" },
-  [OpenAiModels.GPT_5]: { input: 1.25, cached_input: 0.125, output: 10.0, replacedBy: OpenAiModels.GPT_51 },
-  [OpenAiModels.GPT_5_Pro]: { input: 15.0, cached_input: 0, output: 120.0, reasoningLevels: ["high"], replacedBy: OpenAiModels.GPT_52_Pro },
+  [OpenAiModels.GPT_5]: { input: 1.25, cached_input: 0.125, output: 10.0, deprecated: true, deprecationDate: "2026-12-11", replacedBy: OpenAiModels.GPT_62_Sol },
+  [OpenAiModels.GPT_5_Pro]: { input: 15.0, cached_input: 0, output: 120.0, reasoningLevels: ["high"], deprecated: true, deprecationDate: "2026-12-11", replacedBy: OpenAiModels.GPT_62_Sol },
   [OpenAiModels.GPT_5_Chat]: { input: 1.25, cached_input: 0.125, output: 10.0, deprecated: true, deprecationDate: "2026-07-23" },
   [OpenAiModels.GPT_5_Codex]: { input: 1.25, cached_input: 0.125, output: 10.0, deprecated: true, deprecationDate: "2026-07-23" },
-  [OpenAiModels.GPT_5_Mini]: { input: 0.25, cached_input: 0.025, output: 2.0, replacedBy: OpenAiModels.GPT_54_Mini },
-  [OpenAiModels.GPT_5_Nano]: { input: 0.05, cached_input: 0.005, output: 0.4, replacedBy: OpenAiModels.GPT_54_Nano },
-  [OpenAiModels.GPT_41]: { input: 2.0, cached_input: 0.5, output: 8.0, replacedBy: OpenAiModels.GPT_54 },
-  [OpenAiModels.GPT_41_Mini]: { input: 0.4, cached_input: 0.1, output: 1.6, replacedBy: OpenAiModels.GPT_54_Mini },
+  [OpenAiModels.GPT_5_Mini]: { input: 0.25, cached_input: 0.025, output: 2.0, deprecated: true, deprecationDate: "2026-12-11", replacedBy: OpenAiModels.GPT_61_Terra },
+  [OpenAiModels.GPT_5_Nano]: { input: 0.05, cached_input: 0.005, output: 0.4, deprecated: true, deprecationDate: "2026-12-11", replacedBy: OpenAiModels.GPT_6_Luna },
+  [OpenAiModels.GPT_41]: { input: 2.0, cached_input: 0.5, output: 8.0, deprecated: true, deprecationDate: "2027-01-14", replacedBy: OpenAiModels.GPT_6_Luna },
+  [OpenAiModels.GPT_41_Mini]: { input: 0.4, cached_input: 0.1, output: 1.6, deprecated: true, deprecationDate: "2027-01-14", replacedBy: OpenAiModels.GPT_6_Luna },
   [OpenAiModels.GPT_41_Nano]: { input: 0.1, cached_input: 0.025, output: 0.4, deprecated: true, deprecationDate: "2026-10-23", replacedBy: OpenAiModels.GPT_54_Nano },
   [OpenAiModels.GPT_45]: { input: 75.0, cached_input: 37.5, output: 150.0, deprecated: true, deprecationDate: "2025-07-14", replacedBy: OpenAiModels.GPT_41 },
-  [OpenAiModels.GPT_4o]: { input: 2.5, cached_input: 1.25, output: 10.0, replacedBy: OpenAiModels.GPT_41 },
+  [OpenAiModels.GPT_4o]: { input: 2.5, cached_input: 1.25, output: 10.0, deprecated: true, deprecationDate: "2027-01-14", replacedBy: OpenAiModels.GPT_6_Luna },
   [OpenAiModels.GPT_4o_Audio]:   { input: 2.5, cached_input: 0, output: 10.0, deprecated: true, deprecationDate: "2026-07-23" },
   [OpenAiModels.GPT_4o_Realtime]: { input: 5.0, cached_input: 2.5, output: 20.0, deprecated: true, deprecationDate: "2026-07-23" },
-  [OpenAiModels.GPT_4o_Mini]: { input: 0.15, cached_input: 0.075, output: 0.6, replacedBy: OpenAiModels.GPT_41_Mini },
+  [OpenAiModels.GPT_4o_Mini]: { input: 0.15, cached_input: 0.075, output: 0.6, deprecated: true, deprecationDate: "2027-01-14", replacedBy: OpenAiModels.GPT_6_Luna },
   [OpenAiModels.GPT_4o_Mini_Audio]:   { input: 0.15, cached_input: 0, output: 0.6, deprecated: true, deprecationDate: "2026-07-23" },
   [OpenAiModels.GPT_4o_Mini_Realtime]: { input: 0.6, cached_input: 0.3, output: 2.4, deprecated: true, deprecationDate: "2026-07-23" },
   [OpenAiModels.o1]:     { input: 15.0, cached_input: 7.5, output: 60.0, deprecated: true, deprecationDate: "2026-10-23", replacedBy: OpenAiModels.o3 },
   [OpenAiModels.o1_Pro]: { input: 150.0, cached_input: 0, output: 600.0, deprecated: true, deprecationDate: "2026-10-23" },
-  [OpenAiModels.o3]:     { input: 2.0, cached_input: 0.5, output: 8.0, replacedBy: OpenAiModels.GPT_54 },
-  [OpenAiModels.o3_Pro]: { input: 20.0, cached_input: 0, output: 80.0, limitedAvailability: true, replacedBy: OpenAiModels.GPT_5_Pro },
+  [OpenAiModels.o3]:     { input: 2.0, cached_input: 0.5, output: 8.0, deprecated: true, deprecationDate: "2026-12-11", replacedBy: OpenAiModels.GPT_62_Sol },
+  [OpenAiModels.o3_Pro]: { input: 20.0, cached_input: 0, output: 80.0, limitedAvailability: true, deprecated: true, deprecationDate: "2026-12-11", replacedBy: OpenAiModels.GPT_62_Sol },
   [OpenAiModels.o4_Mini]: { input: 1.1, cached_input: 0.275, output: 4.4, replacedBy: OpenAiModels.GPT_54_Mini },
   [OpenAiModels.o3_Mini]:    { input: 1.1, cached_input: 0.55, output: 4.4, deprecated: true, deprecationDate: "2026-10-23", replacedBy: OpenAiModels.o4_Mini },
   [OpenAiModels.o1_Mini]:    { input: 1.1, cached_input: 0.55, output: 4.4, deprecated: true, deprecationDate: "2025-10-27", replacedBy: OpenAiModels.o4_Mini },
@@ -428,7 +462,9 @@ export const OpenAiTextPricing: Record<string, ModelPricing> = {
     input: 2.5,
     cached_input: 1.25,
     output: 10.0,
-    replacedBy: OpenAiModels.GPT_41,
+    deprecated: true,
+    deprecationDate: "2027-01-14",
+    replacedBy: OpenAiModels.GPT_6_Luna,
   },
   [OpenAiModels.GPT_35_Turbo]: { input: 0.5, cached_input: 0, output: 1.5,  deprecated: true, deprecationDate: "2026-10-23" },
   [OpenAiModels.GPT_4]:        { input: 30.0, cached_input: 0, output: 60.0, deprecated: true, deprecationDate: "2026-10-23" },
@@ -521,6 +557,8 @@ const OpenAiExplicitCache: ModelInfo["promptCache"] = {
 };
 
 export const OpenAiExplicitCacheModels: string[] = [
+  OpenAiModels.GPT_62_Astra,
+  OpenAiModels.GPT_62_Sol,
   OpenAiModels.GPT_6_Astra,
   OpenAiModels.GPT_61_Sol,
   OpenAiModels.GPT_61_Terra,

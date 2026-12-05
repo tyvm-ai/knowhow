@@ -11,8 +11,11 @@ import { FireworksModels } from "./pricing/fireworks";
  */
 export const ContextLimits: Record<string, number> = {
   // ─── OpenAI ───────────────────────────────────────────────────────────────
+  [Models.openai.GPT_62_Astra]: 1_050_000,
+  [Models.openai.GPT_62_Sol]: 1_050_000,
   [Models.openai.GPT_6_Astra]: 1_050_000,
   [Models.openai.GPT_61_Sol]: 1_050_000,
+  [Models.openai.GPT_61_Terra]: 1_050_000,
   [Models.openai.GPT_6_Sol]: 1_050_000,
   [Models.openai.GPT_6_Luna]: 1_050_000,
   [Models.openai.GPT_56_Sol]: 1_050_000,
