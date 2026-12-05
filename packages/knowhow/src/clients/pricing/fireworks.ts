@@ -63,15 +63,15 @@ export const FireworksModels = {
 export const FireworksTextPricing: Record<string, ModelPricing> = {
   // Moonshot AI
   [FireworksModels.KimiK3]:       { input: 3.0, cache_hit: 0.30, output: 15.0 },
-  [FireworksModels.KimiK2p7Code]: { input: 0.95, cache_hit: 0.19, output: 4.0 },
+  [FireworksModels.KimiK2p7Code]: { input: 0.95, cache_hit: 0.19, output: 4.0, replacedBy: FireworksModels.KimiK3 },
 
-  [FireworksModels.KimiK2_6]:     { input: 0.95, cache_hit: 0.16, output: 4.0 },
-  [FireworksModels.KimiK2_5]:     { input: 0.60, cache_hit: 0.10, output: 3.0 },
+  [FireworksModels.KimiK2_6]:     { input: 0.95, cache_hit: 0.16, output: 4.0, replacedBy: FireworksModels.KimiK3 },
+  [FireworksModels.KimiK2_5]:     { input: 0.60, cache_hit: 0.10, output: 3.0, replacedBy: FireworksModels.KimiK2_6 },
 
   // MiniMax
   [FireworksModels.MinimaxM3]:    { input: 0.30, cache_hit: 0.06, output: 1.20 },
-  [FireworksModels.MinimaxM2_7]:  { input: 0.30, cache_hit: 0.06, output: 1.20 },
-  [FireworksModels.MinimaxM2_5]:  { input: 0.30, cache_hit: 0.03, output: 1.20 },
+  [FireworksModels.MinimaxM2_7]:  { input: 0.30, cache_hit: 0.06, output: 1.20, replacedBy: FireworksModels.MinimaxM3 },
+  [FireworksModels.MinimaxM2_5]:  { input: 0.30, cache_hit: 0.03, output: 1.20, replacedBy: FireworksModels.MinimaxM2_7 },
 
   // Qwen
   [FireworksModels.Qwen3p7Plus]:  { input: 0.40, cache_hit: 0.08, output: 1.60 },
@@ -85,23 +85,23 @@ export const FireworksTextPricing: Record<string, ModelPricing> = {
   [FireworksModels.Inkling]: { input: 1.00, cache_hit: 0.17, output: 4.05 },
 
   // Deprecated QWEN Models
-  [FireworksModels.Qwen3_6Plus]:           { input: 0.50, cache_hit: 0.10, output: 3.0, deprecated: true },
-  [FireworksModels.Qwen3p6Plus]:           { input: 0.50, cache_hit: 0.10, output: 3.0, deprecated: true },
-  [FireworksModels.Qwen3Vl30bA3bThinking]: { input: 0.15, cache_hit: 0.08, output: 0.60, deprecated: true },
-  [FireworksModels.Qwen3Vl30bA3bInstruct]: { input: 0.15, cache_hit: 0.08, output: 0.60, deprecated: true },
-  [FireworksModels.Qwen3_8b]:              { input: 0.20, cache_hit: 0.10, output: 0.20, deprecated: true },
+  [FireworksModels.Qwen3_6Plus]:           { input: 0.50, cache_hit: 0.10, output: 3.0, deprecated: true, replacedBy: FireworksModels.Qwen3p7Plus },
+  [FireworksModels.Qwen3p6Plus]:           { input: 0.50, cache_hit: 0.10, output: 3.0, deprecated: true, replacedBy: FireworksModels.Qwen3p7Plus },
+  [FireworksModels.Qwen3Vl30bA3bThinking]: { input: 0.15, cache_hit: 0.08, output: 0.60, deprecated: true, replacedBy: FireworksModels.Qwen3p7Plus },
+  [FireworksModels.Qwen3Vl30bA3bInstruct]: { input: 0.15, cache_hit: 0.08, output: 0.60, deprecated: true, replacedBy: FireworksModels.Qwen3p7Plus },
+  [FireworksModels.Qwen3_8b]:              { input: 0.20, cache_hit: 0.10, output: 0.20, deprecated: true, replacedBy: FireworksModels.Qwen3p7Plus },
 
   // Z.ai
   [FireworksModels.Glm5p2]: { input: 1.40, cache_hit: 0.26, output: 4.40 },
-  [FireworksModels.Glm5p1]: { input: 1.40, cache_hit: 0.26, output: 4.40 },
-  [FireworksModels.Glm5]:   { input: 1.00, cache_hit: 0.20, output: 3.20, deprecated: true },
-  [FireworksModels.Glm4_7]: { input: 0.60, cache_hit: 0.30, output: 2.20, deprecated: true },
+  [FireworksModels.Glm5p1]: { input: 1.40, cache_hit: 0.26, output: 4.40, replacedBy: FireworksModels.Glm5p2 },
+  [FireworksModels.Glm5]:   { input: 1.00, cache_hit: 0.20, output: 3.20, deprecated: true, replacedBy: FireworksModels.Glm5p1 },
+  [FireworksModels.Glm4_7]: { input: 0.60, cache_hit: 0.30, output: 2.20, deprecated: true, replacedBy: FireworksModels.Glm5 },
 
   // DeepSeek AI
   [FireworksModels.DeepseekV4Pro]:   { input: 1.32, cache_hit: 0.044, output: 3.96 },
   [FireworksModels.DeepseekV4Flash]: { input: 0.22, cache_hit: 0.007, output: 0.66 },
-  [FireworksModels.DeepseekV3_2]:    { input: 0.56, cache_hit: 0.28, output: 1.68, deprecated: true },
-  [FireworksModels.DeepseekV3_1]:    { input: 0.56, cache_hit: 0.28, output: 1.68, deprecated: true },
+  [FireworksModels.DeepseekV3_2]:    { input: 0.56, cache_hit: 0.28, output: 1.68, deprecated: true, replacedBy: FireworksModels.DeepseekV4Flash },
+  [FireworksModels.DeepseekV3_1]:    { input: 0.56, cache_hit: 0.28, output: 1.68, deprecated: true, replacedBy: FireworksModels.DeepseekV3_2 },
 
   // OpenAI OSS
   [FireworksModels.GptOss120b]: { input: 0.15, cache_hit: 0.01, output: 0.60 },

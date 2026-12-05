@@ -53,3 +53,5 @@ export { mergeModelInfo, withModelInfo } from "./types";
 export { getModelInfo, findCatalogEntry, promptCacheTtl } from "./modelInfo";
 export type { ResolvedModelInfo } from "./modelInfo";
 export { completions, embeddings, images, videos, audios, decisions, transactions, liveApi } from "./types";
+export { isLatestModel, getLatestModels, findReplacedByProblems } from "./latest";
+export type { ReplacedByProblem } from "./latest";

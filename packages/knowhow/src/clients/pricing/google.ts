@@ -319,6 +319,7 @@ export const GeminiPricing: Record<string, GeminiModelPricing> = {
   [GoogleModels.Gemini_38_Flash]: {
     input: 0.75, output: 3.75,
     context_caching: 0.075, context_caching_storage: 0.5,
+    replacedBy: GoogleModels.Gemini_4_Hydrogen,
   },
   // Deprecated: the endpoint stays up but Google routes every request to
   // gemini-3.8-flash (billed at 3.8 Flash rates, which match the above).
@@ -332,6 +333,7 @@ export const GeminiPricing: Record<string, GeminiModelPricing> = {
   [GoogleModels.Gemini_36_Flash]: {
     input: 1.5, output: 7.5,
     context_caching: 0.15, context_caching_storage: 1.0,
+    replacedBy: GoogleModels.Gemini_38_Flash,
   },
   // Deprecated: the endpoint stays up but Google routes every request to
   // gemini-3.6-flash (billed at 3.6 Flash rates).
@@ -353,6 +355,7 @@ export const GeminiPricing: Record<string, GeminiModelPricing> = {
   [GoogleModels.Gemini_31_Flash_Lite]: {
     input: 0.25, input_audio: 0.5, output: 1.5,
     context_caching: 0.025, context_caching_audio: 0.05, context_caching_storage: 1.0,
+    replacedBy: GoogleModels.Gemini_35_Flash_Lite,
   },
   // Nano Banana 2 — superseded (still served) by Nano Banana 2.1.
   [GoogleModels.Gemini_31_Flash_Image]: {
@@ -434,6 +437,7 @@ export const GeminiPricing: Record<string, GeminiModelPricing> = {
   [GoogleModels.Gemini_31_Pro_Preview]: {
     input: 2, input_gt_200k: 4, output: 12, output_gt_200k: 18,
     context_caching: 0.2, context_caching_gt_200k: 0.4, context_caching_storage: 4.5,
+    replacedBy: GoogleModels.Gemini_4_Carbon,
   },
   // Preview of Nano Banana 2 → GA gemini-3.1-flash-image → gemini-nano-banana-2.1.
   [GoogleModels.Gemini_31_Flash_Image_Preview]: {
@@ -443,6 +447,7 @@ export const GeminiPricing: Record<string, GeminiModelPricing> = {
   [GoogleModels.Gemini_31_Flash_Lite_Preview]: {
     input: 0.25, input_audio: 0.5, output: 1.5,
     context_caching: 0.025, context_caching_audio: 0.05, context_caching_storage: 1.0,
+    replacedBy: GoogleModels.Gemini_31_Flash_Lite,
   },
   [GoogleModels.Gemini_31_Flash_Live_Preview]: {
     input: 0.75, input_audio: 3.0, output: 4.5, output_audio: 12.0,
@@ -451,6 +456,7 @@ export const GeminiPricing: Record<string, GeminiModelPricing> = {
     input: 0.5, input_audio: 1.0, output: 3.0,
     context_caching: 0.05, context_caching_audio: 0.10, context_caching_storage: 1.0,
     limitedAvailability: true,
+    replacedBy: GoogleModels.Gemini_38_Flash,
   },
   // Preview of Nano Banana Pro → GA gemini-3-pro-image.
   [GoogleModels.Gemini_3_Pro_Image_Preview]: {
@@ -478,6 +484,7 @@ export const GeminiPricing: Record<string, GeminiModelPricing> = {
   [GoogleModels.Gemini_25_Flash_Lite]: {
     input: 0.1, input_audio: 0.3, output: 0.4,
     context_caching: 0.01, context_caching_audio: 0.03, context_caching_storage: 1.0,
+    replacedBy: GoogleModels.Gemini_35_Flash_Lite,
   },
   [GoogleModels.Gemini_25_Flash_Preview_0417]: { input: 0.15, output: 0.60, context_caching: 0.0375, deprecated: true, deprecationDate: "2025-11-18", replacedBy: GoogleModels.Gemini_3_Flash_Preview },
   [GoogleModels.Gemini_25_Flash_Preview]: {
@@ -497,8 +504,8 @@ export const GeminiPricing: Record<string, GeminiModelPricing> = {
     input: 0.3, output: 30.0, image_generation: 0.039, image_generation_per_1m_tokens: 30.0,
     replacedBy: GoogleModels.Gemini_25_Flash_Image,
   },
-  [GoogleModels.Gemini_25_Flash_Live]: { input: 0.5, input_audio: 3.0, output: 2.0, output_audio: 12.0 },
-  [GoogleModels.Gemini_25_Flash_Native_Audio]: { input: 0.5, input_audio: 3.0, output: 2.0, output_audio: 12.0 },
+  [GoogleModels.Gemini_25_Flash_Live]: { input: 0.5, input_audio: 3.0, output: 2.0, output_audio: 12.0, replacedBy: GoogleModels.Gemini_31_Flash_Live_Preview },
+  [GoogleModels.Gemini_25_Flash_Native_Audio]: { input: 0.5, input_audio: 3.0, output: 2.0, output_audio: 12.0, replacedBy: GoogleModels.Gemini_31_Flash_Live_Preview },
   // 2.x TTS models are superseded by the 3.8 TTS family.
   [GoogleModels.Gemini_25_Flash_TTS]: { input: 0.5, output_audio: 10.0, output: 10.0, replacedBy: GoogleModels.Gemini_38_Flash_TTS },
   [GoogleModels.Gemini_25_Pro_TTS]: { input: 1.0, output_audio: 20.0, output: 20.0, replacedBy: GoogleModels.Gemini_38_Flash_TTS },
@@ -506,17 +513,18 @@ export const GeminiPricing: Record<string, GeminiModelPricing> = {
   [GoogleModels.Gemini_20_Flash]: {
     input: 0.1, input_audio: 0.7, output: 0.4,
     context_caching: 0.025, context_caching_audio: 0.175, context_caching_storage: 1.0,
+    replacedBy: GoogleModels.Gemini_35_Flash_Lite,
   },
   [GoogleModels.Gemini_25_Computer_Use_Preview]: {
     input: 1.25, input_gt_200k: 2.5, output: 10.0, output_gt_200k: 15.0,
     limitedAvailability: true,
   },
   [GoogleModels.Gemini_20_Flash_Preview_Image_Generation]: { input: 0.1, output: 0.4, image_generation: 0.039, replacedBy: GoogleModels.Gemini_25_Flash_Image },
-  [GoogleModels.Gemini_20_Flash_Live]: { input: 0.1, output: 0.4 },
-  [GoogleModels.Gemini_20_Flash_Lite]: { input: 0.075, output: 0.3, deprecated: true, deprecationDate: "2026-06-01" },
-  [GoogleModels.Gemini_15_Flash]:   { input: 0.075, output: 0.3,  context_caching: 0.01875, deprecated: true },
-  [GoogleModels.Gemini_15_Flash_8B]:{ input: 0.0375, output: 0.15, context_caching: 0.01,   deprecated: true },
-  [GoogleModels.Gemini_15_Pro]:     { input: 1.25, output: 5.0,   context_caching: 0.3125,  deprecated: true },
+  [GoogleModels.Gemini_20_Flash_Live]: { input: 0.1, output: 0.4, replacedBy: GoogleModels.Gemini_31_Flash_Live_Preview },
+  [GoogleModels.Gemini_20_Flash_Lite]: { input: 0.075, output: 0.3, deprecated: true, deprecationDate: "2026-06-01", replacedBy: GoogleModels.Gemini_35_Flash_Lite },
+  [GoogleModels.Gemini_15_Flash]:   { input: 0.075, output: 0.3,  context_caching: 0.01875, deprecated: true, replacedBy: GoogleModels.Gemini_38_Flash },
+  [GoogleModels.Gemini_15_Flash_8B]:{ input: 0.0375, output: 0.15, context_caching: 0.01,   deprecated: true, replacedBy: GoogleModels.Gemini_35_Flash_Lite },
+  [GoogleModels.Gemini_15_Pro]:     { input: 1.25, output: 5.0,   context_caching: 0.3125,  deprecated: true, replacedBy: GoogleModels.Gemini_31_Pro_Preview },
   // Imagen and Veo are no longer served by the Gemini API (models.get → 404,
   // absent from the pricing page). Veo 3.1 Preview shut down 2026-10-22.
   [GoogleModels.Imagen_3]: { image_generation: 0.04, deprecated: true, replacedBy: GoogleModels.Gemini_Nano_Banana_21 },
@@ -528,16 +536,16 @@ export const GeminiPricing: Record<string, GeminiModelPricing> = {
   [GoogleModels.Veo_3_1]: { video_generation: 0.4, deprecated: true, deprecationDate: "2026-10-22", replacedBy: GoogleModels.Gemini_Omni_12_Flash },
   [GoogleModels.Veo_3_1_Fast]: { video_generation: 0.1, deprecated: true, deprecationDate: "2026-10-22", replacedBy: GoogleModels.Gemini_Omni_12_Flash },
   [GoogleModels.Veo_3_1_Lite]: { video_generation: 0.05, deprecated: true, deprecationDate: "2026-10-22", replacedBy: GoogleModels.Gemini_Omni_12_Flash },
-  [GoogleEmbeddingModels.Gemini_Embedding]: { input: 0 },
-  [GoogleEmbeddingModels.Gemini_Embedding_001]: { input: 0.15 },
+  [GoogleEmbeddingModels.Gemini_Embedding]: { input: 0, replacedBy: GoogleEmbeddingModels.Gemini_Embedding_2 },
+  [GoogleEmbeddingModels.Gemini_Embedding_001]: { input: 0.15, replacedBy: GoogleEmbeddingModels.Gemini_Embedding_2 },
   [GoogleEmbeddingModels.Gemini_Embedding_2]: { input: 0.2 },
 };
 
 // ─── Gemma pricing (free via Google AI) ──────────────────────────────────────
 export const GemmaPricing: Record<string, GeminiModelPricing> = {
-  [GemmaModels.Gemma_3_27B_It]: { input: 0.0, output: 0.0 },
-  [GemmaModels.Gemma_3_12B_It]: { input: 0.0, output: 0.0 },
-  [GemmaModels.Gemma_3_4B_It]: { input: 0.0, output: 0.0 },
+  [GemmaModels.Gemma_3_27B_It]: { input: 0.0, output: 0.0, replacedBy: GemmaModels.Gemma_4_31B_It },
+  [GemmaModels.Gemma_3_12B_It]: { input: 0.0, output: 0.0, replacedBy: GemmaModels.Gemma_4_26B_A4B_It },
+  [GemmaModels.Gemma_3_4B_It]: { input: 0.0, output: 0.0, replacedBy: GemmaModels.Gemma_4_26B_A4B_It },
   [GemmaModels.Gemma_3n_E2B_It]: { input: 0.0, output: 0.0 },
   [GemmaModels.Gemma_3n_E4B_It]: { input: 0.0, output: 0.0 },
   [GemmaModels.Gemma_4_26B_A4B_It]: { input: 0.0, output: 0.0 },

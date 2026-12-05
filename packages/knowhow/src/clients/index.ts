@@ -1440,3 +1440,5 @@ export * from "./jev";
 export * from "./voices";
 export * from "./customVoices";
 export * from "./deprecation";
+export { findReplacedByProblems } from "./pricing/latest";
+export type { ReplacedByProblem } from "./pricing/latest";

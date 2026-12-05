@@ -4,6 +4,10 @@
  */
 import { ALL_MODEL_CATALOG } from "./pricing/models";
 import type { ModelCatalogEntry, ModelType } from "./pricing/types";
+import {
+  isLatestModel as isLatestCatalogModel,
+  getLatestModels as getLatestCatalogModels,
+} from "./pricing/latest";
 
 export interface ModelDeprecationInfo {
   id: string;
@@ -271,9 +275,15 @@ export type LatestModelsByProvider = Record<
   Partial<Record<ModelType, ModelCatalogEntry[]>>
 >;
 
-/** True for a model that is neither deprecated nor replaced by another model. */
-export function isLatestModel(entry: ModelCatalogEntry): boolean {
-  return !entry.deprecated && !entry.replacedBy;
+/**
+ * True for a model that is neither deprecated nor replaced by another catalog model (the tip of its replacedBy
+ * chain). A `replacedBy` whose target is not in `catalog` does not count (nothing newer is known).
+ */
+export function isLatestModel(
+  entry: ModelCatalogEntry,
+  catalog: ModelCatalogEntry[] = ALL_MODEL_CATALOG
+): boolean {
+  return isLatestCatalogModel(entry, catalog);
 }
 
 /**
@@ -285,7 +295,7 @@ export function listLatestModels(options: LatestModelsOptions = {}): LatestModel
   const catalog = options.catalog ?? ALL_MODEL_CATALOG;
   const out: LatestModelsByProvider = {};
   for (const entry of catalog) {
-    if (!isLatestModel(entry)) continue;
+    if (!isLatestModel(entry, catalog)) continue;
     if (options.excludeLimitedAvailability && entry.limitedAvailability) continue;
     const byType = (out[entry.provider] ??= {});
     (byType[entry.type] ??= []).push(entry);
@@ -293,13 +303,27 @@ export function listLatestModels(options: LatestModelsOptions = {}): LatestModel
   return out;
 }
 
-/** Convenience: the latest models for one provider + modality ([] when none). */
+/**
+ * The latest models.
+ * - `getLatestModels(provider, type, options?)`: one provider + modality ([] when none).
+ * - `getLatestModels(catalog)`: a flat list of every latest entry of `catalog` (same as
+ *   `getLatestModels` from ./pricing).
+ */
+export function getLatestModels(catalog: ModelCatalogEntry[]): ModelCatalogEntry[];
 export function getLatestModels(
   provider: string,
   type: ModelType,
+  options?: LatestModelsOptions
+): ModelCatalogEntry[];
+export function getLatestModels(
+  providerOrCatalog: string | ModelCatalogEntry[],
+  type?: ModelType,
   options: LatestModelsOptions = {}
 ): ModelCatalogEntry[] {
-  return listLatestModels(options)[provider]?.[type] ?? [];
+  if (Array.isArray(providerOrCatalog)) {
+    return getLatestCatalogModels(providerOrCatalog);
+  }
+  return listLatestModels(options)[providerOrCatalog]?.[type as ModelType] ?? [];
 }
 
 /**
