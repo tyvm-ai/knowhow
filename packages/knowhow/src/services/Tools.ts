@@ -16,6 +16,7 @@ import {
 import { PluginService } from "../plugins/plugins";
 import { McpService } from "./Mcp";
 import { BehaviorsService } from "./BehaviorsService";
+import { SecretRedactor, getDefaultRedactor } from "./secrets/Redactor";
 
 /**
  * Per-invocation context passed into a tool call as `_ctx`.
@@ -389,15 +390,17 @@ export class ToolsService {
         ];
       }
 
-      return {
+      // Redact secret values from what the model / logs / sessions see.
+      // The tool already ran with the real arguments.
+      return this.redactToolResult({
         toolMessages,
         toolCallId: toolCall.id,
         functionName,
         functionArgs,
         functionResp: this.unwrapMcpResponse(functionResponse) || "Done",
-      };
+      });
     } catch (error) {
-      console.log(error.message);
+      console.log(this.getRedactor().redact(String(error?.message ?? error)));
       const toolMessages = [
         {
           tool_call_id: toolCall.id,
@@ -407,13 +410,35 @@ export class ToolsService {
         },
       ];
 
-      return {
+      return this.redactToolResult({
         toolMessages,
         toolCallId: toolCall.id,
         functionName,
         functionArgs,
         functionResp: undefined,
-      };
+      });
+    }
+  }
+
+  /** The redactor for tool output: the context's secrets service, else the process default. */
+  getRedactor(): SecretRedactor {
+    return this.context.Secrets?.redactor || getDefaultRedactor();
+  }
+
+  /**
+   * Replace secret values in tool output (messages + emitted response) with
+   * `[REDACTED:<ref>]` markers. Arguments are returned untouched.
+   */
+  private redactToolResult<T extends { toolMessages: any[]; functionResp: any }>(result: T): T {
+    const redactor = this.getRedactor();
+    if (!redactor.enabled) return result;
+    try {
+      const messages = redactor.redactDeep(result.toolMessages);
+      const resp = redactor.redactDeep(result.functionResp);
+      if (!messages.count && !resp.count) return result;
+      return { ...result, toolMessages: messages.value, functionResp: resp.value };
+    } catch {
+      return result;
     }
   }
 

@@ -6,6 +6,12 @@ import * as fsPromises from "fs/promises";
 import * as path from "path";
 import { TaskInfo, ChatSession } from "../chat/types";
 import { TraceAll } from "../util/Trace";
+import { getDefaultRedactor } from "./secrets/Redactor";
+
+/** Scrub known secret values before a session touches disk (no-op when redaction is disabled). */
+function redactSession<T>(session: T): T {
+  return getDefaultRedactor().redactDeep(session).value;
+}
 
 /**
  * SessionManager handles saving, loading, and managing agent sessions
@@ -74,7 +80,10 @@ export class SessionManager {
         enabledTools: taskInfo.enabledTools,
       };
 
-      fs.writeFileSync(sessionPath, JSON.stringify(session, null, 2));
+      fs.writeFileSync(
+          sessionPath,
+          JSON.stringify(redactSession(session), null, 2)
+        );
     } catch (error) {
       console.error(`Error saving session ${taskId}:`, error);
     }
@@ -122,7 +131,10 @@ export class SessionManager {
             session.enabledTools = taskInfo.enabledTools;
         }
 
-        fs.writeFileSync(sessionPath, JSON.stringify(session, null, 2));
+        fs.writeFileSync(
+          sessionPath,
+          JSON.stringify(redactSession(session), null, 2)
+        );
       }
     } catch (error) {
       console.error(`Error updating session ${taskId}:`, error);

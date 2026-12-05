@@ -222,6 +222,171 @@ eval "$(knowhow env load ai)"   # export lines for your current shell (sh|fish|d
 - If a reference can't be resolved, knowhow warns `Skipping model provider '<name>': …`
   and carries on without that provider instead of crashing.
 
+## Other API keys (tools, voices, `ai.ts`)
+
+Code that used to read keys straight from `process.env` now uses `resolveSecretValue()`
+(`src/services/secrets/resolveKey.ts`). It tries these sources in order:
+
+1. An explicit config value or reference, for example `googleSearch.apiKey: "vault://tools/GOOGLE_SEARCH_API_KEY"`.
+2. The environment variable, exactly as before. No migration is needed.
+3. `vault://<group>/<NAME>` in groups that are **already unlocked**: the session cache, or unlocked
+   in this process. It never prompts, and never opens `always` groups that aren't unlocked in-process.
+
+| Feature | Names | Vault group searched first | Config |
+|---|---|---|---|
+| `googleSearch` tool | `GOOGLE_SEARCH_API_KEY`, `GOOGLE_SEARCH_CX` | `tools` | `googleSearch.apiKey`, `googleSearch.cx` |
+| Custom voices (Gemini / xAI TTS) | `GEMINI_API_KEY`/`GEMINI_KEY`, `XAI_API_KEY` | `ai` | (provider config) |
+| `ai.ts` (`openai()` / `openaiAsync()`) | `OPENAI_KEY`, `OPENAI_API_KEY` | `ai` | the registered `openai` provider's `apiKey` |
+| GitHub / Copilot models | `GITHUB_TOKEN`, `GITHUB_COPILOT_TOKEN` | — | `modelProviders[].apiKey` (already config-driven through `envKey`) |
+
+Values that are found are registered with the secret redactor (below). They are never written to `process.env`.
+
+## Secret redaction (accidental exposure)
+
+Agents should be able to *use* secrets without *seeing* them. Knowhow replaces known secret values with
+`[REDACTED:<ref>]`, for example `[REDACTED:vault://ai/OPENAI_API_KEY]` or `[REDACTED:env://GITHUB_TOKEN]`.
+The ref tells the agent what to use instead of the value.
+
+**What is treated as a secret**
+- Environment variables with sensitive names (`*_API_KEY`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, …),
+  provided the value is at least 8 characters and isn't a placeholder.
+- Every value resolved through `env://`, `vault://`, `file://` or a provider module.
+- Values in vault groups that are already unlocked, which covers sub-agents that inherit the session.
+- Well-known token shapes: Anthropic, OpenAI, Hugging Face, GitHub, AWS access keys and PEM private keys.
+- URL-encoded, base64 and JSON-escaped forms of each value.
+
+**Where redaction runs**
+- `ToolsService.callTool`: on every tool result (`execCommand`, `readFile`, `grep`/`sed` output, MCP tools),
+  before it reaches the model, events or logs. Tools still **execute with the real arguments**.
+- The `SecretRedactionProcessor` in the default agent pipeline, at the `initial_call`, `pre_call`,
+  `post_call` and `post_tools` stages. It covers user input, plugin context and values the model typed
+  itself. Tool calls that are about to run are left untouched.
+- Saved sessions (`.knowhow/chats/sessions`), `history.json`, the history index, and payloads synced to
+  the knowhow site.
+
+**Opting out:** set `KNOWHOW_REDACT_SECRETS=0` or put `"redactSecrets": false` in `knowhow.json`.
+
+**How agents should use secrets**
+- `knowhow env run <group> -- <cmd>` injects a group into a single child process.
+- Use `$VAR` expansion inside commands (`curl -H "Authorization: Bearer $TOKEN"`) instead of printing values.
+- Use `env://` or `vault://` references in config instead of literal values.
+- Avoid `env`, `printenv`, `cat ~/.bashrc` or `grep KEY` style commands. Their output is redacted, but
+  redaction is a safety net, not a guarantee. It can't catch values it doesn't know about, or values the
+  model transforms (split, reversed, partially echoed).
+
+## Hindsight redaction: `knowhow secrets audit`
+
+This finds local task files that already contain secret values and, optionally, scrubs them. Output
+shows only file names, secret *references* and counts. It never shows values.
+
+```bash
+knowhow secrets audit                                  # sessions + chat history (dry run)
+knowhow secrets audit --processes                      # + .knowhow/processes/** logs
+knowhow secrets audit --all                            # + ~/.knowhow
+knowhow secrets audit --from-file ~/.bashrc.backup     # also look for values exported in a file
+knowhow secrets audit --groups ai,prod                 # only these vault groups ('always' groups only when named)
+knowhow secrets audit --fix                            # rewrite affected files atomically (alias --redact)
+knowhow secrets audit --fix --push                     # also scrub synced tasks on the knowhow site
+knowhow secrets audit --json                           # machine-readable (names and counts only)
+knowhow secrets audit path/to/file-or-dir              # explicit targets
+```
+
+**Where the values to look for come from**
+- Sensitive env values (turn off with `--no-env`).
+- Vault groups. Session groups are unlocked as needed, and `always` groups are only checked when named
+  with `--groups` (turn off with `--no-vault`).
+- `--from-file` env files (comma-separated list). Only entries that look like secrets are used:
+  paths, shell settings (`PATH`, `GOPATH`, `FZF_*`, …), plain URLs and hostnames, emails, public `0x`
+  addresses and values that reference other variables are skipped, and listed with the reason.
+  URLs that carry credentials or tokens are kept. Pass `--all-names` to use every entry.
+- Token patterns (turn off with `--no-patterns`).
+
+**Fixing files**
+- JSON files are redacted structurally, so the files stay valid JSON.
+- Other files get a plain text replacement.
+- Files are rewritten atomically and keep their mode.
+- No unredacted backups are kept unless you pass `--backup`.
+- A dry run with findings exits with code 2.
+
+**`--push`**
+- Applies to sessions whose `knowhowTaskId` is a remote task UUID (local-only sessions store their own
+  slug there and are reported as local only). It fetches the remote threads, redacts them, and
+  replaces only the threads that changed (with `expectedLength`, so a concurrent writer gets a 409
+  instead of being overwritten). The task `result` is redacted too.
+- Without `--fix` it only reports.
+
+**`--remote` (opt-in): audit the backend**
+
+The plain `audit` only reads local files. `--remote` scans what the knowhow site stores, including
+tasks whose local files are long gone. It walks every chat session, then the session's messages, then
+each task (including child tasks). For each, it scans the chat request and response text, the task
+`response`, and the **full** task threads.
+
+```bash
+knowhow secrets audit --remote                                   # the current login's org (dry run)
+knowhow secrets audit --remote --org <orgId>                     # another org: CLI public-key exchange, nothing stored
+knowhow secrets audit --remote --jwt-file path/to/.jwt           # or an explicit token
+knowhow secrets audit --remote --groups ai,chain-keys --json > report.json
+knowhow secrets audit --remote --since 2026-11-01 --limit 50     # incremental / partial
+knowhow secrets audit --remote --restart                         # ignore saved progress
+knowhow secrets audit --remote --fix                             # redact threads + responses remotely
+```
+
+- **Resumable.** Progress is saved to `~/.knowhow/secrets/audit-remote-<org>.json` (mode 600, names and
+  counts only). Re-runs skip sessions whose `updatedAt` hasn't changed. Change the path with
+  `--state-file`.
+- **Bounded concurrency and retries.** Use `--concurrency` (default 3). Requests back off on
+  429/5xx errors.
+- **Findings** include the task id, session title, `threads[i][j]` with the role and tool name, the
+  kind (`threads`, `task.response`, `chat.request`, `chat.response`), labels × counts, and whether
+  the API can fix it.
+- **Coverage.** `GET /chat/sessions` currently returns only the newest **200** sessions. When that cap
+  is hit, the report sets `coverage.capped: true`, and older sessions are not reachable until the
+  backend paginates.
+
+| Location | `--fix` can redact? |
+| --- | --- |
+| Task threads (tool calls and results) | yes. Per-thread replace; inline-stored tasks fall back to a full task update, which migrates them to row storage |
+| Task `response` | yes, as `result` on the replace. Note that this also marks the task completed |
+| Assistant chat response (`OrgUserChatMessage.response`, `OrgMessage.response`) | yes, rewritten from the task's redacted `result` (not for child tasks) |
+| User chat request (`OrgUserChatMessage.request`), `OrgMessage.content` | **no**, there is no endpoint (only deleting the message or session) |
+| Pending messages, sessions beyond the 200 cap | **no** |
+
+**Not covered**
+- Old copies in the `.knowhow/.git` timeline history.
+- Provider-side request logs.
+- Remote chat requests and pending messages (see the table above).
+- Anything that has already been exfiltrated.
+
+## Public / non-sensitive values (allowlist)
+
+Some vault entries aren't secrets: emails, usernames, hosts, workspace ids. Mark them **public** so they
+are stored and injected as usual but never redacted:
+
+```bash
+knowhow secrets mark work/TVM_EMAIL work/JIRA_USER ygg/YGG_USERNAME   # public (not redacted)
+knowhow secrets mark work/JIRA_USER --sensitive                     # undo
+knowhow secrets set work/SUPPORT_EMAIL --public                     # store as public
+knowhow secrets list                                                # shows [public: not redacted]
+```
+
+The public list is stored in the group metadata (`groups.json`, `public: [...]`), never with values.
+You can also allowlist refs in `knowhow.json`:
+
+```json
+{ "redactIgnore": ["vault://work/TVM_EMAIL", "env://JIRA_USER", "JIRA_HOST", "vault://ygg/*_EMAIL"] }
+```
+
+Entries can be `vault://group/NAME`, `env://NAME`, a bare `NAME` (any source) or a `*` glob. For a
+single run, use `secrets audit --ignore <refs>`.
+
+Even without marking, vault values that are plainly public are not tracked: emails, URLs or hosts
+without credentials, and `0x` addresses. The exception is a credential-like name (`*_API_KEY`,
+`*_PASSWORD`, …). `secrets audit --all-names` tracks them anyway, but it never tracks entries
+marked public.
+
+**Redaction does not make a leaked key safe again: rotate it.**
+
 ## Backend / cloud workers
 
 Cloud-hosted MCPs keep using the org secret vault (`knowhow mcp secrets --remote`,

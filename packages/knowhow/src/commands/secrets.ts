@@ -49,6 +49,114 @@ function parseNameMap(input?: string): Record<string, string> {
   return map;
 }
 
+function jwtClaims(jwt: string): any {
+  try {
+    return JSON.parse(Buffer.from(jwt.split(".")[1], "base64url").toString("utf8"));
+  } catch {
+    return {};
+  }
+}
+
+/** `secrets audit --remote`: scan everything stored on the backend (names and counts only). */
+async function runRemoteAudit(redactor: any, opts: any, fix: boolean, log: (m: string) => void) {
+  const os = await import("os");
+  const path = await import("path");
+  const { KnowhowSimpleClient, KNOWHOW_API_URL } = await import("../services/KnowhowClient");
+  const { auditRemote, REMOTE_FIXABLE } = await import("../services/secrets/remoteAudit");
+  const apiUrl = opts.apiUrl || KNOWHOW_API_URL;
+
+  let client: InstanceType<typeof KnowhowSimpleClient>;
+  if (opts.jwtFile) {
+    const jwt = fs.readFileSync(String(opts.jwtFile).replace(/^~(?=$|\/)/, os.homedir()), "utf8").trim();
+    client = new KnowhowSimpleClient(apiUrl, jwt);
+  } else if (opts.org) {
+    const { exchangeAvailablePublicKeyJwt } = await import("../auth/keyAuth");
+    const jwt = await exchangeAvailablePublicKeyJwt(opts.org, apiUrl);
+    client = new KnowhowSimpleClient(apiUrl, jwt);
+  } else {
+    client = new KnowhowSimpleClient(apiUrl);
+    await client.checkJwt();
+  }
+  const me: any = (await client.me()).data;
+  const orgId = me?.orgId || opts.org || jwtClaims((client as any).jwt || "").orgId;
+  if (opts.org && orgId && orgId !== opts.org) throw new Error(`Token is for org ${orgId}, not ${opts.org}`);
+  const stateFile =
+    opts.stateFile || path.join(os.homedir(), ".knowhow", "secrets", `audit-remote-${orgId || "default"}.json`);
+  log(`• Remote audit of org ${orgId} (${apiUrl}); progress in ${stateFile}${fix ? "; FIX mode" : "; dry run"}`);
+
+  const summary = await auditRemote(client as any, {
+    redactor,
+    orgId,
+    stateFile,
+    restart: !!opts.restart,
+    fix,
+    concurrency: Math.max(1, Math.min(8, Number(opts.concurrency) || 3)),
+    since: opts.since ? new Date(opts.since) : undefined,
+    limit: opts.limit ? Number(opts.limit) : undefined,
+    onProgress: (p) => process.stderr.write(`\r  sessions ${p.done}/${p.total}   `),
+  });
+  process.stderr.write("\n");
+
+  const coverage = {
+    sessionsListed: summary.sessionsListed,
+    sessionsScanned: Object.keys(summary.doneSessions).length,
+    capped: summary.capped,
+    oldestSessionUpdatedAt: summary.oldestSessionUpdatedAt,
+    note: summary.capped
+      ? "The server returned its 200-session cap: older sessions were not reachable through the API"
+      : undefined,
+  };
+  if (opts.json) {
+    console.log(
+      JSON.stringify(
+        {
+          orgId,
+          coverage,
+          tasksScanned: summary.tasksScanned,
+          tasksWithSecrets: summary.tasks.filter((t) => t.count).length,
+          chatMessagesWithSecrets: summary.chat.length,
+          total: summary.total,
+          labels: summary.labels,
+          fixable: REMOTE_FIXABLE,
+          tasks: summary.tasks,
+          chat: summary.chat,
+          errors: summary.errors,
+          fixed: fix,
+        },
+        null,
+        2
+      )
+    );
+    if (summary.total && !fix) process.exitCode = 2;
+    return;
+  }
+
+  const leaking = summary.tasks.filter((t) => t.count);
+  console.log(
+    `\nOrg ${orgId}: ${coverage.sessionsScanned}/${coverage.sessionsListed} session(s) scanned${
+      coverage.capped ? " (server cap of 200 reached: older sessions not covered)" : ""
+    }, ${summary.tasksScanned} task(s); ${leaking.length} task(s) and ${summary.chat.length} chat message(s) contain secret values (${summary.total} occurrence(s)).`
+  );
+  const rows = Object.entries(summary.labels).sort((a, b) => b[1].occurrences - a[1].occurrences);
+  for (const [label, c] of rows) {
+    console.log(`  ${label}: ${c.occurrences} occurrence(s) in ${c.tasks} task(s), ${c.chatMessages} chat message(s)`);
+  }
+  for (const t of leaking.sort((a, b) => b.count - a.count).slice(0, 25)) {
+    const kinds = Object.entries(t.kinds).map(([k, n]) => `${k}×${n}`).join(", ");
+    console.log(
+      `  ${t.fixed ? "✓ fixed" : "✗"} task ${t.taskId} "${t.title || ""}" ${kinds}${t.threadStorage && t.threadStorage !== "rows" ? " [inline]" : ""}${
+        t.error ? ` ! ${t.error}` : ""
+      }`
+    );
+  }
+  const requests = summary.chat.filter((c) => !c.fixable).length;
+  if (requests) console.log(`\n  ${requests} chat message(s) (user requests) cannot be rewritten by any current API endpoint.`);
+  for (const e of summary.errors.slice(0, 10)) console.log(`  ! ${e.sessionId || e.taskId}: ${e.error}`);
+  if (summary.total && !fix) console.log("\nRe-run with --fix to redact task threads and responses remotely.");
+  if (summary.total) console.log("Redaction does not make a leaked key safe again: rotate it.");
+  if (summary.total && !fix) process.exitCode = 2;
+}
+
 export function addSecretsCommand(program: Command) {
   const cmd = program
     .command("secrets")
@@ -58,6 +166,7 @@ export function addSecretsCommand(program: Command) {
     .command("set <ref>")
     .description("Store a secret (group/NAME). Value is read from a hidden prompt or stdin, never from args")
     .option("--unlock <policy>", "Group unlock policy when creating the group: session|always")
+    .option("--public", "Not sensitive (an email, username, host): stored, but never redacted")
     .action(async (ref: string, opts) => {
       try {
         const external = externalProvider(ref);
@@ -75,7 +184,8 @@ export function addSecretsCommand(program: Command) {
         const value = await readValue(`${group}/${name}`);
         if (!value) throw new Error("Empty value");
         await vault.set(p, value);
-        console.log(`✓ Stored ${group}/${name}  (reference: vault://${group}/${name})`);
+        if (opts.public) vault.setPublic(group, [name], true);
+        console.log(`✓ Stored ${group}/${name}  (reference: vault://${group}/${name})${opts.public ? " [public]" : ""}`);
       } catch (e) {
         fail(e);
       }
@@ -106,8 +216,36 @@ export function addSecretsCommand(program: Command) {
         if (!groups.length) return console.log("No secrets yet. Try: knowhow secrets set <group>/<NAME>");
         for (const g of groups) {
           const meta = vault.getGroup(g);
+          const pub = new Set(meta.public || []);
           console.log(`${g}  (unlock: ${meta.unlock})`);
-          for (const n of await vault.list(`${g}/`)) console.log(`  ${n.slice(g.length + 1)}`);
+          for (const n of await vault.list(`${g}/`)) {
+            const name = n.slice(g.length + 1);
+            console.log(`  ${name}${pub.has(name) ? "  [public: not redacted]" : ""}`);
+          }
+        }
+      } catch (e) {
+        fail(e);
+      }
+    });
+
+  cmd
+    .command("mark <refs...>")
+    .description("Mark vault entries (group/NAME) public, i.e. not sensitive (emails, usernames, hosts): never redacted. --sensitive reverts")
+    .option("--public", "Mark public (default)")
+    .option("--sensitive", "Mark sensitive again (redacted)")
+    .action((refs: string[], opts) => {
+      try {
+        const vault = secrets().vault;
+        const isPublic = !opts.sensitive;
+        const byGroup: Record<string, string[]> = {};
+        for (const ref of refs.flatMap((r) => r.split(",")).map((r) => r.trim()).filter(Boolean)) {
+          const { group, name } = VaultProvider.parsePath(toVaultPath(ref));
+          (byGroup[group] ||= []).push(name);
+        }
+        for (const [group, names] of Object.entries(byGroup)) {
+          if (!vault.listGroups().includes(group)) throw new Error(`No such group '${group}'`);
+          const list = vault.setPublic(group, names, isPublic);
+          console.log(`✓ ${group}: ${names.join(", ")} marked ${isPublic ? "public" : "sensitive"} (public: ${list.join(", ") || "none"})`);
         }
       } catch (e) {
         fail(e);
@@ -270,6 +408,174 @@ export function addSecretsCommand(program: Command) {
         console.log(`  Secret path: secret.${r.name}`);
       } catch (e: any) {
         fail(e?.body?.message || e?.response?.data?.message ? new Error(e.body?.message || e.response.data.message) : e);
+      }
+    });
+
+  cmd
+    .command("audit [paths...]")
+    .description(
+      "Find local task files (sessions, chat history, process logs) that contain secret values; --fix scrubs them, --push also scrubs synced remote tasks, --remote scans everything stored on the backend instead. Prints names and counts, never values"
+    )
+    .option("--processes", "Also scan .knowhow/processes/** (process logs)")
+    .option("--all", "Sessions, history and processes in ./.knowhow and ~/.knowhow")
+    .option("--no-sessions", "Skip .knowhow/chats/sessions and chat history")
+    .option("--groups <groups>", "Vault groups to check, comma-separated (default: every session group; 'always' groups only when named)")
+    .option("--no-vault", "Don't load vault groups")
+    .option("--from-file <files>", "Also treat values from these env files (export NAME=value) as secrets, comma-separated")
+    .option("--all-names", "With --from-file, treat every entry as a secret (default: skip paths, plain URLs, emails, public addresses, shell settings)")
+    .option("--no-env", "Don't use sensitive values from the current environment")
+    .option("--no-patterns", "Don't match well-known token shapes (sk-ant-, ghp_, AKIA, private keys, ...)")
+    .option("--fix", "Rewrite affected files with [REDACTED:<ref>] markers (atomic)")
+    .option("--redact", "Alias for --fix")
+    .option("--push", "For synced sessions (knowhowTaskId), scrub the remote task threads too (dry run unless --fix)")
+    .option("--backup", "Keep <file>.bak-<ts> copies (they still contain the secrets!)")
+    .option("--max-bytes <n>", "Skip files larger than this many bytes", "536870912")
+    .option("--ignore <refs>", "Allowlist: labels/names never treated as secrets, comma-separated (e.g. vault://work/TVM_EMAIL,JIRA_USER); adds to config secrets.redactIgnore")
+    .option("--remote", "Audit the backend instead of local files: every chat session, chat message and task thread (opt-in; resumable)")
+    .option("--org <orgId>", "With --remote: audit this org (exchanges the CLI public key for a token; default: current login)")
+    .option("--jwt-file <file>", "With --remote: use the token in this file")
+    .option("--api-url <url>", "With --remote: API base URL")
+    .option("--since <date>", "With --remote: only sessions updated since this date")
+    .option("--limit <n>", "With --remote: scan at most n sessions this run")
+    .option("--concurrency <n>", "With --remote: parallel sessions", "3")
+    .option("--state-file <file>", "With --remote: progress file (default ~/.knowhow/secrets/audit-remote-<org>.json)")
+    .option("--restart", "With --remote: ignore saved progress and rescan everything")
+    .option("--json", "Machine-readable output (names and counts only)")
+    .action(async (paths: string[], opts) => {
+      try {
+        const { SecretRedactor } = await import("../services/secrets/Redactor");
+        const { parseEnvFile, classifyEnvEntry } = await import("../services/secrets/patterns");
+        const audit = await import("../services/secrets/audit");
+        const log = (msg: string) => (opts.json ? process.stderr.write(msg + "\n") : console.log(msg));
+        const fix = !!(opts.fix || opts.redact);
+
+        // A dedicated redactor: always on (ignores the opt-out) and seeded only with what we ask for.
+        const redactor = new SecretRedactor({ env: false, patterns: opts.patterns !== false });
+        redactor.setEnabled(true);
+        // Allowlist (public / non-sensitive values) first, so later adds skip them.
+        try {
+          const { getConfig } = await import("../config");
+          redactor.ignore((await getConfig()).redactIgnore);
+        } catch {
+          // no config: fine
+        }
+        redactor.ignore(String(opts.ignore || "").split(",").map((r: string) => r.trim()).filter(Boolean));
+        if (opts.env !== false) redactor.addEnv(process.env);
+
+        for (const file of String(opts.fromFile || "").split(",").map((f: string) => f.trim()).filter(Boolean)) {
+          const values = parseEnvFile(fs.readFileSync(file.replace(/^~(?=$|\/)/, require("os").homedir()), "utf8"));
+          let n = 0;
+          const skipped: string[] = [];
+          for (const [name, value] of Object.entries(values)) {
+            const c = classifyEnvEntry(name, value);
+            if (!opts.allNames && !c.secret) {
+              if (c.reason !== "short/placeholder") skipped.push(`${name} (${c.reason})`);
+              continue;
+            }
+            if (redactor.add(`env://${name}`, value)) n++;
+          }
+          log(`• ${n} value(s) from ${file}`);
+          if (skipped.length) log(`  not treated as secrets (use --all-names to include): ${skipped.join(", ")}`);
+        }
+
+        if (opts.vault !== false) {
+          const vault = secrets().vault;
+          const named = String(opts.groups || "").split(",").map((g: string) => g.trim()).filter(Boolean);
+          const groups = named.length ? named : vault.listGroups().filter((g) => vault.getGroup(g).unlock !== "always");
+          const skipped = named.length ? [] : vault.listGroups().filter((g) => vault.getGroup(g).unlock === "always");
+          for (const g of groups) {
+            try {
+              const values = vault.readGroupIfUnlocked(g) || (await vault.readGroup(g, { reason: "secrets audit" }));
+              const pub = vault.getGroup(g).public || [];
+              const n = redactor.addGroup(g, values, { public: pub, all: !!opts.allNames });
+              log(`• ${n} value(s) from vault group '${g}'${pub.length ? ` (${pub.length} public, not tracked)` : ""}`);
+            } catch (e: any) {
+              log(`! Could not read vault group '${g}': ${e?.message || e} (skipped)`);
+            }
+          }
+          if (skipped.length) log(`• Skipped 'always' group(s): ${skipped.join(", ")} (name them with --groups to include)`);
+        }
+
+        if (!redactor.size && opts.patterns === false) throw new Error("No secret values to look for");
+
+        if (opts.remote) {
+          await runRemoteAudit(redactor, opts, fix, log);
+          return;
+        }
+
+        const files = audit.collectAuditTargets({
+          paths,
+          sessions: opts.sessions === false ? false : undefined,
+          history: opts.sessions === false ? false : undefined,
+          processes: !!opts.processes,
+          all: !!opts.all,
+        });
+        const summary = audit.auditFiles(files, redactor, {
+          fix,
+          backup: !!opts.backup,
+          maxBytes: Number(opts.maxBytes) || undefined,
+        });
+
+        const remote: any[] = [];
+        if (opts.push) {
+          const synced = summary.findings.filter((f) => f.knowhowTaskId && f.count);
+          if (synced.length) {
+            const { getRemoteClient } = await import("./mcp");
+            const client = await getRemoteClient();
+            for (const f of synced) {
+              remote.push(await audit.scrubRemoteTask(client as any, f.knowhowTaskId!, redactor, { apply: fix }));
+            }
+          }
+        }
+
+        const rel = (f: string) => require("path").relative(process.cwd(), f) || f;
+        if (opts.json) {
+          console.log(
+            JSON.stringify(
+              {
+                scanned: summary.scanned,
+                total: summary.total,
+                labels: summary.labels,
+                findings: summary.findings.map((f) => ({ ...f, file: rel(f.file) })),
+                remote,
+                fixed: fix,
+              },
+              null,
+              2
+            )
+          );
+          if (summary.findings.some((f) => f.count) && !fix) process.exitCode = 2;
+          return;
+        }
+
+        const leaks = summary.findings.filter((f) => f.count);
+        console.log(`\nScanned ${summary.scanned} file(s): ${leaks.length} contain secret values (${summary.total} occurrence(s)).`);
+        for (const f of summary.findings) {
+          if (!f.count) {
+            console.log(`  ! ${rel(f.file)}: ${f.error}`);
+            continue;
+          }
+          const names = Object.entries(f.labels).map(([l, n]) => `${l}×${n}`).join(", ");
+          const synced = f.knowhowTaskId ? ` [synced: ${f.knowhowTaskId}]` : f.kind === "session" ? " [local only]" : "";
+          const where = f.locations.length ? `\n      at ${f.locations.slice(0, 8).join(", ")}${f.locations.length > 8 ? ", …" : ""}` : "";
+          console.log(`  ${f.fixed ? "✓ fixed" : "✗"} ${rel(f.file)}${synced}\n      ${names}${where}${f.error ? `\n      ! ${f.error}` : ""}`);
+        }
+        for (const r of remote) {
+          const verb = r.applied ? "✓ scrubbed remote" : fix ? "! remote" : "• remote (dry run)";
+          console.log(
+            `  ${verb} task ${r.taskId}: ${r.count} occurrence(s) in thread(s) [${r.threads.join(", ")}]${r.result ? " + result" : ""}${r.error ? ` — ${r.error}` : ""}`
+          );
+        }
+        if (leaks.length && !fix) console.log(`\nRe-run with --fix to redact these files${leaks.some((f) => f.knowhowTaskId) ? " (and --push for synced tasks)" : ""}.`);
+        if (leaks.length || remote.length) {
+          console.log(
+            "\nNot covered: copies in the .knowhow/.git timeline history, provider-side request logs, and anything already exfiltrated." +
+              "\nRedaction does not make a leaked key safe again: rotate it."
+          );
+        }
+        if (leaks.length && !fix) process.exitCode = 2;
+      } catch (e) {
+        fail(e);
       }
     });
 

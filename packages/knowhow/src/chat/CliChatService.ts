@@ -20,6 +20,7 @@ import {
   remoteTaskIdForMetadata,
 } from "../services/ChatHistoryIndex";
 import { getConfig } from "../config";
+import { getDefaultRedactor } from "../services/secrets/Redactor";
 import { getActiveRemoteSync } from "../remotes";
 import { ask, setOnNewHistoryEntry } from "../utils/index";
 import { ChatModule } from "./types";
@@ -122,7 +123,10 @@ export class CliChatService implements ChatService {
         inputs: this.inputHistory,
       };
 
-      fs.writeFileSync(this.historyFile, JSON.stringify(inputHistory, null, 2));
+      fs.writeFileSync(
+        this.historyFile,
+        JSON.stringify(getDefaultRedactor().redactDeep(inputHistory).value, null, 2)
+      );
     } catch (error) {
       console.error("Error saving input history:", error);
     }

@@ -2,6 +2,7 @@ import { CredentialProvider, MissingSecretError, ResolveOptions, SecretRef } fro
 import { EnvProvider } from "./providers/EnvProvider";
 import { FileProvider } from "./providers/FileProvider";
 import { PassphraseSource, VaultProvider, VaultProviderOptions } from "./providers/VaultProvider";
+import { SecretRedactor, getDefaultRedactor } from "./Redactor";
 
 const REF_PATTERN = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.+)$/;
 
@@ -14,9 +15,39 @@ const REF_PATTERN = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.+)$/;
 export class SecretsService {
   private providers = new Map<string, CredentialProvider>();
   readonly vault: VaultProvider;
+  /**
+   * Redacts known secret values from anything shown to models, logs, saved
+   * sessions and remote sync. Every value this service resolves (and every
+   * vault group it decrypts) is registered here automatically.
+   */
+  readonly redactor: SecretRedactor;
 
-  constructor(options: { builtins?: boolean; vault?: VaultProviderOptions } = {}) {
+  constructor(
+    options: {
+      builtins?: boolean;
+      vault?: VaultProviderOptions;
+      /** Defaults to the process-wide redactor. */
+      redactor?: SecretRedactor;
+      /** Poll already-unlocked vault session groups into the redactor (never prompts). Enabled for the services() singleton. */
+      watchUnlockedGroups?: boolean;
+    } = {}
+  ) {
     this.vault = new VaultProvider(options.vault);
+    this.redactor = options.redactor || getDefaultRedactor();
+    this.vault.onRead = (group, values) =>
+      this.redactor.addGroup(group, values, { public: this.vault.getGroup(group).public });
+    if (options.watchUnlockedGroups) {
+      // Sub-agents inherit the vault session; pick up those values lazily
+      // (throttled) so a `grep` of a vault value is redacted even if this
+      // process never resolved it.
+      let last = 0;
+      this.redactor.addSource(() => {
+        const now = Date.now();
+        if (last && now - last < 30_000) return;
+        last = now;
+        this.vault.readUnlockedGroups(); // feeds the redactor via onRead
+      });
+    }
     if (options.builtins !== false) {
       this.register(new EnvProvider());
       this.register(new FileProvider());
@@ -95,6 +126,7 @@ export class SecretsService {
         const provider = this.providers.get(ref.scheme)!;
         throw new MissingSecretError(ref, provider.missingHint?.(ref));
       }
+      this.redactor.add(ref.raw.trim(), out);
       return out;
     });
   }

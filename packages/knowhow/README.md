@@ -228,6 +228,7 @@ knowhow env run ai -- npm test
 ```
 
 MCP servers get an isolated env (safe defaults plus their own `env`). Use `vault://`, `env://`, or `file://` references, and `inheritEnv` to pass extra variables through.
+Secret values are redacted (`[REDACTED:vault://ai/OPENAI_API_KEY]`) in tool output, agent messages and saved or synced sessions. `knowhow secrets audit [--fix] [--push]` scrubs leaks that are already there.
 Guide: [`docs/secrets.md`](docs/secrets.md)
 
 ---

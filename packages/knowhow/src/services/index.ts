@@ -19,6 +19,7 @@ import { ExtensionsService } from "./ExtensionsService";
 import { ConversionService } from "./conversion/ConversionService";
 import { TracingService } from "./TracingService";
 import { SecretsService } from "./secrets/SecretsService";
+import { getConfigSync } from "../config";
 
 export * from "./AgentService";
 export * from "./InteractiveAgentRuntime";
@@ -75,7 +76,17 @@ export const services = (): typeof Singletons => {
     const Agents = new AgentService(Tools, Events);
     const MediaProcessor = new MediaProcessorService(Clients);
     const Behaviors = new BehaviorsService();
-    const Secrets = new SecretsService();
+    const Secrets = new SecretsService({ watchUnlockedGroups: true });
+    try {
+      // Opt-out: `"redactSecrets": false` in knowhow.json (or KNOWHOW_REDACT_SECRETS=0).
+      const config = getConfigSync();
+      if (config?.redactSecrets === false) {
+        Secrets.redactor.setEnabled(false);
+      }
+      if (Array.isArray(config?.redactIgnore)) Secrets.redactor.ignore(config.redactIgnore);
+    } catch {
+      // no config: keep redaction on
+    }
     Clients.setSecrets(Secrets);
     const Conversion = new ConversionService(Clients, MediaProcessor);
     const Plugins = new CliPluginService({

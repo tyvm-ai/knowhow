@@ -201,6 +201,6 @@ if (require.main === module) {
       process.exit(1);
     })
     .then(() => {
-      process.exit(0);
+      process.exit(typeof process.exitCode === "number" ? process.exitCode : 0);
     });
 }

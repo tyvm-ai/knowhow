@@ -16,6 +16,12 @@ export interface GroupMeta {
    * this group's passphrase. Unset = sources are never consulted (default).
    */
   passphraseSource?: string;
+  /**
+   * Names of entries in this group that are public / non-sensitive (emails,
+   * usernames, hosts): stored like the rest but never redacted. Set with
+   * `knowhow secrets mark <group/NAME> --public`.
+   */
+  public?: string[];
 }
 
 /**
@@ -70,6 +76,8 @@ export class VaultProvider implements CredentialProvider {
   private keys = new Map<string, Buffer>();
   private getPassphrase: (prompt: string, confirm: boolean) => Promise<string>;
   private passphraseSources = new Map<string, PassphraseSource>();
+  /** Called with every decrypted group (used to feed the secret redactor). Never logs values. */
+  onRead?: (group: string, values: Record<string, string>) => void;
 
   constructor(options: VaultProviderOptions = {}) {
     this.dir = options.dir || defaultSecretsDir();
@@ -176,6 +184,15 @@ export class VaultProvider implements CredentialProvider {
     this.writeGroups(groups);
   }
 
+  /** Mark entries public (never redacted) or sensitive again. Returns the group's public list. */
+  setPublic(group: string, names: string[], isPublic: boolean) {
+    const current = new Set(this.getGroup(group).public || []);
+    for (const n of names) isPublic ? current.add(n) : current.delete(n);
+    const list = [...current].sort();
+    this.setGroup(group, { public: list.length ? list : undefined });
+    return list;
+  }
+
   private writeGroups(groups: Record<string, GroupMeta>) {
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     writeFileAtomic(this.groupsFile(), JSON.stringify({ groups }, null, 2));
@@ -267,7 +284,62 @@ export class VaultProvider implements CredentialProvider {
     const env = this.readEnvelope(group);
     if (!env) return {};
     const key = await this.keyFor(group, env, options);
-    return JSON.parse(decryptWithKey(key, env));
+    const values = JSON.parse(decryptWithKey(key, env));
+    this.notifyRead(group, values);
+    return values;
+  }
+
+  private notifyRead(group: string, values: Record<string, string>) {
+    try {
+      this.onRead?.(group, values);
+    } catch {
+      // best effort
+    }
+  }
+
+  /**
+   * Read a group ONLY if it is already unlocked in this process or in the
+   * inherited session (session groups). Never prompts and never consults
+   * passphrase sources; returns undefined when locked. `always` groups are
+   * only readable when unlocked in this process.
+   */
+  readGroupIfUnlocked(group: string): Record<string, string> | undefined {
+    const env = this.readEnvelope(group);
+    if (!env) return undefined;
+    const meta = this.getGroup(group);
+    const key = this.keys.get(group) || (meta.unlock === "session" ? this.session.getKey(group) : undefined);
+    if (!key) return undefined;
+    try {
+      const values = JSON.parse(decryptWithKey(key, env));
+      this.notifyRead(group, values);
+      return values;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Values of every group that is already unlocked (see readGroupIfUnlocked). Never prompts. */
+  readUnlockedGroups(): Record<string, Record<string, string>> {
+    const out: Record<string, Record<string, string>> = {};
+    for (const group of this.listGroups()) {
+      const values = this.readGroupIfUnlocked(group);
+      if (values) out[group] = values;
+    }
+    return out;
+  }
+
+  /**
+   * Find `name` in already-unlocked groups without prompting. Groups listed in
+   * `preferGroups` are searched first. Returns the value and its reference.
+   */
+  findUnlocked(name: string, preferGroups: string[] = []): { value: string; ref: string } | undefined {
+    const groups = [...new Set([...preferGroups, ...this.listGroups()])];
+    for (const group of groups) {
+      const values = this.readGroupIfUnlocked(group);
+      const value = values?.[name];
+      if (typeof value === "string" && value !== "") return { value, ref: `vault://${group}/${name}` };
+    }
+    return undefined;
   }
 
   async writeGroup(group: string, values: Record<string, string>) {

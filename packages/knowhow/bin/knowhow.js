@@ -23,5 +23,5 @@ cli.main()
     process.exit(1);
   })
   .then(() => {
-    process.exit(0);
+    process.exit(process.exitCode ?? 0);
   });

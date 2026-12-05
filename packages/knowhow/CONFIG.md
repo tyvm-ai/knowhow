@@ -174,6 +174,21 @@ gives a warning, and only that provider is skipped.
 ```
 See [docs/secrets.md](./docs/secrets.md) for `secrets push`, `rekey` and keychain-backed vault passphrases.
 
+## Secret redaction and other API keys
+Secret values (sensitive env vars, resolved `env://`/`vault://` refs, unlocked vault groups and well-known
+token shapes) are replaced with `[REDACTED:<ref>]` in tool output, model messages, saved sessions and
+synced tasks. To turn this off, set `KNOWHOW_REDACT_SECRETS=0` or:
+```json
+  "redactSecrets": false,
+```
+The Google search tool key and cx can be references. Without them, the env vars
+`GOOGLE_SEARCH_API_KEY`/`GOOGLE_SEARCH_CX` are used, then an already-unlocked `vault://tools/...`:
+```json
+  "googleSearch": { "apiKey": "vault://tools/GOOGLE_SEARCH_API_KEY", "cx": "env://GOOGLE_SEARCH_CX" },
+```
+Use `knowhow secrets audit [--fix] [--push]` to find and scrub secrets that already leaked into task files.
+See [docs/secrets.md](./docs/secrets.md).
+
 ## Agent Tasks: rename all video files in a folder
 ```
   "sources": [

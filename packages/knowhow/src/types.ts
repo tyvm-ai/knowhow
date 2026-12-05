@@ -98,6 +98,22 @@ export type Config = {
   cliIdentityPath?: string;
   syncRemote?: boolean;
   /**
+   * Replace known secret values (env secrets, resolved `env://`/`vault://`
+   * refs, unlocked vault groups, token shapes) with `[REDACTED:<ref>]` in tool
+   * output, model messages, saved sessions and remote sync. Default: true.
+   * `KNOWHOW_REDACT_SECRETS=0` also disables it.
+   */
+  redactSecrets?: boolean;
+  /**
+   * Public / non-sensitive entries that are never redacted, as refs
+   * (`vault://work/TVM_EMAIL`, `env://JIRA_USER`), bare names (`JIRA_USER`)
+   * or globs (`vault://ygg/*_EMAIL`). Per-entry vault flags:
+   * `knowhow secrets mark <group/NAME> --public`.
+   */
+  redactIgnore?: string[];
+  /** Google Programmable Search credentials: literals or secret refs (`env://`, `vault://`). Defaults to GOOGLE_SEARCH_API_KEY / GOOGLE_SEARCH_CX. */
+  googleSearch?: { apiKey?: string; cx?: string };
+  /**
    * Working-set auto-sync: while a task is synced to Knowhow (syncRemote) and the
    * cwd is a git repo, the uncommitted + unpushed state of the checkout (a
    * "working set") is uploaded in the background whenever it changed.

@@ -31,6 +31,8 @@
  * envelope; the inner message is extracted into `.message`.
  */
 
+import { resolveSecretValue } from "../services/secrets/resolveKey";
+
 export type CustomVoiceProvider = "google" | "xai";
 
 export type CustomVoiceErrorCode =
@@ -414,8 +416,12 @@ function xaiErrorMessage(text: string): string {
   }
 }
 
-function googleKey(apiKey?: string): string {
-  const key = apiKey || process.env.GEMINI_API_KEY || process.env.GEMINI_KEY;
+/**
+ * Explicit key, then GEMINI_API_KEY / GEMINI_KEY from env, then an
+ * already-unlocked vault group (`ai` first) via the secrets service.
+ */
+async function googleKey(apiKey?: string): Promise<string> {
+  const key = apiKey || (await resolveSecretValue(["GEMINI_API_KEY", "GEMINI_KEY"], { groups: ["ai"] }));
   if (!key) {
     throw new CustomVoiceError("provider_unavailable", "GEMINI_API_KEY is required for Google custom voices.", {
       provider: "google",
@@ -424,8 +430,9 @@ function googleKey(apiKey?: string): string {
   return key;
 }
 
-function xaiKey(apiKey?: string): string {
-  const key = apiKey || process.env.XAI_API_KEY;
+/** Explicit key, then XAI_API_KEY from env, then an already-unlocked vault group (`ai` first). */
+async function xaiKey(apiKey?: string): Promise<string> {
+  const key = apiKey || (await resolveSecretValue("XAI_API_KEY", { groups: ["ai"] }));
   if (!key) {
     throw new CustomVoiceError("provider_unavailable", "XAI_API_KEY is required for xAI custom voices.", {
       provider: "xai",
@@ -535,7 +542,7 @@ async function createGoogleVoice(options: CreateCustomVoiceOptions): Promise<Cre
   const data = await googleRequest(
     "POST",
     "voices",
-    googleKey(options.apiKey),
+    await googleKey(options.apiKey),
     {
       store,
       voice: {
@@ -591,7 +598,7 @@ async function createXaiVoice(options: CreateCustomVoiceOptions): Promise<Create
   if (options.useCase) form.append("use_case", options.useCase);
   if (options.tone) form.append("tone", options.tone);
 
-  const data = await xaiRequest("POST", "custom-voices", xaiKey(options.apiKey), form, options.signal);
+  const data = await xaiRequest("POST", "custom-voices", await xaiKey(options.apiKey), form, options.signal);
   const providerVoiceId: string | undefined = data?.voice_id;
   if (!providerVoiceId) {
     throw new CustomVoiceError("provider_unavailable", "xAI did not return a voice_id.", { provider: "xai" });
@@ -609,7 +616,7 @@ export async function listCustomVoices(provider: string, apiKey?: string): Promi
   const p = assertProvider(provider);
   const out: CustomVoiceInfo[] = [];
   if (p === "google") {
-    const key = googleKey(apiKey);
+    const key = await googleKey(apiKey);
     let pageToken: string | undefined;
     for (let page = 0; page < 10; page++) {
       const qs = new URLSearchParams({ type: "replicated", pageSize: "100" });
@@ -629,7 +636,7 @@ export async function listCustomVoices(provider: string, apiKey?: string): Promi
     }
     return out;
   }
-  const key = xaiKey(apiKey);
+  const key = await xaiKey(apiKey);
   let token: string | undefined;
   for (let page = 0; page < 50; page++) {
     const qs = new URLSearchParams({ limit: "100" });
@@ -658,9 +665,9 @@ export async function deleteCustomVoice(
   try {
     if (p === "google") {
       if (providerVoiceId.startsWith("voicekey_")) return;
-      await googleRequest("DELETE", `voices/${encodeURIComponent(providerVoiceId)}`, googleKey(apiKey));
+      await googleRequest("DELETE", `voices/${encodeURIComponent(providerVoiceId)}`, await googleKey(apiKey));
     } else {
-      await xaiRequest("DELETE", `custom-voices/${encodeURIComponent(providerVoiceId)}`, xaiKey(apiKey));
+      await xaiRequest("DELETE", `custom-voices/${encodeURIComponent(providerVoiceId)}`, await xaiKey(apiKey));
     }
   } catch (e) {
     if (e instanceof CustomVoiceError && e.code === "not_found") return;

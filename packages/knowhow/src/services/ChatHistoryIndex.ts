@@ -18,6 +18,7 @@ import { Clients } from "../clients";
 import { cosineSimilarity } from "../utils";
 import { DEFAULT_API_URL } from "../remotes";
 import { ChatInteraction } from "../types";
+import { getDefaultRedactor } from "./secrets/Redactor";
 
 export interface ChatHistoryMetadata {
   taskId: string;
@@ -255,7 +256,9 @@ export class ChatHistoryIndex {
     // One entry per line keeps the file diffable/greppable.
     const body =
       `{"version":1,"seen":${JSON.stringify(data.seen)},"entries":[\n` +
-      data.entries.map((e) => JSON.stringify(e)).join(",\n") +
+      data.entries
+        .map((e) => JSON.stringify(getDefaultRedactor().redactDeep(e).value))
+        .join(",\n") +
       "\n]}\n";
     fs.writeFileSync(tmp, body);
     fs.renameSync(tmp, this.indexFile);

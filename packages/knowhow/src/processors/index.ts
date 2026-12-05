@@ -12,3 +12,4 @@ export { XmlToolCallProcessor } from "./XmlToolCallProcessor";
 export { HarmonyToolProcessor } from "./HarmonyToolProcessor";
 export { GemmaToolProcessor } from "./GemmaToolProcessor";
 export { MinimalToolsMessageProcessor } from "./MinimalToolsMessageProcessor";
+export { SecretRedactionProcessor } from "./SecretRedactionProcessor";

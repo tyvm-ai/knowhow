@@ -4,3 +4,7 @@ export * from "./providers/EnvProvider";
 export * from "./providers/FileProvider";
 export * from "./providers/VaultProvider";
 export { SESSION_ENV, SecretsSession } from "./session";
+export * from "./patterns";
+export * from "./Redactor";
+export * from "./resolveKey";
+export * from "./audit";

@@ -14,18 +14,37 @@ import { Assistant } from "./types";
 import { convertToText } from "./conversion";
 import { getConfigSync } from "./config";
 import { Clients } from "./clients";
+import { resolveSecretValue } from "./services/secrets/resolveKey";
 import { getModelContextLimit } from "./clients/contextLimits";
 
 const config = getConfigSync();
-const OPENAI_KEY = process.env.OPENAI_KEY;
 
 import { Models } from "./types";
 import { services } from "./services";
 export { Models };
 
+/**
+ * Key for the raw OpenAI SDK client: the registered `openai` provider's key
+ * (which may come from config, `env://` or `vault://`), else OPENAI_KEY /
+ * OPENAI_API_KEY. Read lazily rather than at module load.
+ */
+function syncOpenAiKey(): string | undefined {
+  const registered = (Clients.clients?.openai as { apiKey?: string } | undefined)?.apiKey;
+  return registered || process.env.OPENAI_KEY || process.env.OPENAI_API_KEY;
+}
+
 export const openai = () =>
   new OpenAI({
-    apiKey: OPENAI_KEY,
+    apiKey: syncOpenAiKey(),
+    ...(config.openaiBaseUrl && { baseURL: config.openaiBaseUrl }),
+  });
+
+/** Like {@link openai}, but also resolves the key from already-unlocked vault groups. */
+export const openaiAsync = async () =>
+  new OpenAI({
+    apiKey:
+      (Clients.clients?.openai as { apiKey?: string } | undefined)?.apiKey ||
+      (await resolveSecretValue(["OPENAI_KEY", "OPENAI_API_KEY"], { groups: ["ai"] })),
     ...(config.openaiBaseUrl && { baseURL: config.openaiBaseUrl }),
   });
 

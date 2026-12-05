@@ -1,5 +1,7 @@
 import http from "../../utils/http";
 import { Tool } from "../../clients/types";
+import { getConfigSync } from "../../config";
+import { resolveSecretValue } from "../../services/secrets/resolveKey";
 
 interface GoogleSearchParams {
   q: string;
@@ -159,8 +161,19 @@ function transformGoogleSearchResponseForLLM(
 }
 
 export async function googleSearch(params: GoogleSearchParams) {
-  const apiKey = process.env.GOOGLE_SEARCH_API_KEY;
-  const cx = process.env.GOOGLE_SEARCH_CX;
+  // Config refs (`googleSearch.apiKey`/`cx`, e.g. `vault://tools/GOOGLE_SEARCH_API_KEY`),
+  // then the env vars, then already-unlocked vault groups (`tools` first).
+  const configured = getConfigSync()?.googleSearch || {};
+  const apiKey = await resolveSecretValue("GOOGLE_SEARCH_API_KEY", {
+    ref: configured.apiKey,
+    groups: ["tools"],
+    reason: "Google search API key",
+  });
+  const cx = await resolveSecretValue("GOOGLE_SEARCH_CX", {
+    ref: configured.cx,
+    groups: ["tools"],
+    reason: "Google search engine id",
+  });
   if (!apiKey) {
     throw new Error("GOOGLE_SEARCH_API_KEY environment variable is not set");
   }

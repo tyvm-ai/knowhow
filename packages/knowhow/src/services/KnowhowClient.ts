@@ -9,6 +9,12 @@ import { getOrgIdForApi } from "../auth/environmentAuth";
 import { loadJwtFromDisk } from "../auth/jwtStore";
 import { getActiveRemoteSync } from "../remotes";
 import { Message } from "../clients/types";
+import { getDefaultRedactor } from "./secrets/Redactor";
+
+/** Scrub known secret values from task payloads before they leave the machine. */
+function redactPayload<T>(body: T): T {
+  return getDefaultRedactor().redactDeep(body).value;
+}
 import {
   CompletionOptions,
   CompletionResponse,
@@ -845,7 +851,7 @@ export class KnowhowSimpleClient {
     await this.checkJwt();
     return http.post<TaskThreadWriteResponse>(
       `${this.baseUrl}/api/chat/tasks/${taskId}/threads/${index}/append`,
-      body,
+      redactPayload(body),
       { headers: this.headers }
     );
   }
@@ -859,7 +865,7 @@ export class KnowhowSimpleClient {
     await this.checkJwt();
     return http.put<TaskThreadWriteResponse>(
       `${this.baseUrl}/api/chat/tasks/${taskId}/threads/${index}`,
-      body,
+      redactPayload(body),
       { headers: this.headers }
     );
   }
@@ -984,7 +990,7 @@ export class KnowhowSimpleClient {
     await this.checkJwt();
     return http.post<CreateMessageTaskResponse>(
       `${this.baseUrl}/api/chat/tasks`,
-      request,
+      redactPayload(request),
       {
         headers: this.headers,
       }
@@ -995,7 +1001,7 @@ export class KnowhowSimpleClient {
     await this.checkJwt();
     return http.put<UpdateOrgTaskResponse>(
       `${this.baseUrl}/api/chat/tasks/${taskId}`,
-      updates,
+      redactPayload(updates),
       {
         headers: this.headers,
       }
@@ -1019,6 +1025,49 @@ export class KnowhowSimpleClient {
         headers: this.headers,
       }
     );
+  }
+
+  /**
+   * The caller's chat sessions, newest first. Older servers ignore limit/offset
+   * and always return the newest 200.
+   */
+  async getChatSessions(params: { limit?: number; offset?: number } = {}) {
+    await this.checkJwt();
+    const q = new URLSearchParams();
+    if (params.limit !== undefined) q.set("limit", String(params.limit));
+    if (params.offset !== undefined) q.set("offset", String(params.offset));
+    return http.get<any[]>(`${this.baseUrl}/api/chat/sessions${q.toString() ? `?${q}` : ""}`, {
+      headers: this.headers,
+    });
+  }
+
+  /** Messages of a chat session ([user, assistant{tasks}] pairs; task threads are bounded). */
+  async getChatSessionMessages(
+    sessionId: string,
+    params: { limit?: number; before?: string; maxContentChars?: number } = {}
+  ) {
+    await this.checkJwt();
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));
+    return http.get<any[]>(
+      `${this.baseUrl}/api/chat/sessions/${sessionId}/messages${q.toString() ? `?${q}` : ""}`,
+      { headers: this.headers }
+    );
+  }
+
+  /** Org service messages (webhooks, email, …), newest first. */
+  async getOrgMessages(params: { limit?: number; offset?: number } = {}) {
+    await this.checkJwt();
+    const q = new URLSearchParams();
+    q.set("limit", String(params.limit ?? 50));
+    q.set("offset", String(params.offset ?? 0));
+    return http.get<any[]>(`${this.baseUrl}/api/org-messages?${q}`, { headers: this.headers });
+  }
+
+  /** One org message, including its agent task. */
+  async getOrgMessage(id: string) {
+    await this.checkJwt();
+    return http.get<any>(`${this.baseUrl}/api/org-messages/${id}`, { headers: this.headers });
   }
 
   /**
