@@ -1,4 +1,14 @@
 import { execAsync } from "../utils";
+import { execFileAsync } from "../utils/execFileAsync";
+
+/** SECURITY (CLI-3): container ids/names reach `docker` as argv; accept only docker-legal characters. */
+const DOCKER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+export function assertDockerId(id: string): string {
+  if (typeof id !== "string" || !DOCKER_ID_RE.test(id)) {
+    throw new Error(`Invalid docker container id/name: ${JSON.stringify(String(id).slice(0, 40))}`);
+  }
+  return id;
+}
 import * as path from "path";
 import * as os from "os";
 import { Config } from "../types";
@@ -15,6 +25,8 @@ export interface DockerWorkerOptions {
   unshare?: boolean;
   /** Start the containerised worker with `knowhow worker --full-access` */
   fullAccess?: boolean;
+  /** Consent was already given on the host: sets KNOWHOW_ACCEPT_REMOTE_CONTROL=1 in the container */
+  acceptRemoteControl?: boolean;
 }
 
 @TraceAll()
@@ -147,9 +159,11 @@ export class DockerService {
    */
   async imageExists(): Promise<boolean> {
     try {
-      const { stdout } = await execAsync(
-        `docker images -q ${DockerService.IMAGE_NAME}`
-      );
+      const { stdout } = await execFileAsync("docker", [
+        "images",
+        "-q",
+        DockerService.IMAGE_NAME,
+      ]);
       return stdout.trim().length > 0;
     } catch (error) {
       return false;
@@ -255,15 +269,20 @@ export class DockerService {
   private async removeContainerByName(containerName: string): Promise<void> {
     try {
       // Check if container exists
-      const { stdout } = await execAsync(
-        `docker ps -a --filter "name=^/${containerName}$" --format "{{.ID}}"`
-      );
+      const { stdout } = await execFileAsync("docker", [
+        "ps",
+        "-a",
+        "--filter",
+        `name=^/${containerName}$`,
+        "--format",
+        "{{.ID}}",
+      ]);
       const containerId = stdout.trim();
-      
+
       if (containerId) {
         console.log(`🗑️  Removing existing container: ${containerName}`);
-        await execAsync(`docker stop ${containerId}`);
-        await execAsync(`docker rm ${containerId}`);
+        await execFileAsync("docker", ["stop", assertDockerId(containerId)]);
+        await execFileAsync("docker", ["rm", assertDockerId(containerId)]);
       }
     } catch (error) {
       // Ignore errors if container doesn't exist
@@ -341,7 +360,7 @@ export class DockerService {
         const parts = mount.split(":");
         const mode = parts[2] ? ` (${parts[2]})` : "";
         console.log(`   ${parts[0]} → ${parts[1]}${mode}`);
-        volumeMounts.push(`-v "${mount}"`);
+        volumeMounts.push("-v", mount);
       });
     } else {
       console.error("❌ No valid volume mounts available!");
@@ -352,18 +371,25 @@ export class DockerService {
     const hostname = `${os.hostname()}.docker`;
     const workspaceRoot = process.env.WORKER_ROOT || relativeWorkspace;
 
-    const envVars = [
-      `-e KNOWHOW_JWT="${options.jwt}"`,
-      `-e KNOWHOW_API_URL="${options.apiUrl}"`,
-      `-e WORKSPACE_ROOT="${relativeWorkspace}"`,
-      `-e WORKER_HOSTNAME="${hostname}"`,
-      `-e WORKER_ROOT="${workspaceRoot}"`,
+    // argv (no shell): values are passed verbatim, never quoted/interpreted. The JWT also no
+    // longer shows up in the host's shell command line.
+    const envVars: string[] = [
+      "-e", `KNOWHOW_JWT=${options.jwt}`,
+      "-e", `KNOWHOW_API_URL=${options.apiUrl}`,
+      "-e", `WORKSPACE_ROOT=${relativeWorkspace}`,
+      "-e", `WORKER_HOSTNAME=${hostname}`,
+      "-e", `WORKER_ROOT=${workspaceRoot}`,
     ];
 
+    // Consent was already given on the host by `knowhow worker`; the container is non-interactive.
+    if (options.acceptRemoteControl) {
+      envVars.push("-e", "KNOWHOW_ACCEPT_REMOTE_CONTROL=1");
+    }
+
     if (options.share) {
-      envVars.push(`-e WORKER_SHARED="true"`);
+      envVars.push("-e", "WORKER_SHARED=true");
     } else if (options.unshare) {
-      envVars.push(`-e WORKER_SHARED="false"`);
+      envVars.push("-e", "WORKER_SHARED=false");
     }
 
     // Handle envFile from config
@@ -374,30 +400,30 @@ export class DockerService {
 
       if (fs.existsSync(envFilePath)) {
         console.log(`📄 Using environment file: ${envFilePath}`);
-        envFileArgs.push(`--env-file "${envFilePath}"`);
+        envFileArgs.push("--env-file", envFilePath);
       } else {
         console.warn(`⚠️  Environment file not found: ${envFilePath}`);
         console.warn(`   Container will run without the environment file.`);
       }
     }
 
-    const dockerCmd = [
-      "docker run",
+    const dockerArgs = [
+      "run",
       "-d",
-      `--name ${containerName}`,
-      "--network host", // Use host network for easier API connectivity
+      "--name", assertDockerId(containerName),
+      "--network", "host", // Use host network for easier API connectivity
       ...volumeMounts,
       ...envVars,
       ...envFileArgs,
-      `-w /workspace`,
+      "-w", "/workspace",
       DockerService.IMAGE_NAME,
       ...(options.fullAccess ? ["knowhow", "worker", "--full-access"] : []),
-    ].join(" ");
+    ];
 
     console.log("Starting Docker container...");
 
     try {
-      const { stdout } = await execAsync(dockerCmd);
+      const { stdout } = await execFileAsync("docker", dockerArgs);
       const containerId = stdout.trim();
 
       console.log(
@@ -444,8 +470,9 @@ export class DockerService {
   async stopContainer(containerId: string): Promise<void> {
     try {
       console.log(`\nStopping container ${containerId.substring(0, 12)}...`);
-      await execAsync(`docker stop ${containerId}`);
-      await execAsync(`docker rm ${containerId}`);
+      assertDockerId(containerId);
+      await execFileAsync("docker", ["stop", containerId]);
+      await execFileAsync("docker", ["rm", containerId]);
       console.log("✓ Container stopped and removed");
     } catch (error) {
       console.error("Failed to stop container:", error.message);
@@ -457,9 +484,14 @@ export class DockerService {
    */
   async cleanupAllWorkerContainers(): Promise<void> {
     try {
-      const { stdout } = await execAsync(
-        `docker ps -a --filter "name=${DockerService.CONTAINER_PREFIX}" --format "{{.ID}}"`
-      );
+      const { stdout } = await execFileAsync("docker", [
+        "ps",
+        "-a",
+        "--filter",
+        `name=${DockerService.CONTAINER_PREFIX}`,
+        "--format",
+        "{{.ID}}",
+      ]);
 
       const containerIds = stdout.trim().split("\n").filter(Boolean);
 

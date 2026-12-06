@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { findRemoteForApiSync, resolveJwtPath } from "../remotes";
+import { enforceOwnerOnly } from "../services/secrets/tokenFiles";
 
 const PRODUCTION_API_HOST = "api.knowhow.tyvm.ai";
 
@@ -60,9 +61,10 @@ export function loadJwtFromDisk(apiUrl: string, legacyPath?: string): string {
   const jwtPath = configuredPath
     ? resolveJwtPath(configuredPath)
     : path.join(path.dirname(basePath), getJwtFileName(apiUrl));
-  return fs.existsSync(jwtPath)
-    ? sanitizeJwt(fs.readFileSync(jwtPath, "utf8"))
-    : "";
+  if (!fs.existsSync(jwtPath)) return "";
+  // CLI-5: keep login tokens owner-only (repairs + one-line warning if widened)
+  enforceOwnerOnly(jwtPath);
+  return sanitizeJwt(fs.readFileSync(jwtPath, "utf8"));
 }
 
 /** Atomically store a JWT in the file selected for the API environment. */

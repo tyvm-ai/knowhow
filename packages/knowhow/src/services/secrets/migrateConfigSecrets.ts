@@ -14,10 +14,14 @@ import {
   classifyEnvEntry,
   isSecretCandidate,
 } from "./patterns";
+import fs from "fs";
+import path from "path";
+import { expandHome, isCliManagedJwtFile, looksLikeSecretRef } from "./tokenFiles";
 
 export type FindingKind =
   | "mcp-env"
   | "mcp-authorization-token"
+  | "mcp-token-file"
   | "mcp-header"
   | "model-api-key"
   | "model-header";
@@ -33,6 +37,8 @@ export interface LiteralSecretFinding {
   reason: string;
   /** Non-enumerable: the literal value */
   readonly value: string;
+  /** For `mcp-token-file`: the plaintext file the value was read from (path only) */
+  sourceFile?: string;
 }
 
 export interface FindOptions {
@@ -138,6 +144,60 @@ export function findLiteralSecrets(config: any, options: FindOptions = {}): Lite
   return out;
 }
 
+export interface SkippedTokenFile {
+  path: string;
+  file: string;
+  reason: string;
+}
+
+/**
+ * CLI-5: find `authorization_token_file` entries that point at a plaintext file whose contents should move to
+ * the vault. Reads the files (values are non-enumerable on the findings). Skips references, missing/empty
+ * files, and CLI-rotated login files (`.jwt`, `.jwt.<env>`): the CLI rewrites those at every login, so they are
+ * kept at 0600 instead of being migrated.
+ */
+export function findTokenFileSecrets(
+  config: any,
+  options: { baseDir?: string; isRef?: (value: unknown) => boolean } = {}
+): { findings: LiteralSecretFinding[]; skipped: SkippedTokenFile[] } {
+  const isRef = options.isRef || defaultIsRef;
+  const baseDir = options.baseDir || process.cwd();
+  const findings: LiteralSecretFinding[] = [];
+  const skipped: SkippedTokenFile[] = [];
+  const mcps: any[] = Array.isArray(config?.mcps) ? config.mcps : [];
+  mcps.forEach((mcp, i) => {
+    const file = mcp?.authorization_token_file;
+    if (typeof file !== "string" || !file.trim()) return;
+    if (isRef(file) || looksLikeSecretRef(file)) return;
+    const owner = String(mcp.name || `mcp${i}`);
+    const label = `mcps[${owner}].authorization_token_file`;
+    if (isCliManagedJwtFile(file)) {
+      skipped.push({ path: label, file, reason: "CLI-managed login token (kept at 0600, not migrated)" });
+      return;
+    }
+    const abs = path.resolve(baseDir, expandHome(file));
+    let value: string;
+    try {
+      if (!fs.statSync(abs).isFile()) throw new Error("not a file");
+      value = fs.readFileSync(abs, "utf8").trim();
+    } catch {
+      skipped.push({ path: label, file, reason: "file not readable" });
+      return;
+    }
+    if (!value) {
+      skipped.push({ path: label, file, reason: "file is empty" });
+      return;
+    }
+    const f = makeFinding(
+      { kind: "mcp-token-file", path: label, owner, key: "token", reason: "token file contents" },
+      value
+    );
+    f.sourceFile = abs;
+    findings.push(f);
+  });
+  return { findings, skipped };
+}
+
 export interface PlannedMove {
   finding: LiteralSecretFinding;
   group: string;
@@ -202,6 +262,9 @@ export function applyPlanToConfig<T>(config: T, plan: MigrationPlan): T {
         break;
       case "mcp-authorization-token":
         byOwner(mcps, "name", "mcp", f.owner).authorization_token = ref;
+        break;
+      case "mcp-token-file":
+        byOwner(mcps, "name", "mcp", f.owner).authorization_token_file = ref;
         break;
       case "mcp-header":
         byOwner(mcps, "name", "mcp", f.owner).headers[f.key] = ref;

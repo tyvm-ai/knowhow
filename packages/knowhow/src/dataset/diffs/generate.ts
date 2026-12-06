@@ -2,7 +2,7 @@ import "source-map-support/register";
 import { globSync } from "glob";
 import { createPatch } from "diff";
 import * as fs from "fs";
-import { execAsync } from "../../utils";
+import { execFileAsync } from "../../utils/execFileAsync";
 import { summarizeTexts } from "../../ai";
 
 async function generateDataset() {
@@ -15,9 +15,12 @@ async function generateDataset() {
 
   for (const filePath of files) {
     // Get the most recent commit hash for the file
-    const commandOutput = await execAsync(
-      `git log --pretty=oneline -- ${filePath}`
-    );
+    const commandOutput = await execFileAsync("git", [
+      "log",
+      "--pretty=oneline",
+      "--",
+      filePath,
+    ]);
     const commitHashes = commandOutput.stdout.split("\n");
     for (const commitHash of commitHashes) {
       const firstSpaceIndex = commitHash.indexOf(" ");
@@ -26,9 +29,10 @@ async function generateDataset() {
         continue;
       }
       // Get the diff between the current file and its state at the commit
-      const { stdout: previousFileContent } = await execAsync(
-        `git show ${hash}:${filePath}`
-      );
+      const { stdout: previousFileContent } = await execFileAsync("git", [
+        "show",
+        `${hash}:${filePath}`,
+      ]);
       const currentFileContent = fs.readFileSync(filePath, "utf-8");
 
       // Create a patch/diff of the before and after

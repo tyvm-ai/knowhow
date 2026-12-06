@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import * as crypto from "crypto";
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { AIClient } from "../../clients";
 import { MediaProcessorService } from "../MediaProcessorService";
 import {
@@ -211,10 +211,21 @@ export class ConversionService {
           const tmpDir = path.join(os.tmpdir(), "knowhow-convert");
           fs.mkdirSync(tmpDir, { recursive: true });
           const trimmed = path.join(tmpDir, `trim_${path.basename(filePath)}`);
-          const ssArg = input.startTime !== undefined ? `-ss ${input.startTime}` : "";
-          const toArg = input.endTime !== undefined ? `-to ${input.endTime}` : "";
-          execSync(
-            `ffmpeg -y ${ssArg} -i "${filePath}" ${toArg} -c copy "${trimmed}"`,
+          // SECURITY (CLI-3): argv array (no shell); times must look like seconds or [hh:]mm:ss[.ms].
+          const timeRe = /^(\d+(\.\d+)?|(\d{1,2}:)?\d{1,2}:\d{1,2}(\.\d+)?)$/;
+          const ssArgs: string[] = [];
+          const toArgs: string[] = [];
+          if (input.startTime !== undefined) {
+            if (!timeRe.test(String(input.startTime))) throw new Error(`Invalid startTime: ${JSON.stringify(String(input.startTime).slice(0, 40))}`);
+            ssArgs.push("-ss", String(input.startTime));
+          }
+          if (input.endTime !== undefined) {
+            if (!timeRe.test(String(input.endTime))) throw new Error(`Invalid endTime: ${JSON.stringify(String(input.endTime).slice(0, 40))}`);
+            toArgs.push("-to", String(input.endTime));
+          }
+          execFileSync(
+            "ffmpeg",
+            ["-y", ...ssArgs, "-i", filePath, ...toArgs, "-c", "copy", trimmed],
             { stdio: "pipe" }
           );
           filePath = trimmed;

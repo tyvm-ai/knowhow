@@ -1709,6 +1709,19 @@ export class KnowhowSimpleClient {
     return res.data;
   }
 
+  /**
+   * Delete a task's pushed working set (snapshots + stored bundles). Task owner or
+   * org admin. Idempotent on the server side for tasks that have none.
+   */
+  async deleteTaskWorkingSet(taskId: string) {
+    await this.checkJwt();
+    const res = await http.delete<{ taskId?: string; deletedSnapshots?: number }>(
+      `${this.baseUrl}/api/task-workspaces/${encodeURIComponent(taskId)}/working-set`,
+      { headers: this.headers }
+    );
+    return res.data;
+  }
+
   async createTaskOffload(
     taskId: string,
     req: { cloudWorkerId: string; prompt?: string }

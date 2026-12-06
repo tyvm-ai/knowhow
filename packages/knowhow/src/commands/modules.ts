@@ -6,9 +6,16 @@ import { getConfig, getGlobalConfig, updateConfig, updateGlobalConfig } from "..
 import * as readline from "readline";
 import {
   assertModuleSpec,
+  moduleSpecName,
   runNpm,
   validateModuleSpec,
 } from "../services/modules/npmSpec";
+import {
+  MODULES_LOCK_FILE,
+  readInstalledModuleInfo,
+  readModulesLock,
+  recordModuleLock,
+} from "../services/modules/moduleLock";
 
 export { validateModuleSpec };
 
@@ -96,6 +103,19 @@ export function npmInstallToKnowhow(
       : []),
   ];
   runNpm(args, { stdio: "inherit" });
+
+  // SECURITY (CLI-3): pin what was just installed (version + npm integrity) so the loader can
+  // refuse a package that is later swapped or re-resolved.
+  try {
+    const locked = recordModuleLock(knowhowDir, mod, "install");
+    if (locked) {
+      console.log(
+        `🔒 Locked ${moduleSpecName(mod)}@${locked.version}${locked.integrity ? ` (${locked.integrity.slice(0, 22)}…)` : ""}`
+      );
+    }
+  } catch (e: any) {
+    console.warn(`⚠️  Could not write ${MODULES_LOCK_FILE}: ${e?.message ?? e}`);
+  }
 
   // When scripts weren't explicitly allowed, npm 11+ (and restrictive org/CI
   // policies) silently *skip* package install/build scripts. For native addons
@@ -623,6 +643,46 @@ export function addModulesCommand(program: Command): void {
         }
       } catch (error: any) {
         console.error("Error during module install:", error.message ?? error);
+        process.exit(1);
+      }
+    });
+
+  modulesCmd
+    .command("trust <module>")
+    .description(
+      "Re-approve the currently installed version/integrity of a module (after you reviewed it or changed it on purpose)"
+    )
+    .option("--global", "Use the global install (~/.knowhow)")
+    .option("-y, --yes", "Do not ask for confirmation")
+    .action(async (moduleName: string, opts) => {
+      try {
+        assertModuleSpec(moduleName);
+        const name = moduleSpecName(moduleName);
+        const knowhowDir = getKnowhowDir(opts.global ?? false);
+        const info = readInstalledModuleInfo(knowhowDir, name);
+        if (!info) {
+          console.error(`✗ ${name} is not installed in ${knowhowDir}/node_modules. Use 'knowhow modules install ${name}'.`);
+          process.exit(1);
+        }
+        const prev = readModulesLock(knowhowDir).modules[name];
+        console.log(
+          `${name}: installed ${info.version}${info.integrity ? ` (${info.integrity})` : " (no integrity in package-lock.json)"}`
+        );
+        if (prev) console.log(`  previously approved: ${prev.version}${prev.integrity ? ` (${prev.integrity})` : ""}`);
+        if (!opts.yes) {
+          if (!process.stdin.isTTY) {
+            console.error("✗ Refusing to trust a module non-interactively without --yes.");
+            process.exit(1);
+          }
+          if (!(await promptConfirm(`Trust ${name}@${info.version}? It runs with your privileges.`))) {
+            console.log("Cancelled.");
+            return;
+          }
+        }
+        recordModuleLock(knowhowDir, name, "trust");
+        console.log(`🔒 Trusted ${name}@${info.version}`);
+      } catch (error: any) {
+        console.error("Error during modules trust:", error.message ?? error);
         process.exit(1);
       }
     });

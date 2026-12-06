@@ -241,6 +241,12 @@ export type McpConfig = {
   authorization_token?: string;
   authorization_token_file?: string;
   authorization_scheme?: "bearer" | "basic";
+  /**
+   * npm registry integrity (SRI) of the exact package version this entry runs through npx,
+   * recorded by `knowhow mcp install` / `mcp update`. Informational pin: `mcp update` reports
+   * when the registry serves different bytes for the same version.
+   */
+  integrity?: string;
 };
 
 export type ModelProvider = {

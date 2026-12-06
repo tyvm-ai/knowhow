@@ -4,6 +4,7 @@ import * as path from "path";
 import { GitRunner } from "./GitRunner";
 import { Policy } from "./Policy";
 import { PROTOCOL_VERSION, TIMELINE_REF } from "./types";
+import { secureGitDirTop } from "./Perms";
 
 export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -59,9 +60,16 @@ export function migrate(git: GitRunner, policy: Policy, root: string, startedAtM
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   // A missing dir and an empty/half-made dir (no HEAD or no objects/) both need `git init`.
   if (!fs.existsSync(path.join(dir, "HEAD")) || !fs.existsSync(path.join(dir, "objects"))) {
+    // secret-bearing (CLI-6): create the repo dir owner-only BEFORE git writes anything into it
+    try {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } catch {
+      /* git init creates it */
+    }
     git.run(["init", "--quiet"]);
     res.created = true;
   }
+  secureGitDirTop(dir);
   res.alternates = ensureAlternates(dir, root);
   policy.ensureExcludes();
 

@@ -5,6 +5,12 @@ import * as fs from "fs";
 import { KnowhowSimpleClient, KNOWHOW_API_URL } from "../services/KnowhowClient";
 import { McpService } from "../services/Mcp";
 import http from "../utils/http";
+import {
+  applyUpdates,
+  pinEntryIfUnpinned,
+  planInstall,
+  planUpdates,
+} from "../services/mcpInstall";
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Transport inference helper
@@ -372,23 +378,53 @@ export function addMcpCommands(program: Command): void {
       process.exit(process.exitCode ?? 0);
     });
 
-  // ── mcp secrets ────────────────────────────────────────────────────────────
+  // ── mcp install ────────────────────────────────────────────────────────────
+  mcp
+    .command("install <package>")
+    .description(
+      "Install an npm-distributed MCP server pinned to an EXACT version (never @latest in config).\n" +
+      "  knowhow mcp install @playwright/mcp@0.0.86     pin that exact version\n" +
+      "  knowhow mcp install @playwright/mcp@latest     resolve to the current exact version, then pin it\n" +
+      "  knowhow mcp install @playwright/mcp --update   re-resolve an existing entry to the newest version\n" +
+      "Writes `npx -y <pkg>@<exact>` plus the registry integrity to .knowhow/knowhow.json."
+    )
+    .option("--name <name>", "MCP server name (default: derived from the package)")
+    .option("--update", "Bump an existing entry to the newest published version and re-pin it")
+    .option("--arg <arg...>", "Extra argument passed to the server (repeatable)", collect, [])
+    .option("--env <KEY=VALUE...>", "Environment variables for the server (repeatable)", collect, [])
+    .option("--no-auto-connect", "Do not auto-connect to this server on startup")
+    .option("-y, --yes", "Do not ask for confirmation")
+    .option("--dry-run", "Show what would be written without changing the config")
+    .action(async (pkg: string, opts: any) => {
+      await installLocalMcp(pkg, opts);
+    });
+
   // ── mcp update ─────────────────────────────────────────────────────────────
   mcp
-    .command("update <name>")
-    .description("Update a remote MCP server configuration")
-    .option("--remote", "Update in the knowhow backend (required)")
-    .option("--url <url>", "New URL for the server")
-    .option("--auth-config <json>", "New auth config JSON")
-    .option("--secret-mapping <json>", "New secret mapping JSON")
-    .option("--env <KEY=VALUE...>", "Environment variables (repeatable)", collect, [])
-    .option("--enabled <bool>", "Enable or disable (true/false)")
-    .action(async (name: string, opts: any) => {
-      if (!opts.remote) {
-        console.error("✗ mcp update currently only supports --remote. Use mcp remove + mcp add for local updates.");
-        process.exit(1);
+    .command("update [name]")
+    .description(
+      "Local: bump pinned npx MCP servers to the newest published version (pins unpinned @latest entries too).\n" +
+      "Remote (--remote): update a backend MCP server configuration."
+    )
+    .option("--remote", "Update a server in the knowhow backend instead of the local config")
+    .option("--to <version>", "Local: pin this version/tag/range instead of the newest (requires <name>)")
+    .option("-y, --yes", "Local: apply without asking for confirmation")
+    .option("--dry-run", "Local: show planned changes without writing")
+    .option("--url <url>", "Remote: new URL for the server")
+    .option("--auth-config <json>", "Remote: new auth config JSON")
+    .option("--secret-mapping <json>", "Remote: new secret mapping JSON")
+    .option("--env <KEY=VALUE...>", "Remote: environment variables (repeatable)", collect, [])
+    .option("--enabled <bool>", "Remote: enable or disable (true/false)")
+    .action(async (name: string | undefined, opts: any) => {
+      if (opts.remote) {
+        if (!name) {
+          console.error("✗ mcp update --remote requires a server name.");
+          process.exit(1);
+        }
+        await updateRemoteMcp(name, opts);
+        return;
       }
-      await updateRemoteMcp(name, opts);
+      await updateLocalMcps(name, opts);
     });
 
   mcp
@@ -488,6 +524,20 @@ async function addLocalMcp(
     entry.autoConnect = false;
   }
 
+  // CLI-2: never persist an unpinned package (`npx -y pkg`, `pkg@latest`, ranges).
+  try {
+    const pinned = pinEntryIfUnpinned(entry);
+    if (pinned) {
+      console.log(`  Pinned ${pinned.name} to exact version ${pinned.version}`);
+    }
+  } catch (e) {
+    console.error(
+      `✗ Could not pin the MCP package to an exact version: ${e instanceof Error ? e.message : e}\n` +
+        `  Re-run with an exact version (e.g. pkg@1.2.3) or use 'knowhow mcp install <pkg>'.`
+    );
+    process.exit(1);
+  }
+
   mcps.push(entry);
   config.mcps = mcps;
   await updateConfig(config);
@@ -495,6 +545,125 @@ async function addLocalMcp(
   console.log(`✓ Added MCP server '${name}' (transport: ${transport}) to .knowhow/knowhow.json`);
   if (entry.url) console.log(`  URL: ${entry.url}`);
   if (entry.command) console.log(`  Command: ${entry.command} ${(entry.args || []).join(" ")}`);
+}
+
+async function confirmPrompt(question: string): Promise<boolean> {
+  const readline = await import("readline");
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(`${question} (y/N) `, (a) => {
+      rl.close();
+      resolve(/^y(es)?$/i.test(a.trim()));
+    });
+  });
+}
+
+/** Non-interactive sessions fail closed unless --yes was passed. */
+async function confirmOrExit(question: string, yes?: boolean): Promise<boolean> {
+  if (yes) return true;
+  if (!process.stdin.isTTY) {
+    console.error("✗ Refusing to change MCP config non-interactively without --yes.");
+    process.exit(1);
+  }
+  return confirmPrompt(question);
+}
+
+async function installLocalMcp(pkg: string, opts: any) {
+  let plan;
+  const config = await getConfig();
+  const mcps: McpConfig[] = config.mcps || [];
+  try {
+    plan = planInstall(mcps, pkg, {
+      name: opts.name,
+      update: opts.update,
+      extraArgs: opts.arg,
+      env: opts.env && opts.env.length ? parseEnvList(opts.env) : undefined,
+      autoConnect: opts.autoConnect,
+    });
+  } catch (e) {
+    console.error(`✗ ${e instanceof Error ? e.message : e}`);
+    process.exit(1);
+  }
+
+  const spec = `${plan.to.name}@${plan.to.version}`;
+  if (plan.integrityChanged) {
+    console.error(
+      `✗ ${spec} is already pinned for '${plan.entry.name}', but the registry now serves different content ` +
+        `(integrity changed).\n  recorded: ${mcps.find((m) => m.name === plan.entry.name)?.integrity}\n  registry: ${plan.to.integrity}\n` +
+        `  Not changing anything. Investigate before re-pinning (remove the entry and install again to accept).`
+    );
+    process.exit(1);
+  }
+  if (plan.action === "unchanged") {
+    console.log(`✓ '${plan.entry.name}' is already pinned to ${spec}. Nothing to do.`);
+    return;
+  }
+
+  console.log(
+    plan.action === "add"
+      ? `Will add MCP server '${plan.entry.name}': npx -y ${spec}`
+      : `Will update MCP server '${plan.entry.name}': ${plan.from} -> ${plan.to.version}`
+  );
+  if (plan.to.integrity) console.log(`  integrity: ${plan.to.integrity}`);
+  console.log("  This package runs on your machine as your user every time the server starts. Only continue if you trust it.");
+
+  if (opts.dryRun) {
+    console.log("(dry run: config not changed)");
+    return;
+  }
+  if (!(await confirmOrExit("Write this to .knowhow/knowhow.json?", opts.yes))) {
+    console.log("Aborted.");
+    return;
+  }
+
+  const idx = mcps.findIndex((m) => m.name === plan.entry.name);
+  if (idx >= 0) mcps[idx] = plan.entry;
+  else mcps.push(plan.entry);
+  config.mcps = mcps;
+  await updateConfig(config);
+  console.log(`✓ ${plan.action === "add" ? "Added" : "Updated"} '${plan.entry.name}' pinned to ${spec}`);
+}
+
+async function updateLocalMcps(name: string | undefined, opts: any) {
+  const config = await getConfig();
+  const mcps: McpConfig[] = config.mcps || [];
+  if (opts.to && !name) {
+    console.error("✗ --to needs a server name: knowhow mcp update <name> --to <version>");
+    process.exit(1);
+  }
+  let items;
+  try {
+    items = planUpdates(mcps, { name, to: opts.to });
+  } catch (e) {
+    console.error(`✗ ${e instanceof Error ? e.message : e}`);
+    process.exit(1);
+  }
+  if (items.length === 0) {
+    console.log("No npx-launched MCP servers found in local config.");
+    return;
+  }
+  for (const i of items) {
+    const line =
+      i.status === "update" ? `${i.from} -> ${i.to!.version}`
+      : i.status === "pin" ? `unpinned -> ${i.to!.version}`
+      : i.status === "current" ? `${i.from} (up to date)`
+      : i.status === "integrity-changed" ? `${i.from} registry content CHANGED for the same version (not touched)`
+      : `error: ${i.error}`;
+    console.log(`  ${i.name} (${i.package}): ${line}`);
+  }
+  const actionable = items.filter((i) => i.status === "update" || i.status === "pin");
+  if (actionable.length === 0 || opts.dryRun) {
+    if (opts.dryRun) console.log("(dry run: config not changed)");
+    return;
+  }
+  if (!(await confirmOrExit(`Apply ${actionable.length} change(s)? These packages run on your machine.`, opts.yes))) {
+    console.log("Aborted.");
+    return;
+  }
+  const changed = applyUpdates(mcps, items);
+  config.mcps = mcps;
+  await updateConfig(config);
+  console.log(`✓ Updated ${changed.length} MCP server(s): ${changed.join(", ")}`);
 }
 
 async function listLocalMcps(test = false) {

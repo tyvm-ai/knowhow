@@ -32,6 +32,10 @@ export function addWorkerCommand(program: Command): void {
       "--full-access",
       "Expose ALL tools, including raw shell tools (execCommand, scripts). Without it the default tool list has no shell access"
     )
+    .option(
+      "--accept-remote-control",
+      "Accept the remote-control warning without prompting (required when stdin is not a terminal; also KNOWHOW_ACCEPT_REMOTE_CONTROL=1)"
+    )
     .action(async (options) => {
       const { setupServices } = await import("./services");
       await setupServices();

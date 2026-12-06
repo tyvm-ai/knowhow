@@ -26,6 +26,9 @@ import {
 import { McpServerService } from "./services/Mcp";
 import * as allTools from "./agents/tools";
 import workerTools from "./workers/tools";
+import { typedTools, typedToolDefinitions, TYPED_TOOL_NAMES } from "./workers/typed";
+import { ensureWorkerConsent } from "./workers/consent";
+import { CallGuard } from "./workers/callGuard";
 import { wait } from "./utils";
 import { getConfig, updateConfig } from "./config";
 import { KNOWHOW_API_URL } from "./services/KnowhowClient";
@@ -59,10 +62,35 @@ export function withMediaTools(allowed: string[], available: string[]) {
 }
 
 /**
+ * Append the typed kh_* tools to an allowedTools list that predates them (they are the safe, no-shell way
+ * for the website to use a worker). Only added when the list already allows other tools; an empty list stays empty.
+ */
+export function withTypedTools(allowed: string[], available: string[]) {
+  if (allowed.length === 0) return allowed;
+  const missing = TYPED_TOOL_NAMES.filter(
+    (t) => !allowed.includes(t) && available.includes(t)
+  );
+  return missing.length ? [...allowed, ...missing] : allowed;
+}
+
+/** Informed consent gate: exits the process (fail closed) when the user has not accepted remote control. */
+async function requireConsent(options?: { fullAccess?: boolean; acceptRemoteControl?: boolean }) {
+  const result = await ensureWorkerConsent({
+    fullAccess: options?.fullAccess,
+    acceptFlag: options?.acceptRemoteControl,
+  });
+  if (!result.accepted) {
+    console.error(`❌ ${result.message ?? "Remote-control consent not given."}`);
+    process.exit(1);
+  }
+  return result;
+}
+
+/**
  * Run the worker in a Docker sandbox
  */
 async function runWorkerInSandbox(
-  options: { share?: boolean; unshare?: boolean; sandbox?: boolean; fullAccess?: boolean },
+  options: { share?: boolean; unshare?: boolean; sandbox?: boolean; fullAccess?: boolean; acceptRemoteControl?: boolean },
   config: any
 ) {
   const { Docker } = services();
@@ -110,6 +138,8 @@ async function runWorkerInSandbox(
       share: options?.share,
       unshare: options?.unshare,
       fullAccess: options?.fullAccess,
+      // consent was given on the host (see worker()); the container itself is non-interactive
+      acceptRemoteControl: true,
     });
   } catch (error) {
     console.error("❌ Failed to start Docker container:", error.message);
@@ -135,6 +165,8 @@ export async function worker(options?: {
   allowedTools?: string[];
   /** Expose every tool, including raw shell tools (execCommand, scripts). Default: shell tools are withheld. */
   fullAccess?: boolean;
+  /** Accept the remote-control warning non-interactively (also KNOWHOW_ACCEPT_REMOTE_CONTROL=1). */
+  acceptRemoteControl?: boolean;
 }) {
   const config = await getConfig();
 
@@ -217,6 +249,7 @@ export async function worker(options?: {
 
   if (shouldUseSandbox) {
     console.log(`🐳 Using sandbox mode (${sandboxSource})`);
+    await requireConsent(options);
     return runWorkerInSandbox(options, config);
   }
 
@@ -225,6 +258,8 @@ export async function worker(options?: {
   const combinedTools = { ...allTools, ...workerTools.tools };
   Tools.defineTools(includedTools, combinedTools);
   Tools.defineTools(workerTools.definitions, workerTools.tools);
+  // Typed kh_* tools (no shell, root-confined): part of the default list, no --full-access needed.
+  Tools.defineTools(typedToolDefinitions, typedTools);
 
   await Mcp.addTools(Tools);
 
@@ -282,13 +317,19 @@ export async function worker(options?: {
     return;
   }
 
+  // Informed consent before this machine becomes remotely controllable.
+  await requireConsent(options);
+
   // Workers whose allowedTools predate the media tools (0.0.171) would silently refuse backend calls for
   // worker-served image / audio / video models: add the new tools whenever completions are allowed.
-  const resolvedToolNames = withMediaTools(
-    resolveWorkerToolNames(
-      options?.allowedTools ?? config.worker!.allowedTools,
-      Tools.getToolNames(),
-      options?.fullAccess
+  const resolvedToolNames = withTypedTools(
+    withMediaTools(
+      resolveWorkerToolNames(
+        options?.allowedTools ?? config.worker!.allowedTools,
+        Tools.getToolNames(),
+        options?.fullAccess
+      ),
+      Tools.getToolNames()
     ),
     Tools.getToolNames()
   );
@@ -348,6 +389,12 @@ export async function worker(options?: {
   console.log("🔄 reloadConfig tool registered");
 
   mcpServer.createServer(clientName, clientVersion).withTools(toolsToUse);
+
+  // Evaluated per call against the CURRENT toolsToUse (reloadConfig / passkey wrapping reassign it).
+  const callGuard = new CallGuard({
+    allowedTools: () => toolsToUse.map((t) => t.function.name),
+    audit: (line) => console.log(`🔎 ${line}`),
+  });
 
   let connected = false;
   let tunnelHandler: TunnelHandler | null = null;
@@ -487,10 +534,16 @@ export async function worker(options?: {
             await Mcp.connectToConfigured(Tools);
 
             // Rebuild the allowed tools list from fresh config
-            const allowedToolNames = resolveWorkerToolNames(
-              freshConfig.worker?.allowedTools,
-              Tools.getToolNames(),
-              options?.fullAccess
+            const allowedToolNames = withTypedTools(
+              withMediaTools(
+                resolveWorkerToolNames(
+                  freshConfig.worker?.allowedTools,
+                  Tools.getToolNames(),
+                  options?.fullAccess
+                ),
+                Tools.getToolNames()
+              ),
+              Tools.getToolNames()
             );
             toolsToUse = Tools.getToolsByNames(allowedToolNames);
 
@@ -614,7 +667,19 @@ export async function worker(options?: {
       console.error("WebSocket error:", error);
     });
 
-    mcpServer.runWsServer(ws);
+    // Message-chain hardening: call-time allowlist, replay (duplicate id) rejection, audit log (arg keys only).
+    callGuard.reset();
+    mcpServer.runWsServer(ws, async (message) => {
+      const verdict = callGuard.inspect(message);
+      if (verdict.ok) return false;
+      console.warn(`🛑 Rejected MCP message: ${verdict.message}`);
+      try {
+        ws.send(JSON.stringify(CallGuard.errorResponse(verdict)));
+      } catch {
+        /* socket closing */
+      }
+      return true;
+    });
 
     return { ws, mcpServer, tunnelWs };
   }

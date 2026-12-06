@@ -364,7 +364,11 @@ Each `EmbedSource` has:
 | `env` | `{ [key: string]: string }` | No | — | Environment variables for the process. |
 | `params` | `Partial<{ socket: WebSocket }>` | No | — | Advanced socket parameters (implementation-dependent). |
 | `authorization_token` | `string` | No | — | Authorization token for the MCP endpoint. |
-| `authorization_token_file` | `string` | No | — | Path to a file containing the token. |
+| `authorization_token_file` | `string` | No | — | Path to a file containing the token, **or a secret reference** (`vault://group/NAME`, `keychain://...`). Plain files are kept at mode `0600`. See `knowhow config migrate-secrets`. |
+| `integrity` | `string` | No | — | npm SRI string (`sha512-...`) recorded when an npx package was pinned by `knowhow mcp install` / `mcp update`. A changed value for the same version is reported, not applied. |
+
+For `npx`/`bunx`/`pnpm dlx` servers the package argument should be an exact version (`pkg@1.2.3`). Use `knowhow mcp install <pkg>[@version|@latest|@range]` and
+`knowhow mcp update [name] [--to <version>]` to resolve and pin; `@latest`, tags and ranges are never written to the config.
 
 **Example**
 ```json

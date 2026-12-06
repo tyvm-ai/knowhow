@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { enforceKnowhowSecretFiles } from "./services/secrets/tokenFiles";
 import * as path from "path";
 import * as os from "os";
 import gitignoreToGlob from "gitignore-to-glob";
@@ -414,6 +415,8 @@ export async function getConfig() {
     parsedConfig.embedSources = resolveSourceRefs<EmbedSource>(parsedConfig.embedSources, "embedSources");
     warnUnpinnedMcpPackages(parsedConfig.mcps, ".knowhow/knowhow.json");
     warnLiteralSecrets(parsedConfig, ".knowhow/knowhow.json");
+    // CLI-5: keep login/token files in .knowhow owner-only (no-op on win32)
+    enforceKnowhowSecretFiles(".knowhow");
     return parsedConfig as Config;
   } catch (error) {
     console.error("Error reading .knowhow/knowhow.json:", error);

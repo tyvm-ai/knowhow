@@ -30,6 +30,11 @@ export interface AuditTargetOptions {
   history?: boolean;
   /** Include `.knowhow/processes/**` */
   processes?: boolean;
+  /**
+   * Include .knowhow config/state files (knowhow.json, *.bak*, .jwt*, grafana.secret, tasks/**, docs/**,
+   * prompts/**). Default true unless `paths` given. Never the vault, key files or .git.
+   */
+  config?: boolean;
   /** Everything above + `~/.knowhow/{chats,processes}` */
   all?: boolean;
   /** Explicit files or directories */
@@ -79,6 +84,59 @@ function walk(dir: string, out: string[]) {
   }
 }
 
+/** Directories under `.knowhow` that hold secret material by design (the vault) or are not task data. */
+const KNOWHOW_SKIP_DIRS = new Set(["secrets", "vault", "keys", "node_modules", ".git", "processes", "chats", "embeddings", "generated"]);
+/** File names never scanned: encrypted blobs and key material (they would only produce noise, and must not be rewritten). */
+const KNOWHOW_SKIP_FILE = /(?:\.enc$|^id_(?:rsa|ed25519|ecdsa)(?:\.pub)?$|\.(?:pem|key|p12|pfx)$|\.vault$|^vault\.json$)/i;
+
+/**
+ * Files that the CLI itself reads at runtime (config, backups, token files): `--fix` must not rewrite them
+ * (a `[REDACTED:..]` marker in knowhow.json or .jwt breaks the CLI). They are reported, with the way out:
+ * `knowhow config migrate-secrets`.
+ */
+export function isReportOnlyFile(file: string): boolean {
+  const base = path.basename(file);
+  if (/^\.jwt(\..+)?$/.test(base) || base === "grafana.secret") return true;
+  return path.basename(path.dirname(file)) === ".knowhow";
+}
+
+/** `.knowhow` files that can carry pasted secrets: config, backups, token files, task notes. */
+function collectKnowhowFiles(root: string, out: string[]) {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const walkDir = (dir: string, depth: number) => {
+    let ents: fs.Dirent[];
+    try {
+      ents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const full = path.join(dir, e.name);
+      if (e.isSymbolicLink()) continue;
+      if (e.isDirectory()) {
+        if (KNOWHOW_SKIP_DIRS.has(e.name) || depth >= 6) continue;
+        walkDir(full, depth + 1);
+      } else if (e.isFile() && !KNOWHOW_SKIP_FILE.test(e.name)) {
+        out.push(full);
+      }
+    }
+  };
+  for (const e of entries) {
+    const full = path.join(root, e.name);
+    if (e.isSymbolicLink()) continue;
+    if (e.isFile()) {
+      if (!KNOWHOW_SKIP_FILE.test(e.name)) out.push(full);
+    } else if (e.isDirectory() && !KNOWHOW_SKIP_DIRS.has(e.name)) {
+      walkDir(full, 1);
+    }
+  }
+}
+
 /** Files to audit, deduplicated, in a stable order. */
 export function collectAuditTargets(opts: AuditTargetOptions = {}): string[] {
   const cwd = opts.cwd || process.cwd();
@@ -87,6 +145,7 @@ export function collectAuditTargets(opts: AuditTargetOptions = {}): string[] {
   const sessions = opts.all || (opts.sessions ?? !explicit);
   const history = opts.all || (opts.history ?? !explicit);
   const processes = opts.all || !!opts.processes;
+  const config = opts.all || (opts.config ?? !explicit);
   const files: string[] = [];
   const roots = [path.join(cwd, ".knowhow")];
   if (opts.all) roots.push(path.join(home, ".knowhow"));
@@ -103,6 +162,7 @@ export function collectAuditTargets(opts: AuditTargetOptions = {}): string[] {
       }
     }
     if (processes) walk(path.join(root, "processes"), files);
+    if (config) collectKnowhowFiles(root, files);
   }
   for (const p of opts.paths || []) {
     const full = path.resolve(cwd, p);
@@ -207,7 +267,9 @@ export function auditFile(file: string, redactor: SecretRedactor, opts: AuditSca
     output = quick.value;
   }
 
-  if (opts.fix) {
+  if (opts.fix && isReportOnlyFile(file)) {
+    finding.error = "report only: this file is read by the CLI (move the value to the vault: knowhow config migrate-secrets --apply)";
+  } else if (opts.fix) {
     try {
       if (opts.backup) {
         fs.copyFileSync(file, `${file}.bak-${Date.now()}`);

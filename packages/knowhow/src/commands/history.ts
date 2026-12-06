@@ -1,6 +1,8 @@
 import { Command } from "commander";
 import { TimelineCore } from "../plugins/gitplugin/Core";
 import { getConfigSync } from "../config";
+import * as readline from "readline";
+import * as path from "path";
 
 function core(): TimelineCore {
   const c = new TimelineCore({
@@ -131,6 +133,125 @@ export function addHistoryCommand(program: Command): void {
       console.log(`${r.applied ? "reset" : "would reset"}: timeline ${r.commitsBefore} commit(s), ${r.files} file(s) -> 1 commit${o.dropLegacy ? `; ${r.applied ? "dropped" : "would drop"} ${r.applied ? r.droppedLegacy.length : r.legacyRefs.length} legacy ref(s)` : ""}`);
       console.log(`size ${(r.sizeBeforeKB / 1024).toFixed(1)} MB -> ${(r.sizeAfterKB / 1024).toFixed(1)} MB`);
       if (!r.applied) console.log("(dry run; add --apply)");
+    });
+
+  history
+    .command("audit")
+    .description(
+      "scan the timeline for secret values (prints path, commit, line and rule only, never the value); --apply compacts it and deletes pushed working sets"
+    )
+    .option("--json", "JSON output")
+    .option("--max-commits <n>", "scan at most the newest n commits", "5000")
+    .option("--apply", "compact the timeline (history reset) and delete the pushed working sets of affected tasks")
+    .option("--no-working-sets", "with --apply: compact only, leave the backend working sets alone")
+    .option("--prune-now", "with --apply: prune unreferenced objects immediately (unsafe while agents record)")
+    .option("-y, --yes", "with --apply: skip the confirmation prompt")
+    .action(async (o) => {
+      const c = core();
+      const scan = c.audit({ maxCommits: Number(o.maxCommits) || undefined });
+      const { planWorkingSetCleanup, applyWorkingSetCleanup } = await import("../plugins/gitplugin/WorkingSetCleanup");
+      const baseDir = path.join(process.cwd(), ".knowhow", "processes", "agents");
+      const targets = planWorkingSetCleanup(scan.findings, baseDir);
+      const leaks = scan.findings.length > 0;
+      const stillInFiles = scan.findings.filter((f) => f.inTip);
+
+      let compacted: ReturnType<typeof c.reset> | undefined;
+      let cleanup: Awaited<ReturnType<typeof applyWorkingSetCleanup>> = [];
+      if (o.apply && leaks) {
+        if (!o.yes) {
+          if (!process.stdin.isTTY) {
+            console.error("Refusing to compact/delete non-interactively without --yes.");
+            process.exitCode = 1;
+            return;
+          }
+          const ok = await new Promise<boolean>((resolve) => {
+            const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+            rl.question(
+              `Compact the timeline${o.workingSets === false ? "" : ` and delete ${targets.filter((t) => t.remoteTaskId).length} pushed working set(s)`}? (y/N) `,
+              (a) => {
+                rl.close();
+                resolve(/^y(es)?$/i.test(a.trim()));
+              }
+            );
+          });
+          if (!ok) {
+            console.log("Aborted.");
+            return;
+          }
+        }
+        compacted = c.reset({ apply: true, pruneNow: !!o.pruneNow });
+        if (o.workingSets !== false) {
+          let api: any;
+          if (targets.some((t) => t.remoteTaskId)) {
+            const { getRemoteClient } = await import("./mcp");
+            api = await getRemoteClient();
+          }
+          cleanup = await applyWorkingSetCleanup(targets, api, baseDir, { apply: true });
+        }
+      } else if (leaks && o.workingSets !== false) {
+        cleanup = await applyWorkingSetCleanup(targets, undefined, baseDir, { apply: false });
+      }
+
+      if (o.json) {
+        console.log(
+          JSON.stringify(
+            {
+              commitsScanned: scan.commitsScanned,
+              blobsScanned: scan.blobsScanned,
+              truncated: scan.truncated,
+              findings: scan.findings,
+              compacted: compacted ? { applied: compacted.applied, refused: compacted.refused, commitsBefore: compacted.commitsBefore } : undefined,
+              workingSets: cleanup.map(({ localTaskId, remoteTaskId, status, deletedSnapshots, error, stillInFiles }) => ({
+                localTaskId, remoteTaskId, status, deletedSnapshots, error, stillInFiles,
+              })),
+            },
+            null,
+            2
+          )
+        );
+        if (leaks && !o.apply) process.exitCode = 2;
+        return;
+      }
+
+      console.log(`Scanned ${scan.commitsScanned} commit(s), ${scan.blobsScanned} file version(s)${scan.truncated ? " (partial: caps hit)" : ""}.`);
+      if (!leaks) {
+        console.log("No secret-looking values found in the timeline.");
+        return;
+      }
+      console.log(`\n${scan.findings.length} finding(s) in ${scan.paths.length} file(s):`);
+      for (const f of scan.findings) {
+        console.log(`  ${f.path}:${f.line}  ${f.pattern}  (commit ${f.commit.slice(0, 8)}, agent ${f.agent})${f.inTip ? "  [still in the file]" : ""}`);
+      }
+      if (!compacted) {
+        console.log(
+          "\nThe timeline is disposable: compact it so these copies are dropped:\n  knowhow history audit --apply      (compacts, and deletes the pushed working sets of the affected tasks)\n  knowhow history reset --apply      (compaction only)"
+        );
+      } else {
+        console.log(
+          compacted.applied
+            ? `\n✓ Timeline compacted (${compacted.commitsBefore} commit(s) -> 1).${o.pruneNow ? "" : " Old objects are pruned after ~10 minutes (or re-run with --prune-now)."}`
+            : `\n! Compaction refused: ${compacted.refused}`
+        );
+      }
+      if (cleanup.length) {
+        console.log("\nPushed working sets of affected tasks:");
+        for (const w of cleanup) {
+          const label =
+            w.status === "deleted" ? `✓ deleted remote working set${w.deletedSnapshots != null ? ` (${w.deletedSnapshots} snapshot(s))` : ""}`
+            : w.status === "dry-run" ? "• would delete the remote working set (--apply)"
+            : w.status === "skipped-not-synced" ? "- not synced to a remote task: nothing pushed"
+            : `! ${w.error}`;
+          console.log(`  ${w.localTaskId}${w.remoteTaskId ? ` -> ${w.remoteTaskId}` : ""}: ${label}`);
+        }
+      }
+      if (stillInFiles.length) {
+        console.log(
+          `\n! ${new Set(stillInFiles.map((f) => f.path)).size} file(s) still contain the secret in your work tree. Compaction keeps the current tree, and the next working-set push would upload it again: remove the value from the file (use a vault reference) and ROTATE the key.`
+        );
+      } else {
+        console.log("\nRotate any key that was found: compaction does not make a leaked key safe again.");
+      }
+      if (!o.apply) process.exitCode = 2;
     });
 
   history

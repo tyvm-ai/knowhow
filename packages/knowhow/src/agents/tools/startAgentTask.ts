@@ -1,3 +1,4 @@
+import { assertSafeId } from "../../workers/argSafety";
 import { Tool } from "../../clients/types";
 import * as fs from "fs";
 import * as path from "path";
@@ -177,6 +178,15 @@ export async function startAgentTask(params: StartAgentTaskParams): Promise<Star
   if (!prompt) {
     throw new Error("prompt is required to create a chat task");
   }
+  // These values become argv entries and filesystem paths (.knowhow/processes/agents/<taskId>): reject
+  // option injection ("--x") and path traversal ("../x") up front.
+  assertSafeId("taskId", providedTaskId);
+  assertSafeId("forkTaskId", forkTaskId);
+  assertSafeId("messageId", messageId);
+  assertSafeId("parentTaskId", explicitParentTaskId);
+  assertSafeId("agentName", agentName, { max: 100 });
+  assertSafeId("provider", provider, { max: 50 });
+  assertSafeId("model", model, { slash: true, max: 150 });
   if (params.worker) {
     if (forkTaskId) {
       throw new Error("forkTaskId is not supported together with worker");

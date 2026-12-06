@@ -13,7 +13,7 @@
 export const PLAYWRIGHT_MCP_VERSION = "0.0.86";
 export const PLAYWRIGHT_MCP_PACKAGE = "@playwright/mcp";
 
-const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+export const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
 type McpLike = {
   name?: string;
@@ -62,6 +62,26 @@ export function getRunnerPackageSpec(mcp: McpLike): string | undefined {
     return a;
   }
   return undefined;
+}
+
+/** True for `1.2.3` / `1.2.3-beta.1` (no ranges, no dist-tags). */
+export function isExactVersion(version: string | undefined): version is string {
+  return typeof version === "string" && EXACT_VERSION_RE.test(version);
+}
+
+/**
+ * Replace the package spec an MCP entry launches through a runner with
+ * `newSpec` (e.g. "@scope/pkg@1.2.3"), keeping flags and every other arg.
+ * Handles `npx -y pkg@x`, `-p pkg@x` and `--package=pkg@x`. Returns false when
+ * the entry has no runner package or the spec cannot be located in args.
+ */
+export function replaceRunnerPackageSpec(mcp: McpLike, newSpec: string): boolean {
+  const spec = getRunnerPackageSpec(mcp);
+  if (!spec || !mcp.args) return false;
+  const idx = mcp.args.findIndex((a) => a === spec || a === `--package=${spec}`);
+  if (idx === -1) return false;
+  mcp.args[idx] = mcp.args[idx] === spec ? newSpec : `--package=${newSpec}`;
+  return true;
 }
 
 /** True when a runner-launched package is not pinned to an exact version. */

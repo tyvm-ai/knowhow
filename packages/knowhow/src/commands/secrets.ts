@@ -430,6 +430,7 @@ export function addSecretsCommand(program: Command) {
     .option("--processes", "Also scan .knowhow/processes/** (process logs)")
     .option("--all", "Sessions, history and processes in ./.knowhow and ~/.knowhow")
     .option("--no-sessions", "Skip .knowhow/chats/sessions and chat history")
+    .option("--no-config", "Skip .knowhow config/state files (knowhow.json, backups, .jwt*, tasks/, docs/, prompts/)")
     .option("--groups <groups>", "Vault groups to check, comma-separated (default: every session group; 'always' groups only when named)")
     .option("--no-vault", "Don't load vault groups")
     .option("--from-file <files>", "Also treat values from these env files (export NAME=value) as secrets, comma-separated")
@@ -520,6 +521,7 @@ export function addSecretsCommand(program: Command) {
           sessions: opts.sessions === false ? false : undefined,
           history: opts.sessions === false ? false : undefined,
           processes: !!opts.processes,
+          config: opts.config === false ? false : undefined,
           all: !!opts.all,
         });
         const summary = audit.auditFiles(files, redactor, {
@@ -581,7 +583,7 @@ export function addSecretsCommand(program: Command) {
         if (leaks.length && !fix) console.log(`\nRe-run with --fix to redact these files${leaks.some((f) => f.knowhowTaskId) ? " (and --push for synced tasks)" : ""}.`);
         if (leaks.length || remote.length) {
           console.log(
-            "\nNot covered: copies in the .knowhow/.git timeline history, provider-side request logs, and anything already exfiltrated." +
+            "\nNot covered here: copies in the .knowhow/.git timeline (run: knowhow history audit), provider-side request logs, and anything already exfiltrated." +
               "\nRedaction does not make a leaked key safe again: rotate it."
           );
         }

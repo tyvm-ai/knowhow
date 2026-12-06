@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { execSync } from 'child_process';
+import { execSync, execFileSync } from 'child_process';
 import { YcmdDetection } from './detection';
 
 /**
@@ -44,7 +44,7 @@ export class YcmdInstaller {
     try {
       // Clone ycmd repository
       console.log('Cloning ycmd repository...');
-      execSync(`git clone --recursive ${this.YCMD_REPO_URL} "${ycmdPath}"`, {
+      execFileSync('git', ['clone', '--recursive', this.YCMD_REPO_URL, ycmdPath], {
         stdio: 'inherit',
         cwd: parentDir
       });
@@ -76,7 +76,7 @@ export class YcmdInstaller {
     const pythonCmd = YcmdDetection.getPythonCommand();
 
     // Run the build script
-    execSync(`${pythonCmd} build.py --all`, {
+    execFileSync(pythonCmd, ['build.py', '--all'], {
       stdio: 'inherit',
       cwd: ycmdPath
     });

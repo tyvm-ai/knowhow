@@ -8,6 +8,7 @@ import { KNOWHOW_API_URL } from "../services/KnowhowClient";
 import { Spinner } from "./spinner";
 import { BrowserLoginError } from "./errors";
 import { storeJwtForApi } from "./jwtStore";
+import { assertTrustedLoginUrl, UntrustedLoginUrlError } from "./trustedOrigin";
 
 // TypeScript interfaces for the CLI Login API
 
@@ -31,6 +32,9 @@ export class BrowserLoginService {
   private baseUrl: string;
   /** PKCE verifier — generated once per login attempt, never sent in a URL */
   private verifier: string = crypto.randomBytes(32).toString("hex");
+  /** Device-confirmation polling knobs (overridable in tests). */
+  private deviceConfirmationMaxAttempts = 120; // 10 minutes at 5-second intervals
+  private deviceConfirmationTickMs = 500;
 
   constructor(baseUrl: string = KNOWHOW_API_URL, private orgId?: string) {
     if (!baseUrl) {
@@ -55,6 +59,25 @@ export class BrowserLoginService {
       // Step 1: Create login session
       const sessionData = await this.createSession();
       spinner.stop();
+
+      // CLI-7: only open/print a login URL on an origin we expect for this API.
+      try {
+        assertTrustedLoginUrl(sessionData.browserUrl, this.baseUrl);
+      } catch (error) {
+        if (error instanceof UntrustedLoginUrlError) {
+          throw new BrowserLoginError(
+            `Refusing to open the login page: ${error.message}`,
+            "UNTRUSTED_LOGIN_URL"
+          );
+        }
+        throw error;
+      }
+      if (!/^[A-Za-z0-9_-]+$/.test(String(sessionData.sessionId ?? ""))) {
+        throw new BrowserLoginError(
+          "The server returned an invalid login session id.",
+          "SESSION_CREATE_FAILED"
+        );
+      }
       spinner.start("Opening browser for authentication");
 
       // Step 2: Open browser
@@ -114,10 +137,8 @@ export class BrowserLoginService {
 
             if (tokenData.requiresDeviceConfirmation) {
               // Token was issued but the device needs confirmation via email code.
-              // Store it now so it's ready once confirmed.
-              if (tokenData.jwt) {
-                await this.storeJwt(tokenData.jwt);
-              }
+              // CLI-4: keep it in memory only; it is written to disk after the
+              // device is confirmed (waitForDeviceConfirmation), never before.
               console.log("\n⚠️  New device detected — device confirmation required!");
               console.log("─────────────────────────────────────────────────────");
               console.log("A confirmation code has been sent to your email.");
@@ -148,6 +169,9 @@ export class BrowserLoginService {
             );
           }
         } catch (error) {
+          // Our own terminal errors (denied / expired / cancelled / device confirmation
+          // failures) must end the login, not be mistaken for a transient poll error.
+          if (error instanceof BrowserLoginError) throw error;
           if (http.isHttpError(error) && error.status !== 408) {
             throw new BrowserLoginError(
               `Network error: ${error.message}`,
@@ -212,78 +236,97 @@ export class BrowserLoginService {
   /**
    * Poll /api/users/me with the pending JWT until the device confirmation is
    * completed (session becomes ACTIVE) or we time out (~10 minutes).
-   * Shows a spinner so the user knows the CLI is still waiting.
+   *
+   * CLI-4: the pending JWT only ever lives in memory. It is persisted after
+   * the server accepts it (200). On cancel, timeout or revocation it is
+   * discarded and nothing is written; the user runs `knowhow login` again.
    */
-  private async waitForDeviceConfirmation(jwt: string): Promise<void> {
+  private async waitForDeviceConfirmation(pendingJwt: string): Promise<void> {
     const spinner = new Spinner();
     spinner.start("Waiting for device confirmation");
 
+    let jwt: string | undefined = pendingJwt;
     let isCancelled = false;
     const cancelHandler = () => {
       isCancelled = true;
       spinner.stop();
-      console.log("\n\nCancelled. Your token is stored — once you confirm the device, re-run your command.");
-      process.exit(0);
     };
     process.once("SIGINT", cancelHandler);
 
-    const maxAttempts = 120; // 10 minutes at 5-second intervals
+    const cleanup = () => {
+      spinner.stop();
+      process.removeListener("SIGINT", cancelHandler);
+      jwt = undefined; // drop the pending token reference
+    };
+
+    const maxAttempts = this.deviceConfirmationMaxAttempts;
     let attempt = 0;
 
-    while (attempt < maxAttempts) {
-      attempt++;
+    try {
+      while (attempt < maxAttempts) {
+        attempt++;
 
-      // Sleep in small increments so SIGINT can be checked more responsively
-      for (let i = 0; i < 10; i++) {
-        await this.sleep(500);
-        if (isCancelled) return;
-      }
-
-      try {
-        const response = await http.get(`${this.baseUrl}/api/users/me`, {
-          headers: { Authorization: `Bearer ${jwt}` },
-          timeout: 10000,
-        });
-
-        if (response.status === 200) {
-          // Device confirmed — session is now ACTIVE
-          spinner.stop();
-          process.removeListener("SIGINT", cancelHandler);
-          console.log("✅ Device confirmed! You are now logged in.");
-          return;
-        }
-      } catch (error) {
-        if (http.isHttpError(error)) {
-          if (error.status === 403) {
-            // Still pending — keep waiting
-            continue;
+        // Sleep in small increments so SIGINT can be checked more responsively
+        for (let i = 0; i < 10; i++) {
+          await this.sleep(this.deviceConfirmationTickMs);
+          if (isCancelled) {
+            console.log("\n\nCancelled. Nothing was saved. Run 'knowhow login' again to sign in.");
+            throw new BrowserLoginError(
+              "Device confirmation cancelled by user",
+              "USER_CANCELLED"
+            );
           }
-          if (error.status === 401) {
-            // 401 can mean:
-            // - Session not found yet (timing issue, check-device may not have run)
-            // - Session is PENDING_DEVICE_CONFIRMATION (some backend versions return 401)
-            // - Token was actually revoked/expired
-            // Keep polling for the first ~5 attempts before giving up, to handle timing issues.
-            if (attempt >= 10) {
-              spinner.stop();
-              process.removeListener("SIGINT", cancelHandler);
-              throw new BrowserLoginError(
-                "Token expired or revoked during device confirmation. Please run 'knowhow login' again.",
-                "TOKEN_EXPIRED"
-              );
+        }
+
+        try {
+          const response = await http.get(`${this.baseUrl}/api/users/me`, {
+            headers: { Authorization: `Bearer ${jwt}` },
+            timeout: 10000,
+          });
+
+          if (response.status === 200) {
+            // Device confirmed: session is now ACTIVE. Only now is the token persisted.
+            await this.storeJwt(jwt as string);
+            cleanup();
+            console.log("✅ Device confirmed! You are now logged in.");
+            return;
+          }
+        } catch (error) {
+          if (error instanceof BrowserLoginError) throw error;
+          if (http.isHttpError(error)) {
+            if (error.status === 403) {
+              // Still pending — keep waiting
+              continue;
             }
-            continue;
+            if (error.status === 401) {
+              // 401 can mean:
+              // - Session not found yet (timing issue, check-device may not have run)
+              // - Session is PENDING_DEVICE_CONFIRMATION (some backend versions return 401)
+              // - Token was actually revoked/expired
+              // Keep polling for the first ~10 attempts before giving up, to handle timing issues.
+              if (attempt >= 10) {
+                throw new BrowserLoginError(
+                  "Token expired or revoked during device confirmation. Please run 'knowhow login' again.",
+                  "TOKEN_EXPIRED"
+                );
+              }
+              continue;
+            }
           }
         }
       }
-    }
 
-    spinner.stop();
-    process.removeListener("SIGINT", cancelHandler);
-    console.log("\n⏰ Timed out waiting for device confirmation.");
-    console.log("Your token is stored — once you confirm the device at:");
-    console.log(`  ${process.env.KNOWHOW_FRONTEND_URL || "https://knowhow.tyvm.ai"}/settings?tab=security`);
-    console.log("you can re-run your command and it will work.\n");
+      console.log("\n⏰ Timed out waiting for device confirmation. Nothing was saved.");
+      console.log("Confirm the device at:");
+      console.log(`  ${process.env.KNOWHOW_FRONTEND_URL || "https://knowhow.tyvm.ai"}/settings?tab=security`);
+      console.log("then run 'knowhow login' again.\n");
+      throw new BrowserLoginError(
+        "Timed out waiting for device confirmation. Run 'knowhow login' again after confirming.",
+        "DEVICE_CONFIRMATION_TIMEOUT"
+      );
+    } finally {
+      cleanup();
+    }
   }
 
   /**

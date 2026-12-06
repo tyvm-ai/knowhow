@@ -1,15 +1,18 @@
 import * as fs from "fs";
 import * as path from "path";
-import { exec, spawn } from "child_process";
+import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import { fileExists, readFile, mkdir } from "../utils";
 import { AIClient } from "../clients";
 import { Models } from "../types";
 
-const execPromise = promisify(exec);
+const execFilePromise = promisify(execFile);
 
-async function execAsync(command: string): Promise<string> {
-  const { stdout, stderr } = await execPromise(command);
+/** SECURITY (CLI-3): argv array, no shell - media file names are untrusted. */
+async function execAsync(file: string, args: string[]): Promise<string> {
+  const { stdout, stderr } = await execFilePromise(file, args, {
+    maxBuffer: 64 * 1024 * 1024,
+  });
   return stdout + stderr;
 }
 
@@ -111,8 +114,9 @@ export class MediaProcessorService {
     await new Promise<void>((resolve, reject) => {
       // Get total duration via ffprobe first
       let totalDurationSeconds = 0;
-      exec(
-        `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${filePath}"`,
+      execFile(
+        "ffprobe",
+        ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", filePath],
         (err, stdout) => {
           if (!err && stdout.trim()) {
             totalDurationSeconds = parseFloat(stdout.trim()) || 0;
@@ -322,8 +326,11 @@ export class MediaProcessorService {
     const keyframesDir = path.join(outputDir, "keyframes");
     await fs.promises.mkdir(keyframesDir, { recursive: true });
 
-    const command = `ffmpeg -i "${filePath}" -vf "fps=1/${interval},scale=640:-1" "${keyframesDir}/frame%04d.jpg"`;
-    await execAsync(command);
+    await execAsync("ffmpeg", [
+      "-i", filePath,
+      "-vf", `fps=1/${Number(interval)},scale=640:-1`,
+      path.join(keyframesDir, "frame%04d.jpg"),
+    ]);
 
     const keyframes = await fs.promises.readdir(keyframesDir);
     const allKeyframes: KeyframeInfo[] = [];
@@ -431,10 +438,12 @@ export class MediaProcessorService {
 
     const duration = Math.max(0, endSec - startSec);
     // -ss before -i seeks quickly; -t limits to the slice length.
-    const command =
-      `ffmpeg -y -ss ${startSec} -t ${duration} -i "${filePath}" ` +
-      `-vf "fps=1/${interval},scale=640:-1" "${outputDir}/frame%04d.jpg"`;
-    await execAsync(command);
+    await execAsync("ffmpeg", [
+      "-y", "-ss", String(Number(startSec)), "-t", String(Number(duration)),
+      "-i", filePath,
+      "-vf", `fps=1/${Number(interval)},scale=640:-1`,
+      path.join(outputDir, "frame%04d.jpg"),
+    ]);
 
     const frames = (await fs.promises.readdir(outputDir))
       .filter((f) => f.endsWith(".jpg"))
@@ -483,10 +492,12 @@ export class MediaProcessorService {
     await fs.promises.mkdir(path.dirname(outPath), { recursive: true });
 
     const duration = Math.max(0, endSec - startSec);
-    const command =
-      `ffmpeg -y -ss ${startSec} -t ${duration} -i "${filePath}" ` +
-      `-vn -acodec libmp3lame -ac 1 -b:a 32k "${outPath}"`;
-    await execAsync(command);
+    await execAsync("ffmpeg", [
+      "-y", "-ss", String(Number(startSec)), "-t", String(Number(duration)),
+      "-i", filePath,
+      "-vn", "-acodec", "libmp3lame", "-ac", "1", "-b:a", "32k",
+      outPath,
+    ]);
     return outPath;
   }
 
@@ -494,9 +505,10 @@ export class MediaProcessorService {
    * Get the duration of a media file in seconds using ffprobe.
    */
   public async getMediaDuration(filePath: string): Promise<number> {
-    const output = await execAsync(
-      `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${filePath}"`
-    );
+    const output = await execAsync("ffprobe", [
+      "-v", "error", "-show_entries", "format=duration",
+      "-of", "default=noprint_wrappers=1:nokey=1", filePath,
+    ]);
     return parseFloat(output.trim());
   }
 

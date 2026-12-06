@@ -300,6 +300,7 @@ shows only file names, secret *references* and counts. It never shows values.
 ```bash
 knowhow secrets audit                                  # sessions + chat history (dry run)
 knowhow secrets audit --processes                      # + .knowhow/processes/** logs
+knowhow secrets audit --no-config                      # skip .knowhow config/state files (see below)
 knowhow secrets audit --all                            # + ~/.knowhow
 knowhow secrets audit --from-file ~/.bashrc.backup     # also look for values exported in a file
 knowhow secrets audit --groups ai,prod                 # only these vault groups ('always' groups only when named)
@@ -308,6 +309,26 @@ knowhow secrets audit --fix --push                     # also scrub synced tasks
 knowhow secrets audit --json                           # machine-readable (names and counts only)
 knowhow secrets audit path/to/file-or-dir              # explicit targets
 ```
+
+By default the audit also scans `.knowhow` config and state files (`knowhow.json`, its `.bak*` copies, `.jwt*`, `grafana.secret`, `tasks/`, `docs/`, `prompts/`).
+It never scans the vault, key files (`id_*`, `*.pem`, `*.key`, `*.enc`), `.git` or `node_modules`. Files the CLI reads at runtime (config, token files) are
+**report only**: `--fix` will not rewrite them; use `knowhow config migrate-secrets --apply` instead.
+
+### The `.knowhow/.git` timeline: `knowhow history audit`
+
+The timeline keeps a copy of every file an agent edited, including secrets pasted into ordinary files. It is disposable and is compacted periodically.
+`.knowhow/.git` is created `0700` (files `0600`) and repaired at start-up and by the daily maintenance (not on Windows).
+
+```bash
+knowhow history audit                          # path, commit, agent, line, rule: never the value. Exit code 2 when something is found
+knowhow history audit --json
+knowhow history audit --apply                  # asks, then compacts the timeline AND deletes the pushed working sets of the affected tasks
+knowhow history audit --apply --yes --prune-now   # non-interactive; --prune-now drops old objects immediately
+knowhow history audit --apply --no-working-sets   # compaction only
+```
+
+Working sets are pushed to the knowhow site automatically; `--apply` calls `DELETE /api/task-workspaces/{taskId}/working-set` for each affected task that was synced.
+Compaction keeps the current work tree, so a secret that is **still in a file** is flagged: remove it (use a vault reference) and rotate the key.
 
 **Where the values to look for come from**
 - Sensitive env values (turn off with `--no-env`).

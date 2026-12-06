@@ -7,6 +7,7 @@ import { KnowhowModule, ModuleContext } from "./types";
 import { services } from "../";
 import { toUniqueArray } from "../../utils";
 import { validateModuleSpec } from "./npmSpec";
+import { isStrictModuleLock, recordModuleLock, verifyModuleLock } from "./moduleLock";
 
 /**
  * Module resolution search paths.
@@ -171,8 +172,34 @@ export class ModulesService {
       let loaded = false;
       let selectedResolvedPath = modulePath;
       const errors: { candidate: string; error: Error }[] = [];
+      let adopt: { knowhowDir: string; name: string } | undefined;
       for (const resolvedPath of candidates) {
         try {
+          // SECURITY (CLI-3): verify the installed package against the version/integrity
+          // recorded by `knowhow modules install|setup|update` BEFORE executing it.
+          const verdict = verifyModuleLock(modulePath, resolvedPath);
+          if (verdict.status === "mismatch") {
+            const globalFlag =
+              verdict.knowhowDir === path.join(os.homedir(), ".knowhow") ? " --global" : "";
+            throw new Error(
+              `refusing to load: ${verdict.reason}. If you changed it on purpose, run "knowhow modules trust ${modulePath}${globalFlag}"; ` +
+                `otherwise reinstall it with "knowhow modules install ${modulePath}${globalFlag}".`
+            );
+          }
+          if (verdict.status === "unlocked") {
+            if (isStrictModuleLock()) {
+              throw new Error(
+                `refusing to load: no version/integrity lock recorded (KNOWHOW_MODULES_LOCK=strict). Run "knowhow modules trust ${modulePath}" after reviewing it.`
+              );
+            }
+            if (!options.registerOnly) {
+              console.warn(
+                `⚠️  Module ${modulePath} has no recorded version/integrity lock; locking the currently installed version now ` +
+                  `(run "knowhow modules install ${modulePath}" to refresh it, set KNOWHOW_MODULES_LOCK=strict to refuse unlocked modules).`
+              );
+            }
+            adopt = { knowhowDir: verdict.knowhowDir!, name: verdict.name! };
+          }
           const rawModule = require(resolvedPath);
           importedModule = (rawModule.default || rawModule) as KnowhowModule;
           context.Events?.log(
@@ -191,6 +218,13 @@ export class ModulesService {
           }
           selectedResolvedPath = resolvedPath;
           loaded = true;
+          if (adopt) {
+            try {
+              recordModuleLock(adopt.knowhowDir, adopt.name, "first-load");
+            } catch {
+              // read-only dir etc.: the next start warns again
+            }
+          }
           break;
         } catch (err: any) {
           errors.push({ candidate: resolvedPath, error: err });

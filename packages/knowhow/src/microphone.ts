@@ -110,7 +110,15 @@ sudo apt-get install sox libsox-fmt-all
   const defaultCommand = `sox -t coreaudio "$1" -r 16000 -c 1 /tmp/knowhow.wav`;
   const micCommand = getMicCommand();
   const defaulted = micCommand || defaultCommand;
-  const recordCommand = defaulted.replace("$1", currentDefaultMic);
+  // SECURITY (CLI-3): the mic command is a user-configured shell command by design, but the device
+  // name substituted into it comes from system_profiler/a prompt. "$1" is expected to be inside double
+  // quotes, so refuse only what can break out of them (apostrophes like "Micah's AirPods" stay valid).
+  if (/["`$\\\n\r]/.test(currentDefaultMic)) {
+    throw new Error(
+      `Refusing to use microphone name with shell metacharacters: ${JSON.stringify(currentDefaultMic.slice(0, 60))}`
+    );
+  }
+  const recordCommand = defaulted.split("$1").join(currentDefaultMic);
 
   if (!micCommand) {
     setMicCommand(defaultCommand);

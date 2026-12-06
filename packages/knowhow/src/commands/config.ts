@@ -7,10 +7,12 @@ import {
   applyPlanToConfig,
   describePlan,
   findLiteralSecrets,
+  findTokenFileSecrets,
   planMigration,
   vaultEntriesForPlan,
   LiteralSecretFinding,
 } from "../services/secrets/migrateConfigSecrets";
+import { enforceOwnerOnly } from "../services/secrets/tokenFiles";
 import { VaultProvider } from "../services/secrets/providers/VaultProvider";
 
 export interface MigrateSecretsOptions {
@@ -20,6 +22,8 @@ export interface MigrateSecretsOptions {
   apply?: boolean;
   group?: string;
   includeModelProviders?: boolean;
+  /** Base dir for relative authorization_token_file paths. Defaults to cwd. */
+  baseDir?: string;
   /** Vault used to store values. Defaults to the services() singleton vault. */
   vault?: Pick<VaultProvider, "readGroup" | "setMany">;
   /** Reference detector. Defaults to the services() SecretsService. */
@@ -77,13 +81,18 @@ export async function migrateSecrets(opts: MigrateSecretsOptions): Promise<Migra
       return secretsService.isRef(v);
     });
 
-  const findings: LiteralSecretFinding[] = findLiteralSecrets(config, {
-    isRef,
-    includeModelProviders: opts.includeModelProviders,
-  });
+  const tokenFiles = findTokenFileSecrets(config, { isRef, baseDir: opts.baseDir });
+  const findings: LiteralSecretFinding[] = [
+    ...findLiteralSecrets(config, {
+      isRef,
+      includeModelProviders: opts.includeModelProviders,
+    }),
+    ...tokenFiles.findings,
+  ];
+  const skippedLines = tokenFiles.skipped.map((s) => `  skipped ${s.path} (${s.file}): ${s.reason}`);
 
   if (findings.length === 0) {
-    result.lines.push(`No literal credentials found in ${opts.configPath}.`);
+    result.lines.push(`No literal credentials found in ${opts.configPath}.`, ...skippedLines);
     return result;
   }
 
@@ -94,6 +103,7 @@ export async function migrateSecrets(opts: MigrateSecretsOptions): Promise<Migra
     result.lines.push(
       `Found ${findings.length} literal credential(s) in ${opts.configPath} (values not shown):`,
       ...describePlan(plan).map((l) => `  ${l}`),
+      ...skippedLines,
       `Dry run - nothing written. Re-run with --apply to store them in vault group '${group}' and rewrite the config.`
     );
     return result;
@@ -123,8 +133,14 @@ export async function migrateSecrets(opts: MigrateSecretsOptions): Promise<Migra
   result.lines.push(
     `Migrated ${plan.moves.length} credential(s) to vault group '${group}' and rewrote ${opts.configPath} (backup: ${opts.configPath}.bak, mode 0600).`,
     ...describePlan(plan).map((l) => `  ${l}`),
-    `Note: ${opts.configPath}.bak still contains the old literal values - delete it once you have verified the migration.`
+    `Note: ${opts.configPath}.bak still contains the old literal values - delete it once you have verified the migration.`,
+    ...skippedLines
   );
+  const leftovers = plan.moves.map((m) => m.finding.sourceFile).filter((f): f is string => !!f);
+  for (const f of leftovers) {
+    enforceOwnerOnly(f, () => undefined);
+    result.lines.push(`Note: plaintext token file ${f} is no longer referenced - delete it (e.g. shred/rm) once verified.`);
+  }
   return result;
 }
 

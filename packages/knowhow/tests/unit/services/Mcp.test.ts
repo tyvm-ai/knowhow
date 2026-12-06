@@ -54,3 +54,47 @@ describe("McpService JWT file transport", () => {
     );
   });
 });
+
+describe("McpService authorization_token_file (CLI-5)", () => {
+  let dir: string;
+  beforeEach(() => {
+    capturedOptions = undefined;
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "knowhow-mcp5-"));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it("resolves a secret reference through the secrets service, not fs", async () => {
+    const svc = new McpService();
+    const resolve = jest.fn(async (v: string) => (v === "vault://mcp/REMOTE" ? "vault-token" : v));
+    (svc as any).secrets = { resolve };
+    await svc.createTransport({
+      name: "r",
+      url: "https://api.example.test/mcp",
+      authorization_token_file: "vault://mcp/REMOTE",
+    });
+    expect(resolve).toHaveBeenCalledWith("vault://mcp/REMOTE", expect.anything());
+    expect(capturedOptions?.requestInit?.headers).toEqual(
+      expect.objectContaining({ Authorization: "Bearer vault-token" })
+    );
+  });
+
+  (process.platform === "win32" ? it.skip : it)("tightens a world-readable plain token file to 0600", async () => {
+    const f = path.join(dir, "token.txt");
+    fs.writeFileSync(f, "plain-token");
+    fs.chmodSync(f, 0o644);
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await new McpService().createTransport({
+        name: "r2",
+        url: "https://api.example.test/mcp",
+        authorization_token_file: f,
+      });
+      expect(fs.statSync(f).mode & 0o777).toBe(0o600);
+      expect(capturedOptions?.requestInit?.headers).toEqual(
+        expect.objectContaining({ Authorization: "Bearer plain-token" })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

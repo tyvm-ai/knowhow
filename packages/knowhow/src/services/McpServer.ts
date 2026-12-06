@@ -147,8 +147,13 @@ export class McpServerService {
     console.error(`MCP Server running on stdio`);
   }
 
-  async runWsServer(ws: WebSocket) {
+  async runWsServer(
+    ws: WebSocket,
+    onrawmessage?: (message: unknown) => boolean | Promise<boolean>
+  ) {
     const transport = new MCPWebSocketTransport(ws);
+    // Optional pre-filter (e.g. the worker's CallGuard): return true to consume a message
+    if (onrawmessage) transport.onrawmessage = onrawmessage;
     await this.server.connect(transport);
     console.error(`MCP Server running on websocket`);
   }

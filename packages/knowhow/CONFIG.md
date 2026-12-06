@@ -123,6 +123,46 @@ values - delete it after verifying.
 MCP servers run through `npx`/`bunx`/`pnpm dlx` should pin a version (`pkg@1.2.3`); unpinned packages produce a warning
 (`KNOWHOW_SUPPRESS_MCP_PIN_WARNING=1` to silence). The default `browser` MCP is pinned and `autoConnect: false` (opt-in; connect it on demand).
 
+### Installing and updating npx-based MCP servers (pinned)
+
+Config never stores `@latest`, a dist-tag or a range for an `npx`/`bunx`/`pnpm dlx` MCP package: the version is
+resolved once, through the npm registry, to an **exact version**, which is written to `knowhow.json` together with the
+registry's `integrity` (SRI) string. Updating is an explicit, reviewable step.
+
+```bash
+knowhow mcp install @playwright/mcp                 # resolves @latest -> pins @playwright/mcp@x.y.z (+ integrity)
+knowhow mcp install @playwright/mcp@^0.0 --dry-run  # a range/tag is an input only; shows the exact pin, writes nothing
+knowhow mcp install some-mcp --name foo --env FOO=vault://mcp/FOO --arg --flag --no-auto-connect -y
+knowhow mcp install some-mcp --update               # re-resolve an existing entry and re-pin it
+
+knowhow mcp update                                  # all pinned npx entries: prints "name: 1.0.0 -> 1.1.0", asks, writes
+knowhow mcp update foo --to 1.2.3                   # one entry, to a specific version (tag/range resolved to exact)
+knowhow mcp update --dry-run                        # plan only
+knowhow mcp update foo --remote --url https://...   # unchanged: update a server stored in the knowhow backend
+```
+
+- If a pinned version is republished with a **different integrity**, `mcp update` reports `integrity-changed` as a warning and does
+  not apply it automatically.
+- Non-interactive use needs `--yes`; without it the command fails closed. If npm or the registry is unreachable the command fails and
+  leaves the config untouched.
+- `knowhow mcp add` pins an unpinned npx package the same way (and never persists `@latest`).
+- **Migration:** existing unpinned entries keep working and keep the warning. Run `knowhow mcp update` once to pin them
+  (an unpinned entry is shown as `pin`).
+
+### Token files (`authorization_token_file`)
+
+`authorization_token_file` accepts a plain path **or a secret reference** (`vault://group/NAME`, `keychain://...`, `env://`, ...), which is
+resolved through the secrets service and never read from disk. `knowhow config migrate-secrets` (dry run by default, `--apply` to write)
+moves the contents of referenced token files into the vault (group `mcp`, name `<SERVER>_TOKEN`) and rewrites the entry to a `vault://mcp/...` reference;
+it never prints token contents. Delete the leftover plaintext file afterwards. The CLI's own rotating `.knowhow/.jwt*` files are not migrated; they,
+`grafana.secret` and any other token file that remains are kept at mode `0600` (a one-line warning is printed when they had been widened; skipped on Windows).
+
+### Module installs (`knowhow modules`)
+
+Each installed module's resolved version and integrity are recorded in `<.knowhow dir>/modules.lock.json` (local `.knowhow`, or `~/.knowhow` with `--global`) and verified
+before the module is loaded. A mismatch refuses to load the module; review it, then run `knowhow modules trust <module>` (`-y` for non-interactive use).
+Modules installed before this existed are locked on their first successful load (warning); set `KNOWHOW_MODULES_LOCK=strict` to refuse unlocked modules.
+
 See [docs/secrets.md](./docs/secrets.md) for `knowhow secrets` / `knowhow env`.
 
 ## Expose Tools to Knowhow Site via workers

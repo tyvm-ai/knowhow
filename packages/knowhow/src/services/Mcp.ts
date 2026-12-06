@@ -19,6 +19,7 @@ import { StdioServerParameters } from "@modelcontextprotocol/sdk/client/stdio.js
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { MCPWebSocketTransport } from "./McpWebsocketTransport";
 import { SecretsService } from "./secrets/SecretsService";
+import { looksLikeSecretRef, readTokenFile } from "./secrets/tokenFiles";
 
 type CachedTool = Anthropic.Tool;
 export type McpTool = CachedTool & {
@@ -260,12 +261,19 @@ export class McpService {
     if (mcp.url) {
       // Always re-read the token file so refreshed tokens are picked up
       if (mcp.authorization_token_file) {
-        if (path.basename(mcp.authorization_token_file) === ".jwt") {
+        // CLI-5: the value may be a secret reference (vault://, keychain://, ...)
+        // which is resolved through the secrets service instead of fs.
+        if (looksLikeSecretRef(mcp.authorization_token_file)) {
+          mcp.authorization_token = await readTokenFile(
+            mcp.authorization_token_file,
+            (ref) => this.secrets.resolve(ref, { reason: `MCP server '${mcp.name}' token` })
+          );
+        } else if (path.basename(mcp.authorization_token_file) === ".jwt") {
           const apiUrl = process.env.KNOWHOW_API_URL || "https://api.knowhow.tyvm.ai";
           mcp.authorization_token = loadJwtFromDisk(apiUrl, mcp.authorization_token_file);
         } else {
-          const token = fs.readFileSync(mcp.authorization_token_file, "utf-8");
-          mcp.authorization_token = token.trim();
+          // Enforces 0600 (one-line warning when it was wider)
+          mcp.authorization_token = await readTokenFile(mcp.authorization_token_file, async (r) => r);
         }
       }
       // Resolve secret references (vault://, env://, file://, ...) in memory only;

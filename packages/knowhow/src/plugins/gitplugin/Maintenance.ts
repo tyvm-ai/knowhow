@@ -5,6 +5,7 @@ import { Recorder } from "./Recorder";
 import { Sweeper } from "./Sweeper";
 import { tryLock, unlock } from "./Lock";
 import { resetHistory } from "./Reset";
+import { secureGitDir } from "./Perms";
 
 export const DEFAULT_MAX_REPO_MB = 300;
 const DAY = 24 * 60 * 60 * 1000;
@@ -78,6 +79,8 @@ export function maintain(git: GitRunner, recorder: Recorder, sweeper: Sweeper, o
       return rep;
     }
     rep.ran = true;
+    // CLI-6: the timeline is secret-bearing; repair 0700/0600 once a day
+    secureGitDir(git.gitDir);
     rep.gcStarted = git.runDetached(["gc", "--auto", "--quiet"]) !== undefined;
     rep.repoMb = repoSizeMb(git);
     const maxMb = (() => {

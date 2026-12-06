@@ -1,12 +1,10 @@
-import { exec } from "child_process";
-import { promisify } from "util";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { ChatModule, ChatCommand, ChatMode, ChatContext } from "../types";
 import { CliChatService } from "../CliChatService";
+import { execFileAsync } from "../../utils/execFileAsync";
 
-const execAsync = promisify(exec);
 
 /**
  * Attempts to capture an image from the system clipboard and save it to a temp file.
@@ -17,24 +15,35 @@ export async function captureClipboardImage(): Promise<string | null> {
 
   const platform = process.platform;
 
+  // SECURITY (CLI-3): no shell. tmpdir() follows $TMPDIR, so the path is never spliced into a
+  // shell/AppleScript/PowerShell string: it is passed as argv (or via the environment) and the
+  // clipboard bytes are written by us instead of with a `>` redirect.
+  const runToFile = async (file: string, args: string[]) => {
+    const { stdout } = await execFileAsync(file, args, { encoding: "buffer" } as any);
+    fs.writeFileSync(tmpFile, stdout as any);
+  };
+
   try {
     if (platform === "darwin") {
       // macOS: use pngpaste if available, fall back to osascript
       try {
-        await execAsync(`pngpaste "${tmpFile}"`);
+        await execFileAsync("pngpaste", [tmpFile]);
         if (fs.existsSync(tmpFile)) return tmpFile;
       } catch {
         // pngpaste not available or no image in clipboard, try osascript
         const script = `
+          set outPath to system attribute "KNOWHOW_CLIP_OUT"
           tell application "System Events"
             set theImage to the clipboard as «class PNGf»
-            set fileRef to open for access POSIX file "${tmpFile}" with write permission
+            set fileRef to open for access POSIX file outPath with write permission
             write theImage to fileRef
             close access fileRef
           end tell
         `;
         try {
-          await execAsync(`osascript -e '${script.replace(/'/g, "'\\''")}'`);
+          await execFileAsync("osascript", ["-e", script], {
+            env: { ...process.env, KNOWHOW_CLIP_OUT: tmpFile },
+          });
           if (fs.existsSync(tmpFile)) return tmpFile;
         } catch {
           return null;
@@ -43,29 +52,31 @@ export async function captureClipboardImage(): Promise<string | null> {
     } else if (platform === "linux") {
       // Linux: try xclip first, then xsel
       try {
-        await execAsync(`xclip -selection clipboard -t image/png -o > "${tmpFile}"`);
+        await runToFile("xclip", ["-selection", "clipboard", "-t", "image/png", "-o"]);
         if (fs.existsSync(tmpFile) && fs.statSync(tmpFile).size > 0) return tmpFile;
       } catch {
         try {
-          await execAsync(`xsel --clipboard --output > "${tmpFile}"`);
+          await runToFile("xsel", ["--clipboard", "--output"]);
           if (fs.existsSync(tmpFile) && fs.statSync(tmpFile).size > 0) return tmpFile;
         } catch {
           return null;
         }
       }
     } else if (platform === "win32") {
-      // Windows: use PowerShell
+      // Windows: use PowerShell; the target path comes from the environment, not the script text
       const ps = `
         Add-Type -AssemblyName System.Windows.Forms
         $img = [System.Windows.Forms.Clipboard]::GetImage()
         if ($img -ne $null) {
-          $img.Save('${tmpFile.replace(/\\/g, "\\\\")}')
+          $img.Save($env:KNOWHOW_CLIP_OUT)
           Write-Output 'saved'
         } else {
           Write-Output 'no image'
         }
       `;
-      const { stdout } = await execAsync(`powershell -Command "${ps.replace(/"/g, '\\"')}"`);
+      const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-Command", ps], {
+        env: { ...process.env, KNOWHOW_CLIP_OUT: tmpFile },
+      });
       if (stdout.trim() === "saved" && fs.existsSync(tmpFile)) return tmpFile;
     }
   } catch {

@@ -15,6 +15,8 @@ import { Parts, RestoreOptions, RestoreResult, restoreFile } from "./Restore";
 import { ResetOptions, ResetReport, resetHistory } from "./Reset";
 import { RevertOptions, RevertReport, revertAgent } from "./Revert";
 import { TASK_REF_PREFIX, TIMELINE_REF } from "./types";
+import { secureGitDir } from "./Perms";
+import { scanTimeline, TimelineScanOptions, TimelineScanResult } from "./Audit";
 
 export interface CoreOptions {
   root: string;
@@ -78,6 +80,13 @@ export class TimelineCore {
   /** Migrate/adopt the history repo, run doctor (repair if broken), baseline sweep. */
   start(): { migration: MigrationResult; doctor: DoctorReport; sweep: SweepResult } {
     this.startedAtMs = Date.now();
+    // CLI-6: remember whether an existing repo was open before migrate() tightens its top directory
+    let wasOpen = false;
+    try {
+      wasOpen = (fs.statSync(this.gitDir).mode & 0o077) !== 0;
+    } catch {
+      /* not created yet */
+    }
     let migration = migrate(this.git, this.policy, this.root, this.startedAtMs);
     let report = this.doctor.check();
     let summary = "baseline sweep";
@@ -103,9 +112,22 @@ export class TimelineCore {
       }
     }
     this.migration = migration;
+    // CLI-6: new repos are created 0700; repair existing ones (full walk only when the top dir was open)
+    this.secure(migration.created || wasOpen);
     const sweep = this.sweeper.sweep({ summary, waitMs: 10_000 });
     if (report.ok) this.runMaintenance();
     return { migration, doctor: report, sweep };
+  }
+
+  /** Owner-only perms on .knowhow/.git. `force` walks every entry; otherwise only when the top dir is not 0700. */
+  secure(force = false) {
+    if (process.platform === "win32") return;
+    try {
+      const open = (fs.statSync(this.gitDir).mode & 0o077) !== 0;
+      if (force || open) secureGitDir(this.gitDir);
+    } catch {
+      /* repo missing */
+    }
   }
 
   /** Once-a-day gc --auto and size-triggered reset (see Maintenance.ts); never throws, logs one line. */
@@ -136,6 +158,11 @@ export class TimelineCore {
 
   revert(opts: RevertOptions): RevertReport {
     return revertAgent(this.parts(), opts);
+  }
+
+  /** Content scan of the timeline for secrets (path/commit/line/rule only, never values). */
+  audit(opts: TimelineScanOptions = {}): TimelineScanResult {
+    return scanTimeline(this.git, opts);
   }
 
   reset(opts: ResetOptions = {}): ResetReport {
