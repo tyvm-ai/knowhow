@@ -177,3 +177,111 @@ describe("scrubRemoteTask with a known response", () => {
     expect(api.replaceTaskThread.mock.calls[0][2].result).toBe("r [REDACTED:vault://ai/OPENAI_API_KEY]");
   });
 });
+
+describe("auditRemote against a server with the redaction endpoints", () => {
+  function newServer() {
+    const api = mockApi();
+    const threads: Record<string, any[][]> = {
+      t0: [[{ role: "user", content: "x" }, { role: "assistant", content: `big ${SECRET}` }, { role: "user", content: "y" }]],
+      t0child: [[{ role: "tool", name: "readFile", tool_call_id: "c2", content: SECRET }]],
+      t1: [[{ role: "user", content: "clean" }]],
+    };
+    const fullRequest = `${"a".repeat(50)} ${SECRET} tail`;
+    api.getChatSessionMessages.mockImplementation(async (id: string) => {
+      if (id !== "s0") return { data: [] };
+      return {
+        data: [
+          { role: "user", id: "m0u", content: "aaaa…[truncated 9000 of 9050 characters]" },
+          { role: "assistant", id: "m0a", content: `done with ${SECRET}`, tasks: [{ id: "t0", response: "short", threadStorage: "rows", threads: [[]] }] },
+        ],
+      };
+    });
+    api.getTaskDetails.mockImplementation(async (id: string, include: boolean) => {
+      if (include !== false) throw Object.assign(new Error("gateway"), { status: 504 });
+      return { data: { taskId: id, threadLengths: (threads[id] || []).map((t) => t.length), response: `full response ${SECRET}`, threadStorage: "rows" } };
+    });
+    api.getTaskThreadPage = jest.fn(async (id: string, index: number, { offset, limit }: any) => {
+      const all = threads[id][index];
+      const page = all.slice(offset, offset + Math.min(limit, 2)); // server pages in 2s
+      return { data: { messages: page, hasMore: offset + page.length < all.length } };
+    });
+    api.getChatMessageContent = jest.fn(async (_s: string, _m: string, { field, offset }: any) => {
+      const text = field === "request" ? fullRequest : `done with ${SECRET}`;
+      const chunk = text.slice(offset, offset + 30);
+      return { data: { text: chunk, hasMore: offset + chunk.length < text.length, length: text.length } };
+    });
+    api.updateChatMessage = jest.fn().mockResolvedValue({ data: {} });
+    api.redactTask = jest.fn().mockResolvedValue({ data: { status: "running" } });
+    return { api, fullRequest };
+  }
+
+  it("reads huge tasks page by page and truncated messages in full; requests are fixable", async () => {
+    const { api } = newServer();
+    const s = await auditRemote(api, { redactor: redactor(), limit: 1 });
+    expect(api.getTaskDetails).toHaveBeenCalledWith("t0", false);
+    expect(api.getTaskDetails).not.toHaveBeenCalledWith("t0", true);
+    const t0 = s.tasks.find((t) => t.taskId === "t0")!;
+    expect(t0.error).toBeUndefined();
+    expect(t0.kinds).toEqual({ "task.response": 1, threads: 1 });
+    expect(s.chat.map((c) => [c.kind, c.fixable])).toEqual([
+      ["chat.request", true],
+      ["chat.response", true],
+    ]);
+    expect(s.errors).toEqual([]);
+  });
+
+  it("fix uses the redact endpoint (never thread PUT with result) and edits chat messages", async () => {
+    const { api } = newServer();
+    const s = await auditRemote(api, { redactor: redactor(), limit: 1, fix: true });
+    expect(api.replaceTaskThread).not.toHaveBeenCalled();
+    expect(api.updateChatTask).not.toHaveBeenCalled();
+    expect(api.redactTask).toHaveBeenCalledTimes(1);
+    const [id, body] = api.redactTask.mock.calls[0];
+    expect(id).toBe("t0");
+    expect(JSON.stringify(body)).not.toContain(SECRET);
+    expect(body).not.toHaveProperty("result");
+    expect(body.response).toBe("full response [REDACTED:vault://ai/OPENAI_API_KEY]");
+    expect(body.threads).toEqual([
+      { index: 0, expectedLength: 3, messages: expect.any(Array) },
+    ]);
+    expect(body.threads[0].messages).toHaveLength(3);
+    expect(api.updateChatMessage).toHaveBeenCalledTimes(2);
+    const req = api.updateChatMessage.mock.calls.find((c: any[]) => "request" in c[2]);
+    expect(req[2].request).toBe(`${"a".repeat(50)} [REDACTED:vault://ai/OPENAI_API_KEY] tail`);
+    expect(s.chat.every((c) => c.fixed)).toBe(true);
+    expect(s.tasks.find((t) => t.taskId === "t0")!.fixed).toBe(true);
+  });
+
+  it("falls back to per-thread writes when the redact endpoint is missing", async () => {
+    const { api } = newServer();
+    api.redactTask.mockRejectedValue(Object.assign(new Error("nf"), { status: 404 }));
+    const s = await auditRemote(api, { redactor: redactor(), limit: 1, fix: true });
+    expect(api.replaceTaskThread).toHaveBeenCalled();
+    expect(s.tasks.find((t) => t.taskId === "t0")!.fixed).toBe(true);
+  });
+
+  it("reports a redact conflict without echoing content", async () => {
+    const { api } = newServer();
+    api.redactTask.mockRejectedValue(Object.assign(new Error(`conflict ${SECRET}`), { status: 409 }));
+    const s = await auditRemote(api, { redactor: redactor(), limit: 1, fix: true });
+    const t0 = s.tasks.find((t) => t.taskId === "t0")!;
+    expect(t0.fixed).toBe(false);
+    expect(t0.error).toMatch(/409/);
+    expect(JSON.stringify(s)).not.toContain(SECRET);
+  });
+
+  it("scans and fixes org messages with --org-messages", async () => {
+    const { api } = newServer();
+    api.getOrgMessages = jest.fn(async ({ offset }: any) => ({
+      data: offset ? [] : [{ id: "om1", content: `hook ${SECRET}`, response: "ok" }, { id: "om2", content: "clean" }],
+    }));
+    api.getOrgMessage = jest.fn(async () => ({ data: { orgAgentTask: [] } }));
+    api.updateOrgMessage = jest.fn().mockResolvedValue({ data: {} });
+    const s = await auditRemote(api, { redactor: redactor(), limit: 1, orgMessages: true, fix: true });
+    expect(s.orgMessagesScanned).toBe(2);
+    const om = s.chat.find((c) => c.kind === "org.content")!;
+    expect(om.messageId).toBe("om1");
+    expect(om.fixed).toBe(true);
+    expect(api.updateOrgMessage).toHaveBeenCalledWith("om1", { content: "hook [REDACTED:vault://ai/OPENAI_API_KEY]" });
+  });
+});

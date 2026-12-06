@@ -1070,6 +1070,59 @@ export class KnowhowSimpleClient {
     return http.get<any>(`${this.baseUrl}/api/org-messages/${id}`, { headers: this.headers });
   }
 
+  /** Rewrite an org message's stored content/response (org admin/owner or the sender; secret redaction). */
+  async updateOrgMessage(id: string, body: { content?: string; response?: string }) {
+    await this.checkJwt();
+    return http.put<any>(`${this.baseUrl}/api/org-messages/${id}`, body, { headers: this.headers });
+  }
+
+  /** Rewrite a chat message's stored request/response text (owner only; secret redaction). */
+  async updateChatMessage(sessionId: string, messageId: string, body: { request?: string; response?: string }) {
+    await this.checkJwt();
+    return http.put<any>(`${this.baseUrl}/api/chat/sessions/${sessionId}/messages/${messageId}`, body, {
+      headers: this.headers,
+    });
+  }
+
+  /** One page of a chat message's full (untruncated) request/response text. */
+  async getChatMessageContent(
+    sessionId: string,
+    messageId: string,
+    params: { field?: "request" | "response"; offset?: number; limit?: number } = {}
+  ) {
+    await this.checkJwt();
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));
+    return http.get<{ field: string; length: number; offset: number; text: string; hasMore: boolean }>(
+      `${this.baseUrl}/api/chat/sessions/${sessionId}/messages/${messageId}/content${q.toString() ? `?${q}` : ""}`,
+      { headers: this.headers }
+    );
+  }
+
+  /**
+   * Rewrite a task's stored response / existing thread messages (owner only).
+   * Unlike updateChatTask / replaceTaskThread with `result`, never changes the task's status.
+   */
+  async redactTask(
+    taskId: string,
+    body: { response?: string; threads?: Array<{ index: number; messages: any[]; expectedLength?: number }> }
+  ) {
+    await this.checkJwt();
+    // Not passed through redactPayload: the caller sends already-redacted content.
+    return http.post<any>(`${this.baseUrl}/api/chat/tasks/${taskId}/redact`, body, { headers: this.headers });
+  }
+
+  /** One page of one thread's stored messages (for reading huge tasks without timeouts). */
+  async getTaskThreadPage(taskId: string, index: number, params: { offset?: number; limit?: number } = {}) {
+    await this.checkJwt();
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));
+    return http.get<{ threadIndex: number; offset: number; threadLengths: number[]; messages: any[]; hasMore: boolean }>(
+      `${this.baseUrl}/api/org-agent-tasks/${taskId}/threads/${index}${q.toString() ? `?${q}` : ""}`,
+      { headers: this.headers }
+    );
+  }
+
   /**
    * Get pending messages for an agent task
    */

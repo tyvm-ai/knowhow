@@ -255,6 +255,13 @@ export interface RemoteTaskApi {
   getTaskDetails?(taskId: string, includeThreads?: boolean): Promise<{ data?: { result?: any } } | any>;
   /** Full task update; used when threads are stored inline (replace returns 409 inline_storage). */
   updateChatTask?(taskId: string, body: { threads?: any[][]; result?: any }): Promise<any>;
+  /** Newer servers: rewrite response/threads without changing the task's status. */
+  redactTask?(
+    taskId: string,
+    body: { response?: string; threads?: Array<{ index: number; messages: any[]; expectedLength?: number }> }
+  ): Promise<any>;
+  /** Newer servers: one bounded page of one thread. */
+  getTaskThreadPage?(taskId: string, index: number, params?: { offset?: number; limit?: number }): Promise<any>;
 }
 
 export interface RemoteScrubResult {
@@ -279,10 +286,60 @@ function isInlineStorageError(e: any) {
   return /inline_storage/.test(text);
 }
 
+/** The server predates an endpoint (route missing). */
+export function isMissingEndpoint(e: any) {
+  const status = httpStatus(e);
+  return status === 404 || status === 405 || status === 501;
+}
+
+const unwrapData = (r: any) => (r && typeof r === "object" && "data" in r && !Array.isArray(r) ? r.data : r);
+
+/**
+ * Read a task's full threads. Newer servers: lengths from `getTaskDetails(id, false)` then bounded
+ * pages per thread (never times out on huge tasks). Older servers: `getTaskDetails(id, true)`.
+ * Also returns the full `response` when the server provides it.
+ */
+export async function fetchRemoteTaskThreads(
+  client: RemoteTaskApi,
+  taskId: string
+): Promise<{ threads: any[][]; response?: any; threadStorage?: string; paged: boolean }> {
+  if (client.getTaskThreadPage && client.getTaskDetails) {
+    const d = unwrapData(await client.getTaskDetails(taskId, false));
+    const lengths: unknown = d?.threadLengths;
+    if (Array.isArray(lengths)) {
+      const threads: any[][] = [];
+      for (let index = 0; index < lengths.length; index++) {
+        const total = Number(lengths[index]) || 0;
+        const thread: any[] = [];
+        let offset = 0;
+        for (let guard = 0; offset < total && guard < 100_000; guard++) {
+          const page = unwrapData(await client.getTaskThreadPage(taskId, index, { offset, limit: 500 }));
+          const msgs: any[] = Array.isArray(page?.messages) ? page.messages : [];
+          if (!msgs.length) break;
+          thread.push(...msgs);
+          offset += msgs.length;
+          if (!page?.hasMore) break;
+        }
+        threads.push(thread);
+      }
+      return { threads, response: d?.response, threadStorage: d?.threadStorage ?? undefined, paged: true };
+    }
+  }
+  const res: any = client.getTaskDetails ? await client.getTaskDetails(taskId, true) : await client.getTaskThreads(taskId);
+  const d = Array.isArray(res) ? { threads: res } : unwrapData(res);
+  return {
+    threads: Array.isArray(d?.threads) ? d.threads : [],
+    response: d?.response,
+    threadStorage: d?.threadStorage ?? undefined,
+    paged: false,
+  };
+}
+
 /**
  * Redact a synced task's remote threads. With `apply: false` it only reports.
- * Each changed thread is replaced with `expectedLength` so a concurrent writer
- * gets a 409 instead of being clobbered (reported, retry later).
+ * Newer servers: one `redactTask` call (task status untouched). Older servers: each changed
+ * thread is replaced with `expectedLength` so a concurrent writer gets a 409 instead of being
+ * clobbered (reported, retry later); sending `result` there marks the task completed.
  */
 export async function scrubRemoteTask(
   client: RemoteTaskApi,
@@ -292,13 +349,23 @@ export async function scrubRemoteTask(
     apply?: boolean;
     /** Known task response (the task details endpoint does not return it; the chat messages listing does). */
     result?: any;
+    /** Already-fetched full threads (skips the fetch). */
+    threads?: any[][];
   } = {}
 ): Promise<RemoteScrubResult> {
   const out: RemoteScrubResult = { taskId, threads: [], count: 0, labels: {}, applied: false };
   let threads: any[][];
   try {
-    const res: any = await client.getTaskThreads(taskId);
-    threads = Array.isArray(res) ? res : res?.data?.threads || [];
+    if (opts.threads) {
+      threads = opts.threads;
+    } else if (client.redactTask && client.getTaskThreadPage) {
+      const f = await fetchRemoteTaskThreads(client, taskId);
+      threads = f.threads;
+      if (opts.result === undefined && f.response != null) opts = { ...opts, result: f.response };
+    } else {
+      const res: any = await client.getTaskThreads(taskId);
+      threads = Array.isArray(res) ? res : res?.data?.threads || [];
+    }
   } catch (e: any) {
     const status = httpStatus(e);
     out.error = status === 404 ? "remote task not found (404)" : `could not fetch threads: ${status ? `HTTP ${status}` : e.message}`;
@@ -337,6 +404,24 @@ export async function scrubRemoteTask(
   });
 
   if (!opts.apply || (!changes.length && !out.result)) return out;
+
+  if (client.redactTask) {
+    try {
+      await client.redactTask(taskId, {
+        ...(out.result && typeof redactedResult === "string" ? { response: redactedResult } : {}),
+        threads: changes.map((c) => ({ index: c.index, messages: c.messages, expectedLength: c.length })),
+      });
+      out.applied = true;
+      return out;
+    } catch (e: any) {
+      const status = httpStatus(e);
+      if (!isMissingEndpoint(e)) {
+        out.error = status === 409 ? "changed remotely (409), re-run later" : `redact: ${status ? `HTTP ${status}` : e.message}`;
+        return out;
+      }
+      // Older server without the redact endpoint: fall back to per-thread writes.
+    }
+  }
 
   const errors: string[] = [];
   let resultSent = false;

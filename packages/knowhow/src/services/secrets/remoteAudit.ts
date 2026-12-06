@@ -1,7 +1,7 @@
 import fs from "fs";
 import { SecretRedactor } from "./Redactor";
 import { writeFileAtomic } from "./providers/VaultProvider";
-import { RemoteTaskApi, scrubRemoteTask } from "./audit";
+import { RemoteTaskApi, scrubRemoteTask, fetchRemoteTaskThreads, isMissingEndpoint } from "./audit";
 
 /**
  * Remote (backend) secret audit: walks chat sessions → messages → tasks and
@@ -13,15 +13,35 @@ export interface RemoteAuditApi extends RemoteTaskApi {
   getChatSessions(params?: { limit?: number; offset?: number }): Promise<any>;
   getChatSessionMessages(sessionId: string, params?: { limit?: number; before?: string; maxContentChars?: number }): Promise<any>;
   getTaskDetails(taskId: string, includeThreads?: boolean): Promise<any>;
+  /** Newer servers: full (untruncated) text of one chat message, paged by characters. */
+  getChatMessageContent?(
+    sessionId: string,
+    messageId: string,
+    params?: { field?: "request" | "response"; offset?: number; limit?: number }
+  ): Promise<any>;
+  /** Newer servers: rewrite a chat message's request/response (owner only). */
+  updateChatMessage?(sessionId: string, messageId: string, body: { request?: string; response?: string }): Promise<any>;
+  getOrgMessages?(params?: { limit?: number; offset?: number }): Promise<any>;
+  /** Newer servers: rewrite an org message (org admin/owner or the sender). */
+  getOrgMessage?(id: string): Promise<any>;
+  updateOrgMessage?(id: string, body: { content?: string; response?: string }): Promise<any>;
 }
 
 /** Where a finding lives and whether the current client fix path can rewrite it. */
-export type RemoteLocationKind = "threads" | "task.response" | "chat.request" | "chat.response";
+export type RemoteLocationKind =
+  | "threads"
+  | "task.response"
+  | "chat.request"
+  | "chat.response"
+  | "org.content"
+  | "org.response";
 export const REMOTE_FIXABLE: Record<RemoteLocationKind, boolean> = {
-  threads: true,
+  threads: true, // POST /chat/tasks/{id}/redact (status untouched); older servers: per-thread PUT
   "task.response": true,
-  "chat.response": true, // via replaceTaskThread `result` (overwrites the chat response)
-  "chat.request": false, // no endpoint edits OrgUserChatMessage.request
+  "chat.response": true, // PUT /chat/sessions/{sid}/messages/{mid}; older servers: task `result`
+  "chat.request": true, // PUT /chat/sessions/{sid}/messages/{mid} (newer servers only)
+  "org.content": true, // PUT /org-messages/{id} (org admin/owner or the sender)
+  "org.response": true,
 };
 
 export interface RemoteTaskFinding {
@@ -44,10 +64,12 @@ export interface RemoteChatFinding {
   sessionId: string;
   messageId: string;
   title?: string;
-  kind: "chat.request" | "chat.response";
+  kind: "chat.request" | "chat.response" | "org.content" | "org.response";
   count: number;
   labels: Record<string, number>;
   fixable: boolean;
+  fixed?: boolean;
+  error?: string;
 }
 
 export interface RemoteAuditState {
@@ -66,6 +88,8 @@ export interface RemoteAuditState {
   tasks: RemoteTaskFinding[];
   chat: RemoteChatFinding[];
   errors: Array<{ sessionId?: string; taskId?: string; error: string }>;
+  /** With `orgMessages`: org service messages scanned */
+  orgMessagesScanned?: number;
 }
 
 export interface RemoteAuditOptions {
@@ -83,6 +107,8 @@ export interface RemoteAuditOptions {
   maxContentChars?: number;
   /** Base delay for retry backoff (ms, default 1000). */
   retryBaseMs?: number;
+  /** Also scan org service messages (webhooks, email, …) and their tasks (needs org admin to fix). */
+  orgMessages?: boolean;
   onProgress?: (p: { done: number; total: number; sessionId: string; findings: number }) => void;
 }
 
@@ -245,19 +271,26 @@ export async function auditRemote(client: RemoteAuditApi, opts: RemoteAuditOptio
       state.tasks = state.tasks.filter((t) => t.sessionId !== sessionId);
       state.chat = state.chat.filter((c) => c.sessionId !== sessionId);
       state.errors = state.errors.filter((e) => e.sessionId !== sessionId);
-      if (size < requested) {
-        state.errors.push({ sessionId, error: `chat text scanned truncated to ${size} chars (gateway timeout at full size)` });
-      }
+      let partial = false;
       for (const m of messages) {
         const kind = m.role === "user" ? "chat.request" : "chat.response";
+        const field = kind === "chat.request" ? "request" : "response";
         const tasks: any[] = Array.isArray(m.tasks) ? m.tasks : [];
-        const r = redactor.redactDeep(m.content, { force: true });
+        // The listing truncates long request text: read it in full through the content endpoint.
+        let raw: string | undefined = typeof m.content === "string" && !isTruncated(m.content) ? m.content : undefined;
+        if (raw === undefined && isTruncated(m.content)) {
+          raw = await fetchFullChatText(client, sessionId, m.id, field, opts.retryBaseMs);
+          if (raw === undefined) partial = true;
+        }
+        const r = raw !== undefined ? redactor.redactString(raw) : redactor.redactDeep(m.content, { force: true });
         if (r.count) {
           findings++;
-          state.chat.push({
+          const finding: RemoteChatFinding = {
             sessionId, messageId: m.id, title, kind, count: r.count, labels: r.labels,
-            fixable: kind === "chat.response" && tasks.some((t) => !t.parentTaskId),
-          });
+            fixable: !!client.updateChatMessage || (kind === "chat.response" && tasks.some((t) => !t.parentTaskId)),
+          };
+          if (opts.fix && client.updateChatMessage) await fixChatMessage(client, finding, field, raw, opts);
+          state.chat.push(finding);
         }
         for (const task of tasks) {
           if (!task?.id || seenTasks.has(task.id)) continue;
@@ -271,6 +304,9 @@ export async function auditRemote(client: RemoteAuditApi, opts: RemoteAuditOptio
           }
         }
       }
+      if (partial || (size < requested && !client.getChatMessageContent)) {
+        state.errors.push({ sessionId, error: `chat text scanned truncated to ${size} chars (gateway timeout at full size)` });
+      }
       state.doneSessions[sessionId] = session.updatedAt ?? "";
     } catch (e: any) {
       state.errors = state.errors.filter((x) => x.sessionId !== sessionId);
@@ -281,7 +317,154 @@ export async function auditRemote(client: RemoteAuditApi, opts: RemoteAuditOptio
     saveState(opts.stateFile, state);
   });
   saveState(opts.stateFile, state);
+  if (opts.orgMessages) {
+    await auditOrgMessages(client, state, seenTasks, opts);
+    saveState(opts.stateFile, state);
+  }
   return summarizeRemote(state, done);
+}
+
+const TRUNCATION_MARK = /…\[truncated \d+ of \d+ characters\]/;
+
+/** The listing cut this text (string or content blocks) at maxContentChars. */
+function isTruncated(content: any): boolean {
+  if (typeof content === "string") return TRUNCATION_MARK.test(content);
+  if (Array.isArray(content)) return content.some((b) => typeof b?.text === "string" && TRUNCATION_MARK.test(b.text));
+  return false;
+}
+
+const CONTENT_PAGE = 1_000_000;
+
+/** Full stored text of one chat message field, paged; undefined when the server has no content endpoint. */
+async function fetchFullChatText(
+  client: RemoteAuditApi,
+  sessionId: string,
+  messageId: string,
+  field: "request" | "response",
+  retryBaseMs?: number
+): Promise<string | undefined> {
+  if (!client.getChatMessageContent) return undefined;
+  const parts: string[] = [];
+  let offset = 0;
+  try {
+    for (let guard = 0; guard < 10_000; guard++) {
+      const page = unwrap(
+        await withRetry(() => client.getChatMessageContent!(sessionId, messageId, { field, offset, limit: CONTENT_PAGE }), 4, retryBaseMs)
+      );
+      const text = typeof page?.text === "string" ? page.text : "";
+      parts.push(text);
+      offset += text.length;
+      if (!page?.hasMore || !text.length) break;
+    }
+  } catch (e: any) {
+    if (isMissingEndpoint(e)) return undefined;
+    throw e;
+  }
+  return parts.join("");
+}
+
+/** Rewrite one chat message field (full stored text) with secrets redacted. */
+async function fixChatMessage(
+  client: RemoteAuditApi,
+  finding: RemoteChatFinding,
+  field: "request" | "response",
+  known: string | undefined,
+  opts: RemoteAuditOptions
+) {
+  try {
+    // Always rewrite from the full stored text (the listing may have shortened or reshaped it).
+    const raw = (await fetchFullChatText(client, finding.sessionId, finding.messageId, field, opts.retryBaseMs)) ?? known;
+    if (raw === undefined) {
+      finding.error = "full text unavailable; not rewritten";
+      return;
+    }
+    const r = opts.redactor.redactString(raw);
+    if (!r.count) {
+      finding.fixed = true;
+      return;
+    }
+    await client.updateChatMessage!(finding.sessionId, finding.messageId, { [field]: r.value });
+    finding.fixed = true;
+  } catch (e: any) {
+    const status = e?.status ?? e?.response?.status;
+    if (isMissingEndpoint(e) && field === "request") finding.fixable = false;
+    finding.error = `edit: ${status ? `HTTP ${status}` : "request failed"}`;
+  }
+}
+
+/**
+ * Org service messages (webhooks, email, …): scan content/response and their tasks.
+ * Listing needs org membership; rewriting needs org admin/owner (or the sender).
+ */
+async function auditOrgMessages(
+  client: RemoteAuditApi,
+  state: RemoteAuditState,
+  seenTasks: Set<string>,
+  opts: RemoteAuditOptions
+) {
+  if (!client.getOrgMessages) return;
+  const { redactor } = opts;
+  const isOrg = (id?: string) => !!id && id.startsWith("org:");
+  state.chat = state.chat.filter((c) => !isOrg(c.sessionId));
+  state.tasks = state.tasks.filter((t) => !isOrg(t.sessionId));
+  state.errors = state.errors.filter((e) => !isOrg(e.sessionId));
+  const PAGE = 100;
+  let scanned = 0;
+  const seen = new Set<string>();
+  for (let offset = 0; offset < 1_000_000; ) {
+    let page: any[];
+    try {
+      page = unwrap(await withRetry(() => client.getOrgMessages!({ limit: PAGE, offset }), 4, opts.retryBaseMs)) || [];
+    } catch (e: any) {
+      state.errors.push({ sessionId: "org:messages", error: e?.status ? `HTTP ${e.status}` : String(e?.message || e) });
+      break;
+    }
+    const fresh = page.filter((m) => m?.id && !seen.has(m.id));
+    if (!fresh.length) break;
+    for (const m of fresh) {
+      seen.add(m.id);
+      scanned++;
+      const key = `org:${m.id}`;
+      for (const [field, kind] of [["content", "org.content"], ["response", "org.response"]] as const) {
+        const value = typeof m[field] === "string" ? m[field] : undefined;
+        if (!value) continue;
+        const r = redactor.redactString(value);
+        if (!r.count) continue;
+        const finding: RemoteChatFinding = {
+          sessionId: key, messageId: m.id, kind, count: r.count, labels: r.labels, fixable: !!client.updateOrgMessage,
+        };
+        if (opts.fix && client.updateOrgMessage) {
+          try {
+            await client.updateOrgMessage(m.id, { [field]: r.value });
+            finding.fixed = true;
+          } catch (e: any) {
+            const status = e?.status ?? e?.response?.status;
+            finding.error = `edit: ${status ? `HTTP ${status}` : "request failed"}`;
+          }
+        }
+        state.chat.push(finding);
+      }
+      if (client.getOrgMessage) {
+        try {
+          const full = unwrap(await withRetry(() => client.getOrgMessage!(m.id), 4, opts.retryBaseMs));
+          const tasks: any[] = Array.isArray(full?.orgAgentTask) ? full.orgAgentTask : [];
+          for (const task of tasks) {
+            if (!task?.id || seenTasks.has(task.id)) continue;
+            seenTasks.add(task.id);
+            const f = await scanTask(client, task, key, undefined, opts);
+            state.taskSessions[task.id] = key;
+            state.tasksScanned = Object.keys(state.taskSessions).length;
+            if (f) state.tasks.push(f);
+          }
+        } catch (e: any) {
+          state.errors.push({ sessionId: key, error: e?.status ? `HTTP ${e.status}` : String(e?.message || e) });
+        }
+      }
+    }
+    if (page.length < PAGE) break;
+    offset += page.length;
+  }
+  state.orgMessagesScanned = scanned;
 }
 
 /**
@@ -364,21 +547,27 @@ async function scanTask(
     taskId: task.id, sessionId, title, parentTaskId: task.parentTaskId || undefined,
     threadStorage: task.threadStorage, count: 0, labels: {}, kinds: {}, locations: [], fixable: true,
   };
-  const resp = redactor.redactDeep(task.response, { force: true });
+  let threads: any[][] = [];
+  let response: any = task.response;
+  let full = false;
+  try {
+    // Newer servers: thread lengths + bounded pages (huge tasks never time out). Older: full details.
+    const r = await withRetry(() => fetchRemoteTaskThreads(client, task.id), 4, opts.retryBaseMs);
+    threads = r.threads;
+    if (typeof r.response === "string") response = r.response;
+    if (r.threadStorage) f.threadStorage = r.threadStorage;
+    full = true;
+  } catch (e: any) {
+    // Fall back to the bounded threads from the listing.
+    threads = Array.isArray(task.threads) ? task.threads : [];
+    f.error = `full threads unavailable (${e?.status ? `HTTP ${e.status}` : e?.message}); scanned bounded copy`;
+  }
+  const resp = redactor.redactDeep(response, { force: true });
   if (resp.count) {
     f.count += resp.count;
     f.kinds["task.response"] = resp.count;
     addCounts(f.labels, resp.labels);
     f.locations.push("response");
-  }
-  let threads: any[][] = [];
-  try {
-    const details = unwrap(await withRetry(() => client.getTaskDetails(task.id, true), 4, opts.retryBaseMs));
-    threads = Array.isArray(details?.threads) ? details.threads : [];
-  } catch (e: any) {
-    // Fall back to the bounded threads from the listing.
-    threads = Array.isArray(task.threads) ? task.threads : [];
-    f.error = `full threads unavailable (${e?.status ? `HTTP ${e.status}` : e?.message}); scanned bounded copy`;
   }
   const r = redactor.redactDeep(threads, { force: true });
   if (r.count) {
@@ -390,7 +579,11 @@ async function scanTask(
   if (!f.count) return f.error ? { ...f, fixable: false } : undefined;
 
   if (opts.fix) {
-    const res = await scrubRemoteTask(client, task.id, redactor, { apply: true, result: task.response ?? undefined });
+    const res = await scrubRemoteTask(client, task.id, redactor, {
+      apply: true,
+      result: response ?? undefined,
+      ...(full ? { threads } : {}),
+    });
     f.fixed = res.applied;
     if (res.error) f.error = res.error;
   }

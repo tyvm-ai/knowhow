@@ -93,6 +93,7 @@ async function runRemoteAudit(redactor: any, opts: any, fix: boolean, log: (m: s
     concurrency: Math.max(1, Math.min(8, Number(opts.concurrency) || 3)),
     since: opts.since ? new Date(opts.since) : undefined,
     limit: opts.limit ? Number(opts.limit) : undefined,
+    orgMessages: !!opts.orgMessages,
     onProgress: (p) => process.stderr.write(`\r  sessions ${p.done}/${p.total}   `),
   });
   process.stderr.write("\n");
@@ -113,6 +114,7 @@ async function runRemoteAudit(redactor: any, opts: any, fix: boolean, log: (m: s
           orgId,
           coverage,
           tasksScanned: summary.tasksScanned,
+          orgMessagesScanned: summary.orgMessagesScanned,
           tasksWithSecrets: summary.tasks.filter((t) => t.count).length,
           chatMessagesWithSecrets: summary.chat.length,
           total: summary.total,
@@ -149,10 +151,19 @@ async function runRemoteAudit(redactor: any, opts: any, fix: boolean, log: (m: s
       }`
     );
   }
-  const requests = summary.chat.filter((c) => !c.fixable).length;
-  if (requests) console.log(`\n  ${requests} chat message(s) (user requests) cannot be rewritten by any current API endpoint.`);
+  if (summary.orgMessagesScanned !== undefined) console.log(`  ${summary.orgMessagesScanned} org message(s) scanned.`);
+  const byKind: Record<string, { found: number; fixed: number }> = {};
+  for (const c of summary.chat) {
+    const k = (byKind[c.kind] ||= { found: 0, fixed: 0 });
+    k.found++;
+    if (c.fixed) k.fixed++;
+  }
+  for (const [kind, k] of Object.entries(byKind)) console.log(`  ${kind}: ${k.found} message(s)${fix ? `, ${k.fixed} fixed` : ""}`);
+  const unfixable = summary.chat.filter((c) => !c.fixable).length;
+  if (unfixable) console.log(`\n  ${unfixable} chat message(s) cannot be rewritten by this server (update the backend).`);
+  for (const c of summary.chat.filter((c) => c.error).slice(0, 10)) console.log(`  ! ${c.kind} ${c.messageId}: ${c.error}`);
   for (const e of summary.errors.slice(0, 10)) console.log(`  ! ${e.sessionId || e.taskId}: ${e.error}`);
-  if (summary.total && !fix) console.log("\nRe-run with --fix to redact task threads and responses remotely.");
+  if (summary.total && !fix) console.log("\nRe-run with --fix to redact chat messages, task threads and responses remotely (task status is not changed).");
   if (summary.total) console.log("Redaction does not make a leaked key safe again: rotate it.");
   if (summary.total && !fix) process.exitCode = 2;
 }
@@ -440,6 +451,7 @@ export function addSecretsCommand(program: Command) {
     .option("--concurrency <n>", "With --remote: parallel sessions", "3")
     .option("--state-file <file>", "With --remote: progress file (default ~/.knowhow/secrets/audit-remote-<org>.json)")
     .option("--restart", "With --remote: ignore saved progress and rescan everything")
+    .option("--org-messages", "With --remote: also scan org service messages (webhooks, email, ...) and their tasks; fixing needs org admin")
     .option("--json", "Machine-readable output (names and counts only)")
     .action(async (paths: string[], opts) => {
       try {
