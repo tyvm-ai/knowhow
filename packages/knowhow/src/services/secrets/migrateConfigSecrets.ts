@@ -153,8 +153,8 @@ export interface SkippedTokenFile {
 /**
  * CLI-5: find `authorization_token_file` entries that point at a plaintext file whose contents should move to
  * the vault. Reads the files (values are non-enumerable on the findings). Skips references, missing/empty
- * files, and CLI-rotated login files (`.jwt`, `.jwt.<env>`): the CLI rewrites those at every login, so they are
- * kept at 0600 instead of being migrated.
+ * files, and legacy login-token files (`.jwt`, `.jwt.<env>`): those are imported by `knowhow secrets migrate-jwt`
+ * (group `knowhow`), not by this command.
  */
 export function findTokenFileSecrets(
   config: any,
@@ -172,7 +172,7 @@ export function findTokenFileSecrets(
     const owner = String(mcp.name || `mcp${i}`);
     const label = `mcps[${owner}].authorization_token_file`;
     if (isCliManagedJwtFile(file)) {
-      skipped.push({ path: label, file, reason: "CLI-managed login token (kept at 0600, not migrated)" });
+      skipped.push({ path: label, file, reason: "login token file: run `knowhow secrets migrate-jwt --apply` (imports it into vault://knowhow/JWT_<REMOTE>)" });
       return;
     }
     const abs = path.resolve(baseDir, expandHome(file));

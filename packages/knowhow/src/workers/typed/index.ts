@@ -1,6 +1,7 @@
 import { Tool } from "../../clients/types";
 import { TypedToolError } from "./confine";
-import { khFsList, khFsRead, khFsWrite } from "./fsTools";
+import { khFsList, khFsRead, khFsWrite, khFsStat, khFsReadRange } from "./fsTools";
+import { khMediaDownload, khMediaUpload } from "./mediaTool";
 import {
   khGitStatus,
   khGitDiff,
@@ -79,6 +80,10 @@ const IMPLS: Record<string, Fn> = {
   kh_git_unpushed: khGitUnpushed,
   kh_git_repo_info: khGitRepoInfo,
   kh_download_file: khDownloadFile,
+  kh_fs_stat: khFsStat,
+  kh_fs_read_range: khFsReadRange,
+  kh_media_download: khMediaDownload,
+  kh_media_upload: khMediaUpload,
 };
 
 export const TYPED_TOOL_NAMES = Object.keys(IMPLS);
@@ -147,6 +152,28 @@ export const typedToolDefinitions: Tool[] = [
     path: str("Knowhow Files path"),
     dest: str("Destination path relative to the worker root"),
   }, ["path", "dest"]),
+  def("kh_fs_stat", "Size, mtime and video mime of a regular file inside the worker root. No shell.", {
+    path: str("File path relative to the worker root"),
+  }, ["path"]),
+  def("kh_fs_read_range", "Binary-safe ranged read of a video file inside the worker root (base64, <= 4 MB per call). No shell.", {
+    path: str("Video file path relative to the worker root (mp4, m4v, mov, webm, ogv)"),
+    offset: num("Byte offset (>= 0)"),
+    length: num("Bytes to read (1..4194304)"),
+  }, ["path", "offset", "length"]),
+  def("kh_media_download", "Download audio/video from a URL with yt-dlp into a per-job temp dir (argv only, size/time limited).", {
+    url: str("http(s) media URL"),
+    jobId: str("Job id (A-Za-z0-9- , max 36) naming the temp dir"),
+    audioOnly: bool("Audio only (default true)"),
+    maxBytes: num("Max file size in bytes (hard cap 8 GB)"),
+    timeoutMs: num("Timeout in ms (hard cap 1 h)"),
+  }, ["url", "jobId"]),
+  def("kh_media_upload", "PUT a downloaded file from the job temp dir to an https presigned URL, then delete the temp dir. No curl.", {
+    jobId: str("Job id used for kh_media_download"),
+    fileName: str("File name inside the job temp dir"),
+    uploadUrl: str("https presigned PUT URL"),
+    contentType: str("Optional Content-Type"),
+    timeoutMs: num("Timeout in ms (hard cap 1 h)"),
+  }, ["jobId", "fileName", "uploadUrl"]),
 ];
 
 /** name -> wrapped function, ready for `Tools.defineTools(typedToolDefinitions, typedTools)`. */

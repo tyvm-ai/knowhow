@@ -20,6 +20,8 @@ type McpLike = {
   command?: string;
   args?: string[];
   url?: string;
+  autoConnect?: boolean;
+  integrity?: string;
 };
 
 /** Split `name@version` / `@scope/name@version` into its parts. */
@@ -151,6 +153,41 @@ export function warnUnpinnedMcpPackages(
       `Silence with KNOWHOW_SUPPRESS_MCP_PIN_WARNING=1.`
   );
   return unpinned.map((u) => u.name);
+}
+
+/** Pinned = launched through a runner at an exact version AND the registry integrity was recorded (`knowhow mcp install`). */
+export function isPinnedMcp(mcp: McpLike): boolean {
+  const spec = getRunnerPackageSpec(mcp);
+  if (!spec || /^(\.|\/|~|file:|https?:|git\+)/.test(spec)) return false;
+  return !isUnpinnedRunnerPackage(spec) && typeof mcp.integrity === "string" && mcp.integrity.length > 0;
+}
+
+export type AutoConnectDecision = { connect: boolean; reason: string; refusedExplicit?: boolean };
+
+/**
+ * sf4: should this MCP entry connect (= spawn / dial) at startup?
+ *  - `autoConnect: false`                          -> never.
+ *  - pinned registry package (exact version + integrity) -> yes (default true).
+ *  - unpinned registry package via npx/pnpm dlx/...   -> NO, even with `autoConnect: true` (refused, warned):
+ *    pin it with `knowhow mcp install` first. Connect on demand with the connectMcpServer tool.
+ *  - any other entry (own command, URL)             -> only with an explicit `autoConnect: true`.
+ */
+export function decideAutoConnect(mcp: McpLike): AutoConnectDecision {
+  if (mcp.autoConnect === false) return { connect: false, reason: "autoConnect: false" };
+  if (isPinnedMcp(mcp)) return { connect: true, reason: "pinned (exact version + integrity)" };
+  const spec = getRunnerPackageSpec(mcp);
+  const registryRunner = !!spec && !/^(\.|\/|~|file:|https?:|git\+)/.test(spec);
+  if (registryRunner) {
+    return {
+      connect: false,
+      reason: mcp.autoConnect === true
+        ? "autoConnect: true refused: package is not pinned to an exact version with integrity (run `knowhow mcp install`)"
+        : "not pinned (autoConnect defaults to false for unpinned MCP packages)",
+      refusedExplicit: mcp.autoConnect === true,
+    };
+  }
+  if (mcp.autoConnect === true) return { connect: true, reason: "explicit autoConnect: true" };
+  return { connect: false, reason: "autoConnect defaults to false unless the entry is pinned or sets autoConnect: true" };
 }
 
 /** Test helper. */

@@ -1,6 +1,14 @@
 {
   "name": "@tyvm/knowhow-module-voice-control",
   "version": "0.0.1",
+  "knowhow": {
+    "capabilities": {
+      "shell": true,
+      "network": true,
+      "filesOutsideProject": true,
+      "secrets": false
+    }
+  },
   "description": "Interactive voice-agent transport and terminal prototype for Knowhow",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",

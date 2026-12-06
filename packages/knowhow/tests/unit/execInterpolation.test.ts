@@ -18,7 +18,15 @@ const FIXED_FILES = [
   "services/MediaProcessorService.ts",
   "services/conversion/ConversionService.ts",
   "dataset/diffs/generate.ts",
+  // sf4: argv-only now (see utils/lintCommand.ts); the file name is never part of a shell string.
+  "agents/tools/lintFile.ts",
+  "plugins/LinterPlugin.ts",
+  "plugins/tmux.ts",
+  "commands/hash.ts",
 ];
+
+/** sf4: these must not run anything through a shell string at all. */
+const NO_SHELL_FILES = ["agents/tools/lintFile.ts", "plugins/LinterPlugin.ts", "plugins/tmux.ts", "commands/hash.ts"];
 
 /**
  * Intentional shell features (documented in sf3-cli.md): the user/config explicitly supplies a shell
@@ -28,9 +36,7 @@ const INTENTIONAL_SHELL = new Set([
   "chat/modules/ShellCommandModule.ts", // user typed `!cmd` in chat
   "plugins/exec.ts", // exec plugin: user/agent shell tool
   "agents/tools/execCommand.ts", // agent shell tool (sandbox/consent gated)
-  "plugins/LinterPlugin.ts", // config-supplied lint command
   "services/AppPublish.ts", // config-supplied publish command
-  "commands/hash.ts", // --run is the user's own command
   "microphone.ts", // user-configured mic command ($1 validated)
 ]);
 
@@ -58,6 +64,12 @@ describe("CLI-3: no interpolated shell strings", () => {
     expect(code).not.toMatch(SHELL_TEMPLATE_CALL);
     // and no `execSync(variable)` style calls built elsewhere in these files
     expect(code).not.toMatch(/\b(?:execSync|execAsync|exec)\(\s*[a-zA-Z_]\w*\s*[,)]/);
+  });
+
+  it.each(NO_SHELL_FILES)("%s has no shell:true / execCommand / execSync / execAsync", (rel) => {
+    const code = stripComments(fs.readFileSync(path.join(SRC, rel), "utf8"));
+    expect(code).not.toMatch(/shell:\s*true/);
+    expect(code).not.toMatch(/\b(?:execCommand|execSync|execAsync|exec)\(/);
   });
 
   it("no source file outside the documented intentional-shell list interpolates into a shell exec", () => {

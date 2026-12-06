@@ -201,8 +201,8 @@ export function addHistoryCommand(program: Command): void {
               truncated: scan.truncated,
               findings: scan.findings,
               compacted: compacted ? { applied: compacted.applied, refused: compacted.refused, commitsBefore: compacted.commitsBefore } : undefined,
-              workingSets: cleanup.map(({ localTaskId, remoteTaskId, status, deletedSnapshots, error, stillInFiles }) => ({
-                localTaskId, remoteTaskId, status, deletedSnapshots, error, stillInFiles,
+              workingSets: cleanup.map(({ localTaskId, remoteTaskId, status, deletedSnapshots, versionsDeleted, graceWindow, error, stillInFiles }) => ({
+                localTaskId, remoteTaskId, status, deletedSnapshots, versionsDeleted, graceWindow, error, stillInFiles,
               })),
             },
             null,
@@ -237,7 +237,7 @@ export function addHistoryCommand(program: Command): void {
         console.log("\nPushed working sets of affected tasks:");
         for (const w of cleanup) {
           const label =
-            w.status === "deleted" ? `✓ deleted remote working set${w.deletedSnapshots != null ? ` (${w.deletedSnapshots} snapshot(s))` : ""}`
+            w.status === "deleted" ? `✓ ${w.graceWindow ? "deleted remote working set" : "purged remote working set"}${w.deletedSnapshots != null ? ` (${w.deletedSnapshots} snapshot(s)${w.versionsDeleted ? `, ${w.versionsDeleted} stored version(s)` : ""})` : ""}${w.graceWindow ? " - this server has no immediate purge: stored copies are removed after its ~60 min grace window (upgrade the backend, then re-run)" : ""}`
             : w.status === "dry-run" ? "• would delete the remote working set (--apply)"
             : w.status === "skipped-not-synced" ? "- not synced to a remote task: nothing pushed"
             : `! ${w.error}`;

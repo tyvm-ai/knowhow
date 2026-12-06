@@ -1,6 +1,15 @@
 import * as fs from "fs";
 import * as path from "path";
+import * as crypto from "crypto";
 import { moduleSpecName } from "./npmSpec";
+import {
+  ALL_CAPABILITIES,
+  CapabilityDiff,
+  ModuleCapabilities,
+  diffCapabilities,
+  normalizeCapabilities,
+  readModuleCapabilities,
+} from "./capabilities";
 
 /**
  * SECURITY (CLI-3): module pin + integrity lock.
@@ -14,9 +23,15 @@ import { moduleSpecName } from "./npmSpec";
  * upgraded or re-resolved behind our back) skips the module with a warning;
  * `knowhow modules trust <name>` is the explicit re-approval path.
  *
- * Limits (documented in the report): this detects replaced/re-resolved
- * packages, not edits made to files inside node_modules after install, and it
- * covers the module package itself, not its transitive dependencies.
+ * sf4 additions:
+ *  - the approved capability set (see capabilities.ts) is recorded; an installed module that declares MORE
+ *    than was approved is refused until `knowhow modules trust <name>` (which prints the diff);
+ *  - the sha256 of the module's own lockfile (npm-shrinkwrap.json / package-lock.json, the one `npm ci` installs its
+ *    transitive deps from) is recorded and re-checked on load;
+ *  - the lock is STRICT by default: a module with no entry is not loaded (opt out: KNOWHOW_MODULES_LOCK=warn).
+ *
+ * Limits: this detects replaced/re-resolved packages and capability growth, not edits made to files inside
+ * node_modules after install, and capability declarations are consent/audit, not a sandbox.
  */
 
 export const MODULES_LOCK_FILE = "modules.lock.json";
@@ -28,6 +43,12 @@ export interface ModuleLockEntry {
   lockedAt: string;
   /** "install" = recorded by knowhow install/update, "trust" = explicit approval, "first-load" = legacy adoption. */
   source: "install" | "trust" | "first-load";
+  /** Approved capabilities. Absent (entries from before sf4) = everything. */
+  capabilities?: ModuleCapabilities;
+  /** Whether the module's package.json declared capabilities when approved. */
+  capabilitiesDeclared?: boolean;
+  /** sha256 (hex) of the module's own lockfile; absent when the package ships none. */
+  lockfileHash?: string;
 }
 
 export interface ModulesLock {
@@ -38,6 +59,24 @@ export interface ModulesLock {
 export interface InstalledModuleInfo {
   version: string;
   integrity?: string;
+  capabilities: ModuleCapabilities;
+  capabilitiesDeclared: boolean;
+  lockfileHash?: string;
+}
+
+/** Lockfiles a published package can ship, in the order npm prefers them. */
+export const MODULE_LOCKFILES = ["npm-shrinkwrap.json", "package-lock.json"];
+
+/** sha256 of the module's own lockfile (the one its transitive deps are installed from), if any. */
+export function hashModuleLockfile(moduleDir: string): string | undefined {
+  for (const f of MODULE_LOCKFILES) {
+    try {
+      return crypto.createHash("sha256").update(fs.readFileSync(path.join(moduleDir, f))).digest("hex");
+    } catch {
+      // try next
+    }
+  }
+  return undefined;
 }
 
 export function lockPathFor(knowhowDir: string): string {
@@ -87,7 +126,15 @@ export function readInstalledModuleInfo(knowhowDir: string, name: string): Insta
   } catch {
     // no package-lock.json
   }
-  return { version, integrity };
+  const moduleDir = path.join(knowhowDir, "node_modules", name);
+  const decl = readModuleCapabilities(moduleDir);
+  return {
+    version,
+    integrity,
+    capabilities: decl.capabilities,
+    capabilitiesDeclared: decl.declared,
+    lockfileHash: hashModuleLockfile(moduleDir),
+  };
 }
 
 /** Record the currently installed version/integrity of `spec`'s package as approved. */
@@ -105,10 +152,23 @@ export function recordModuleLock(
     ...(info.integrity ? { integrity: info.integrity } : {}),
     lockedAt: new Date().toISOString(),
     source,
+    capabilities: info.capabilities,
+    capabilitiesDeclared: info.capabilitiesDeclared,
+    ...(info.lockfileHash ? { lockfileHash: info.lockfileHash } : {}),
   };
   lock.modules[name] = entry;
   writeModulesLock(knowhowDir, lock);
   return entry;
+}
+
+/** Capabilities the installed package declares MORE than the recorded approval (undefined = no previous approval, or no growth). */
+export function capabilityGrowth(knowhowDir: string, name: string): CapabilityDiff | undefined {
+  const prev = readModulesLock(knowhowDir).modules[name];
+  const installed = readInstalledModuleInfo(knowhowDir, name);
+  if (!prev || !installed) return undefined;
+  const approved = prev.capabilities ? normalizeCapabilities(prev.capabilities) : { ...ALL_CAPABILITIES };
+  const diff = diffCapabilities(approved, installed.capabilities);
+  return diff.grows ? diff : undefined;
 }
 
 export type ModuleVerifyStatus =
@@ -119,13 +179,19 @@ export type ModuleVerifyStatus =
   /** Managed location but no lock entry yet (installed before locks existed). */
   | "unlocked"
   /** Lock exists and the installed package differs from it. */
-  | "mismatch";
+  | "mismatch"
+  /** The installed module declares a capability that was not approved. Refused until `trust`. */
+  | "capability-growth";
 
 export interface ModuleVerifyResult {
   status: ModuleVerifyStatus;
   knowhowDir?: string;
   name?: string;
   reason?: string;
+  /** For "capability-growth" (and informational on "verified" when narrowed). */
+  diff?: CapabilityDiff;
+  /** "verified" but the lock should be refreshed (capabilities narrowed / lockfile hash first seen). */
+  refresh?: boolean;
 }
 
 /**
@@ -169,13 +235,42 @@ export function verifyModuleLock(modulePath: string, resolvedPath: string): Modu
         : `no integrity found in package-lock.json for ${installed.version} (approved value cannot be verified)`,
     };
   }
-  return { status: "verified", knowhowDir, name };
+  // transitive dependencies: the module's own lockfile must be the one that was approved
+  if (entry.lockfileHash && installed.lockfileHash !== entry.lockfileHash) {
+    return {
+      status: "mismatch",
+      knowhowDir,
+      name,
+      reason: installed.lockfileHash
+        ? "the module's lockfile (transitive dependencies) changed since it was approved"
+        : "the module's lockfile (transitive dependencies) is missing but one was approved",
+    };
+  }
+  // capabilities: entries from before sf4 have none recorded = everything
+  const approved = entry.capabilities ? normalizeCapabilities(entry.capabilities) : { ...ALL_CAPABILITIES };
+  const diff = diffCapabilities(approved, installed.capabilities);
+  if (diff.grows) {
+    return {
+      status: "capability-growth",
+      knowhowDir,
+      name,
+      diff,
+      reason: `now declares more than was approved: ${diff.added.map((a) => `+ ${a}`).join(", ")}`,
+    };
+  }
+  const refresh =
+    diff.removed.length > 0 ||
+    entry.capabilities === undefined ||
+    (!entry.lockfileHash && !!installed.lockfileHash);
+  return { status: "verified", knowhowDir, name, diff, refresh };
 }
 
 /**
- * KNOWHOW_MODULES_LOCK=strict  → modules without a lock entry are NOT loaded.
- * default (compat)             → a warning is printed and the module is locked after its first successful load.
+ * sf4: STRICT by default - a module with no lock entry is NOT loaded (install it with `knowhow modules install`, or
+ * approve it with `knowhow modules trust <name>`).
+ * Opt out (legacy behaviour: warn, then lock on first load): KNOWHOW_MODULES_LOCK=warn.
+ * `KNOWHOW_MODULES_LOCK=strict` is still accepted and is the same as the default.
  */
 export function isStrictModuleLock(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (env.KNOWHOW_MODULES_LOCK || "").toLowerCase() === "strict";
+  return (env.KNOWHOW_MODULES_LOCK || "").toLowerCase() !== "warn";
 }

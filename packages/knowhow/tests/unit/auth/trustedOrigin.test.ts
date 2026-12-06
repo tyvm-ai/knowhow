@@ -1,13 +1,14 @@
 import {
   assertTrustedLoginUrl,
-  deriveFrontendOrigin,
   getTrustedLoginOrigins,
+  normalizeTrustedList,
+  normalizeTrustedOrigin,
   UntrustedLoginUrlError,
 } from "../../../src/auth/trustedOrigin";
 
 const PROD_API = "https://api.knowhow.tyvm.ai";
 const DEV_API = "https://api.dev.knowhow.tyvm.ai";
-const NO_ENV = { frontendUrl: undefined };
+const NO_ENV = { trustedFrontendOrigins: [] as string[] };
 
 describe("assertTrustedLoginUrl (CLI-7)", () => {
   it("accepts the derived prod / dev frontend origins", () => {
@@ -25,8 +26,8 @@ describe("assertTrustedLoginUrl (CLI-7)", () => {
     ).not.toThrow();
   });
 
-  it("accepts KNOWHOW_FRONTEND_URL for self-hosted setups", () => {
-    const opts = { frontendUrl: "https://web.corp.example/" };
+  it("accepts an origin on the explicit trustedFrontendOrigins list (self-hosted)", () => {
+    const opts = { trustedFrontendOrigins: ["https://web.corp.example/some/path"] };
     expect(() =>
       assertTrustedLoginUrl("https://web.corp.example/cli/x", "https://api-internal.corp.example", opts)
     ).not.toThrow();
@@ -82,11 +83,52 @@ describe("assertTrustedLoginUrl (CLI-7)", () => {
     });
   });
 
-  it("derives trusted origins", () => {
-    expect(deriveFrontendOrigin(PROD_API)).toBe("https://knowhow.tyvm.ai");
-    expect(deriveFrontendOrigin("https://example.com")).toBeUndefined();
+  it("official APIs map to their fixed frontend; nothing is derived from the URL", () => {
     expect(getTrustedLoginOrigins(PROD_API, NO_ENV).sort()).toEqual(
       ["https://api.knowhow.tyvm.ai", "https://knowhow.tyvm.ai"].sort()
     );
+    // sf4: api.<host> -> <host> is no longer inferred for arbitrary hosts.
+    expect(getTrustedLoginOrigins("https://api.corp.example", NO_ENV)).toEqual(["https://api.corp.example"]);
+    expect(() =>
+      assertTrustedLoginUrl("https://corp.example/cli/x", "https://api.corp.example", NO_ENV)
+    ).toThrow(UntrustedLoginUrlError);
+  });
+
+  it("does not read KNOWHOW_FRONTEND_URL any more", () => {
+    const prev = process.env.KNOWHOW_FRONTEND_URL;
+    process.env.KNOWHOW_FRONTEND_URL = "https://evil.example";
+    try {
+      expect(() =>
+        assertTrustedLoginUrl("https://evil.example/cli/x", "https://api.corp.example", NO_ENV)
+      ).toThrow(UntrustedLoginUrlError);
+    } finally {
+      if (prev === undefined) delete process.env.KNOWHOW_FRONTEND_URL;
+      else process.env.KNOWHOW_FRONTEND_URL = prev;
+    }
+  });
+
+  it("rejects an origin that is not on the list", () => {
+    expect(() =>
+      assertTrustedLoginUrl("https://other.corp.example/cli/x", "https://api.corp.example", {
+        trustedFrontendOrigins: ["https://web.corp.example"],
+      })
+    ).toThrow(UntrustedLoginUrlError);
+  });
+
+  describe("normalizeTrustedOrigin", () => {
+    it("strips path/query and keeps scheme+host+port", () => {
+      expect(normalizeTrustedOrigin(" https://Web.Corp.example:8443/a/b?x=1#h ")).toBe("https://web.corp.example:8443");
+    });
+    it.each(["web.corp.example", "https://user:pw@web.corp.example", "http://web.corp.example", "ftp://x.example", "", 5, null])(
+      "drops unusable entry %j",
+      (v) => expect(normalizeTrustedOrigin(v as any)).toBeUndefined()
+    );
+    it("allows http only for loopback and de-duplicates", () => {
+      expect(normalizeTrustedList(["http://localhost:3000/x", "http://localhost:3000", "https://a.example", "bad"])).toEqual([
+        "http://localhost:3000",
+        "https://a.example",
+      ]);
+      expect(normalizeTrustedList("nope")).toEqual([]);
+    });
   });
 });

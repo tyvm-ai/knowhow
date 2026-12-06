@@ -127,3 +127,77 @@ export async function khFsWrite(
   }
   return { path: toRelative(root, abs), bytes: Buffer.byteLength(args.content), created: !dst };
 }
+
+const MAX_RANGE = 4 * 1024 * 1024;
+const RANGE_MIME: Record<string, string> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  ogv: "video/ogg",
+};
+
+export function rangeMimeFor(file: string) {
+  return RANGE_MIME[path.extname(file).slice(1).toLowerCase()];
+}
+
+async function statRegular(root: string, p: unknown) {
+  const abs = confinePath(root, p);
+  if (abs === root || touchesGitDir(root, abs)) {
+    throw new TypedToolError("forbidden_path", "path must be a file inside the root and outside .git");
+  }
+  let st: fs.Stats;
+  try {
+    st = await fs.promises.stat(abs);
+  } catch (e: any) {
+    throw new TypedToolError("read_failed", e?.code === "ENOENT" ? `not found: ${String(p)}` : e?.message ?? String(e));
+  }
+  if (!st.isFile()) throw new TypedToolError("not_a_file", `not a regular file: ${String(p)}`);
+  return { abs, st };
+}
+
+/** kh_fs_stat: size / mtime / video mime of a regular file inside the root. No shell. */
+export async function khFsStat(args: { path: string }, rootArg?: string) {
+  const root = resolveRoot(rootArg);
+  const { abs, st } = await statRegular(root, args.path);
+  return {
+    path: toRelative(root, abs),
+    size: st.size,
+    mtimeMs: Math.floor(st.mtimeMs),
+    mime: rangeMimeFor(abs) ?? "application/octet-stream",
+  };
+}
+
+/** kh_fs_read_range: binary-safe ranged read (base64, <= 4 MB per call) for streaming media. */
+export async function khFsReadRange(
+  args: { path: string; offset: number; length: number },
+  rootArg?: string
+) {
+  const root = resolveRoot(rootArg);
+  const offset = Number(args.offset);
+  const length = Number(args.length);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new TypedToolError("bad_args", "offset must be a non-negative integer");
+  if (!Number.isSafeInteger(length) || length < 1) throw new TypedToolError("bad_args", "length must be a positive integer");
+  const { abs, st } = await statRegular(root, args.path);
+  const mime = rangeMimeFor(abs);
+  if (!mime) throw new TypedToolError("unsupported_type", "only video files (mp4, m4v, mov, webm, ogv) can be range-read");
+  if (offset >= st.size) {
+    return { path: toRelative(root, abs), size: st.size, offset, length: 0, mime, data: "" };
+  }
+  const want = Math.min(length, MAX_RANGE, st.size - offset);
+  const fh = await fs.promises.open(abs, "r");
+  try {
+    const buf = Buffer.alloc(want);
+    const { bytesRead } = await fh.read(buf, 0, want, offset);
+    return {
+      path: toRelative(root, abs),
+      size: st.size,
+      offset,
+      length: bytesRead,
+      mime,
+      data: buf.subarray(0, bytesRead).toString("base64"),
+    };
+  } finally {
+    await fh.close();
+  }
+}

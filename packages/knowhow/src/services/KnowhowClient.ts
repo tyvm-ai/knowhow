@@ -6,7 +6,7 @@ import { getConfigSync } from "../config";
 import { exchangeAvailablePublicKeyJwt, storeJwt } from "../auth/keyAuth";
 import { keyPairExists } from "../auth/keyManager";
 import { getOrgIdForApi } from "../auth/environmentAuth";
-import { loadJwtFromDisk } from "../auth/jwtStore";
+import { tryLoadJwtForApiSync } from "../auth/jwtStore";
 import { getActiveRemoteSync } from "../remotes";
 import { Message } from "../clients/types";
 import { getDefaultRedactor } from "./secrets/Redactor";
@@ -474,15 +474,65 @@ export interface GitCredentialResponse {
   expiresAt: string | null;
 }
 
+/**
+ * Process-wide cache of the newest JWT minted per API URL. Every `new KnowhowSimpleClient()` (there are dozens of
+ * call sites) shares it, so a process whose vault is locked (storeJwt fails) still mints at most once per token
+ * lifetime instead of once per client instance.
+ */
+const processJwtCache = new Map<string, string>();
+/** In-flight mint per API URL, shared by every client instance so concurrent renewals mint once. */
+const inflightJwtMints = new Map<string, Promise<string>>();
+
+function jwtExpiryMs(jwt: string): number | undefined {
+  try {
+    const payload = JSON.parse(Buffer.from(jwt.split(".")[1], "base64url").toString("utf8"));
+    return typeof payload.exp === "number" ? payload.exp * 1000 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when the token is missing or expires within `marginMs`. Tokens without a readable `exp` count as fresh. */
+export function jwtExpiresWithin(jwt: string, marginMs = 5 * 60 * 1000): boolean {
+  if (!jwt) return true;
+  const exp = jwtExpiryMs(jwt);
+  return exp !== undefined && exp - Date.now() < marginMs;
+}
+
+/** Test hook. */
+export function clearProcessJwtCacheForTests() {
+  processJwtCache.clear();
+  inflightJwtMints.clear();
+}
+
+/**
+ * A usable token that another client in this process, or another knowhow process (via the shared vault), already
+ * obtained and that differs from `current`. Renewal reuses it instead of minting a new one.
+ */
+function findSharedFreshJwt(apiUrl: string, current: string): string | undefined {
+  const candidates = [processJwtCache.get(apiUrl), tryLoadJwtForApiSync(apiUrl)];
+  let best: string | undefined;
+  for (const candidate of candidates) {
+    if (!candidate || candidate === current || jwtExpiresWithin(candidate)) continue;
+    if (!best || (jwtExpiryMs(candidate) ?? Infinity) > (jwtExpiryMs(best) ?? Infinity)) best = candidate;
+  }
+  return best;
+}
+
 export function loadKnowhowJwt(apiUrl: string = KNOWHOW_API_URL): string {
   // Check env var first — this is how cloud workers/CI runners get auth
   // (injected via KNOWHOW_JWT env var in the runner's .env file by GithubRunnerService).
-  // This avoids depending on a potentially stale .knowhow/.jwt file from the snapshot.
+  // Otherwise the login token comes from the secrets vault (vault://knowhow/JWT_<REMOTE>); this read never
+  // prompts, so it returns "" while the group is still locked (chat/worker unlock it at startup).
   if (process.env.KNOWHOW_JWT) {
     return process.env.KNOWHOW_JWT;
   }
 
-  return loadJwtFromDisk(apiUrl);
+  const stored = tryLoadJwtForApiSync(apiUrl);
+  const cached = processJwtCache.get(apiUrl);
+  // Prefer the in-process token when the vault is locked/empty or holds an older (expiring) one.
+  if (cached && !jwtExpiresWithin(cached) && (!stored || jwtExpiresWithin(stored))) return cached;
+  return stored;
 }
 
 export const KNOWHOW_API_URL = getActiveRemoteSync().apiUrl;
@@ -505,6 +555,21 @@ export function normalizeOrgFilePath(filePath: string): string {
   const folder = lastSlash >= 0 ? filePath.substring(0, lastSlash + 1) : "/";
   const fileName = lastSlash >= 0 ? filePath.substring(lastSlash + 1) : filePath;
   return normalizeOrgFolderPath(folder) + fileName;
+}
+
+/** Per-task result of an immediate working-set purge (single and bulk endpoints). */
+export interface WorkingSetPurgeResult {
+  taskId: string;
+  /** "purged" | "notFound" | "error" (some stored objects could not be deleted: retry) */
+  status?: "purged" | "notFound" | "error";
+  deletedSnapshots?: number;
+  deletedBundles?: number;
+  objectsDeleted?: number;
+  versionsDeleted?: number;
+  retainedTombstones?: number;
+  sharedBundlesRetained?: number;
+  failures?: number;
+  error?: string;
 }
 
 @TraceAll()
@@ -534,7 +599,7 @@ export class KnowhowSimpleClient {
   private jwt: string;
 
   /**
-   * Reload the JWT from disk (useful after login refreshes the token).
+   * Reload the JWT from the vault (useful after login refreshes the token).
    */
   refreshJwt() {
     const freshJwt = loadKnowhowJwt(this.baseUrl);
@@ -551,19 +616,22 @@ export class KnowhowSimpleClient {
   }
 
   private jwtExpiresSoon(): boolean {
-    if (!this.jwt) return true;
-    try {
-      const payload = JSON.parse(Buffer.from(this.jwt.split(".")[1], "base64url").toString("utf8"));
-      return typeof payload.exp === "number" && payload.exp * 1000 - Date.now() < 5 * 60 * 1000;
-    } catch {
-      return false;
-    }
+    return jwtExpiresWithin(this.jwt);
   }
 
   private async renewJwt(force = false): Promise<void> {
     if (!this.canRefreshJwt) return;
     if (!force && !this.jwtExpiresSoon()) return;
     if (this.refreshPromise) return this.refreshPromise;
+
+    // Another client in this process, or another knowhow process (shared vault), may already hold a newer token:
+    // reuse it rather than minting one (each mint costs 2 rate-limited challenge/authenticate calls).
+    const shared = findSharedFreshJwt(this.baseUrl, this.jwt);
+    if (shared) {
+      this.setJwt(shared);
+      this.jwtValidated = false;
+      return;
+    }
 
     this.refreshPromise = (async () => {
       const config = getConfigSync();
@@ -573,8 +641,24 @@ export class KnowhowSimpleClient {
         throw new Error("JWT expired and the CLI identity is unavailable. Please run `knowhow login` again.");
       }
       try {
-        const freshJwt = await exchangeAvailablePublicKeyJwt(orgId, this.baseUrl, identityPath);
-        storeJwt(freshJwt, this.baseUrl);
+        let mint = inflightJwtMints.get(this.baseUrl);
+        if (!mint) {
+          const baseUrl = this.baseUrl;
+          mint = (async () => {
+            const minted = await exchangeAvailablePublicKeyJwt(orgId, baseUrl, identityPath);
+            processJwtCache.set(baseUrl, minted);
+            // Persisting is best-effort: with a locked vault and no TTY (unattended workers) the identity itself is
+            // the durable credential, so the renewed token stays in memory (processJwtCache) only.
+            try {
+              await storeJwt(minted, baseUrl);
+            } catch {
+              // keep the token in memory only
+            }
+            return minted;
+          })().finally(() => inflightJwtMints.delete(baseUrl));
+          inflightJwtMints.set(baseUrl, mint);
+        }
+        const freshJwt = await mint;
         this.setJwt(freshJwt);
         this.jwtValidated = true;
       } catch (error) {
@@ -593,7 +677,9 @@ export class KnowhowSimpleClient {
     await this.renewJwt();
 
     if (!this.jwt) {
-      throw new Error("No JWT found. Please login first.");
+      throw new Error(
+        "No JWT found. Run `knowhow login` (a locked vault is unlocked automatically when knowhow starts in a terminal)."
+      );
     }
 
     if (!this.jwtValidated) {
@@ -618,7 +704,9 @@ export class KnowhowSimpleClient {
 
   async me() {
     if (!this.jwt) {
-      throw new Error("No JWT found. Please login first.");
+      throw new Error(
+        "No JWT found. Run `knowhow login` (a locked vault is unlocked automatically when knowhow starts in a terminal)."
+      );
     }
 
     return http.get(`${this.baseUrl}/api/users/me`, {
@@ -1712,11 +1800,40 @@ export class KnowhowSimpleClient {
   /**
    * Delete a task's pushed working set (snapshots + stored bundles). Task owner or
    * org admin. Idempotent on the server side for tasks that have none.
+   *
+   * Default is `purge=immediate`: no grace period, every stored object version is deleted
+   * synchronously and the response carries counts (`status`, `objectsDeleted`, ...).
+   * Pass `{ purge: "none" }` for the plain delete (60 min grace). Servers that predate the
+   * purge ignore the query param and answer in the old shape ({ taskId, deletedSnapshots }
+   * without `status`): callers can use that to tell the grace window applied.
    */
-  async deleteTaskWorkingSet(taskId: string) {
+  async deleteTaskWorkingSet(taskId: string, opts: { purge?: "immediate" | "none" } = {}) {
     await this.checkJwt();
-    const res = await http.delete<{ taskId?: string; deletedSnapshots?: number }>(
+    const purge = opts.purge ?? "immediate";
+    const res = await http.delete<WorkingSetPurgeResult & { deletedSnapshots?: number }>(
       `${this.baseUrl}/api/task-workspaces/${encodeURIComponent(taskId)}/working-set`,
+      { headers: this.headers, ...(purge === "immediate" ? { params: { purge: "immediate" } } : {}) }
+    );
+    return res.data;
+  }
+
+  /**
+   * Bulk immediate purge: POST /api/task-workspaces/working-sets/purge. At most 100 task ids per
+   * call (the server rejects more), `reason` is required and stored in the audit row. Members can
+   * only purge their own tasks; a task the caller cannot see comes back as status "notFound".
+   * A per-task failure is not an HTTP error: check `results[].status`.
+   */
+  async purgeTaskWorkingSets(req: {
+    taskIds?: string[];
+    from?: string;
+    to?: string;
+    all?: boolean;
+    reason: string;
+  }) {
+    await this.checkJwt();
+    const res = await http.post<{ results: WorkingSetPurgeResult[]; truncated: boolean }>(
+      `${this.baseUrl}/api/task-workspaces/working-sets/purge`,
+      req,
       { headers: this.headers }
     );
     return res.data;

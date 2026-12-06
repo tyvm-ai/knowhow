@@ -1,3 +1,6 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { includedTools } from "../agents/tools/list";
 import * as allTools from "../agents/tools";
 import { LazyToolsService, services, MinimalToolsService, TracingService } from "../services";
@@ -6,6 +9,16 @@ import { ModulesService } from "../services/modules";
 import { getConfig, getConfigSync } from "../config";
 import { authenticateWithKey } from "../auth/keyAuth";
 import { getOrgIdForApi } from "../auth/environmentAuth";
+import { jwtExpiresWithin, loadKnowhowJwt } from "../services/KnowhowClient";
+
+/** ~/.knowhow/knowhow.json, parsed without the warnings getGlobalConfig() prints (already shown by cli.ts). */
+function readGlobalConfigQuiet(): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(os.homedir(), ".knowhow", "knowhow.json"), "utf8"));
+  } catch {
+    return {};
+  }
+}
 
 /**
  * Shared service setup used by commands that need full services (chat, agent, worker, etc.)
@@ -25,6 +38,16 @@ export async function setupServices() {
     Extensions,
     Secrets,
   } = services();
+
+  // Prompt once for the vault passphrase(s) the config needs (login JWT, AI providers, MCPs) before anything reads
+  // them; children (MCP servers, workers) inherit the unlock through KNOWHOW_SECRETS_SESSION.
+  // Modules register vault passphrase sources (e.g. the OS keychain) first, so keychain-backed groups unlock
+  // without a prompt. register() is idempotent (cli.ts may already have run it).
+  const modulesService = new ModulesService();
+  await modulesService.registerModulesFromConfig({ Secrets, Extensions, Events });
+  const { unlockDefaultGroups } = await import("../services/secrets/sessionUnlock");
+  // Both configs: provider apiKeys / MCP env usually reference vault://ai/... from ~/.knowhow/knowhow.json.
+  await unlockDefaultGroups({ config: { local: getConfigSync(), global: readGlobalConfigQuiet() } });
 
   await Plugins.refreshConfiguredState();
   // cli uses LazyTools to keep context slim
@@ -78,7 +101,9 @@ export async function setupServices() {
     const startupApiUrl = process.env.KNOWHOW_API_URL || "https://api.knowhow.tyvm.ai";
     // orgId is stored per remote after `knowhow login` (top-level orgId is legacy).
     const startupOrgId = getOrgIdForApi(startupConfig, startupApiUrl);
-    if (startupOrgId && !process.env.KNOWHOW_JWT) {
+    // A stored, still-valid login JWT (vault or another process) is reused: no rate-limited mint at every start.
+    const storedJwt = loadKnowhowJwt(startupApiUrl);
+    if (startupOrgId && !process.env.KNOWHOW_JWT && jwtExpiresWithin(storedJwt, 30 * 60 * 1000)) {
       const refreshed = await authenticateWithKey(
         startupOrgId,
         startupApiUrl,
@@ -96,12 +121,6 @@ export async function setupServices() {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`⚠ Could not renew the Knowhow session before startup: ${message}`);
   }
-
-  // Let modules register credential providers / vault passphrase sources
-  // (register() phase only) before MCP env and model-provider apiKey
-  // references are resolved below.
-  const modulesService = new ModulesService();
-  await modulesService.registerModulesFromConfig({ Secrets, Extensions, Events });
 
   console.log("🔌 Connecting to MCP...");
   try {

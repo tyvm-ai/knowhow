@@ -1,15 +1,23 @@
 import { getConfig } from "../../config";
-import { execCommand } from ".";
+import { execFileAsync } from "../../utils/execFileAsync";
+import { buildLintInvocation } from "../../utils/lintCommand";
+
+/**
+ * Run the configured lint command for a file. SECURITY (sf4): the file name is passed as an argument
+ * (`sh -c <template> sh <file>` / argv), never spliced into a shell string, so a hostile file name is data.
+ */
 export async function lintFile(filePath: string) {
   const config = await getConfig();
   const extension = filePath.split(".").pop();
-  let lintResult = "";
   if (config.lintCommands && config.lintCommands[extension]) {
-    let lintCommand = config.lintCommands[extension];
-    if (lintCommand.includes("$1")) {
-      lintCommand = lintCommand.replace("$1", filePath);
+    const inv = buildLintInvocation(config.lintCommands[extension], filePath);
+    let lintResult = "";
+    try {
+      const { stdout, stderr } = await execFileAsync(inv.file, inv.args, { cwd: process.cwd() });
+      lintResult = `${stdout || ""}${stderr || ""}`;
+    } catch (e: any) {
+      lintResult = `${e?.stdout || ""}${e?.stderr || ""}` || String(e?.message ?? e);
     }
-    lintResult = await execCommand(`${lintCommand}`, -1);
     if (lintResult) {
       console.log("Lint Result:", lintResult);
     }

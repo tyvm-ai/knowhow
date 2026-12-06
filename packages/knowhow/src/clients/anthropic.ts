@@ -6,6 +6,7 @@ import { AnthropicTextPricing, AnthropicModels, getModelInfo, promptCacheTtl } f
 import { ContextLimits } from "./contextLimits";
 import { ModelModality } from "./types";
 import { Models } from "../types";
+
 import {
   GenericClient,
   CompletionOptions,
@@ -23,6 +24,24 @@ import {
   VideoGenerationOptions,
   VideoGenerationResponse,
 } from "./types";
+
+/**
+ * Thrown when the model responded but spent its whole output budget on
+ * thinking (stop_reason: max_tokens) without emitting text or tool use.
+ * The model is reachable and working, just budget-starved.
+ */
+export class OutputBudgetExhaustedError extends Error {
+  readonly stopReason: string;
+  readonly maxTokens: number;
+  constructor(stopReason: string, maxTokens: number) {
+    super(
+      `Anthropic returned no text or tool use (stop_reason: ${stopReason}, max_tokens: ${maxTokens}). Increase max_tokens or reduce reasoning effort.`
+    );
+    this.name = "OutputBudgetExhaustedError";
+    this.stopReason = stopReason;
+    this.maxTokens = maxTokens;
+  }
+}
 
 type MessageParam = Anthropic.MessageParam;
 type Usage = Anthropic.Usage;
@@ -715,6 +734,9 @@ export class GenericAnthropicClient implements GenericClient {
         );
         if (actionable) break;
         if (response.stop_reason !== "max_tokens" || attempt > 0) {
+          if (response.stop_reason === "max_tokens") {
+            throw new OutputBudgetExhaustedError("max_tokens", maxTokens);
+          }
           throw new Error(
             `Anthropic returned no text or tool use (stop_reason: ${response.stop_reason ?? "unknown"}, max_tokens: ${maxTokens}). Increase max_tokens or reduce reasoning effort.`
           );

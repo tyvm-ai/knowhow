@@ -1,5 +1,4 @@
 import { Command } from "commander";
-import path from "path";
 
 const getConfig = jest.fn();
 const updateConfig = jest.fn();
@@ -21,7 +20,7 @@ describe("remote command", () => {
 
   afterEach(() => jest.restoreAllMocks());
 
-  it("adds a named remote with an independent JWT path", async () => {
+  it("adds a named remote with an independent vault JWT ref", async () => {
     const config: any = {
       orgIds: {
         "http://localhost:4000": "org-local",
@@ -42,15 +41,16 @@ describe("remote command", () => {
     expect(config.remotes.dev).toEqual({
       name: "dev",
       apiUrl: "https://api.dev.knowhow.tyvm.ai",
-      jwtPath: ".knowhow/.jwt.dev",
+      jwtRef: "vault://knowhow/JWT_DEV",
     });
     expect(config.orgIds).toBeUndefined();
     expect(config.remotes.local).toEqual({
       name: "local",
       apiUrl: "http://localhost:4000",
-      jwtPath: ".knowhow/.jwt.local",
+      jwtRef: "vault://knowhow/JWT_LOCAL",
       orgId: "org-local",
     });
+    expect(JSON.stringify(config)).not.toContain(".jwt");
   });
 
   it("selects a configured remote for subsequent commands", async () => {
@@ -59,7 +59,7 @@ describe("remote command", () => {
         local: {
           name: "local",
           apiUrl: "http://localhost:4000",
-          jwtPath: ".knowhow/.jwt.local",
+          jwtRef: "vault://knowhow/JWT_LOCAL",
           orgId: "org-local",
         },
       },
@@ -78,19 +78,11 @@ describe("remote command", () => {
     expect(updateConfig).toHaveBeenCalledWith(config);
   });
 
-  it("prints the absolute development JWT path for shell scripts", async () => {
+  it("prints the vault reference (never a path or token) for shell scripts", async () => {
     getConfig.mockResolvedValue({});
 
-    await program.parseAsync([
-      "node",
-      "knowhow",
-      "remotes",
-      "get-jwt-path",
-      "dev",
-    ]);
+    await program.parseAsync(["node", "knowhow", "remotes", "get-jwt-ref", "dev"]);
 
-    expect(console.log).toHaveBeenCalledWith(
-      path.resolve(process.cwd(), ".knowhow/.jwt.dev")
-    );
+    expect(console.log).toHaveBeenCalledWith("vault://knowhow/JWT_DEV");
   });
 });

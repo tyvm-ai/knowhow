@@ -1,5 +1,5 @@
 import { Config } from "../types";
-import { loadJwtFromDisk } from "./jwtStore";
+import { tryLoadJwtForApiSync } from "./jwtStore";
 import { createRemote, findRemoteForApi, registerRemote } from "../remotes";
 
 /** Stable config key for authentication state owned by one API deployment. */
@@ -35,7 +35,7 @@ export function getOrgIdForApi(config: Config, apiUrl: string): string | undefin
   const configured = config.orgIds?.[environmentKey];
   if (configured) return configured;
 
-  const tokenOrgId = getOrgIdFromJwt(loadJwtFromDisk(apiUrl));
+  const tokenOrgId = getOrgIdFromJwt(tryLoadJwtForApiSync(apiUrl));
   if (tokenOrgId) return tokenOrgId;
 
   return config.remotes || (config.orgIds && Object.keys(config.orgIds).length > 0)

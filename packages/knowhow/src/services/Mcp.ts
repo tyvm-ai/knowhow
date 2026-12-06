@@ -8,9 +8,10 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { McpConfig } from "../types";
+import { decideAutoConnect } from "../mcpSecurity";
 import { Tool } from "../clients";
 import { getConfig } from "../config";
-import { loadJwtFromDisk } from "../auth/jwtStore";
+import { sanitizeJwt } from "../auth/jwtStore";
 import { TraceAll } from "../util/Trace";
 import { ToolsService } from "./Tools";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -268,9 +269,16 @@ export class McpService {
             mcp.authorization_token_file,
             (ref) => this.secrets.resolve(ref, { reason: `MCP server '${mcp.name}' token` })
           );
-        } else if (path.basename(mcp.authorization_token_file) === ".jwt") {
-          const apiUrl = process.env.KNOWHOW_API_URL || "https://api.knowhow.tyvm.ai";
-          mcp.authorization_token = loadJwtFromDisk(apiUrl, mcp.authorization_token_file);
+        } else if (/^\.jwt(\.|$)/.test(path.basename(mcp.authorization_token_file))) {
+          // Login JWTs no longer live in files. Cloud workers / CI inject KNOWHOW_JWT; everyone else must
+          // point the MCP at the vault (vault://knowhow/JWT_<REMOTE>), which `knowhow secrets migrate-jwt` does.
+          if (!process.env.KNOWHOW_JWT) {
+            throw new Error(
+              `MCP server '${mcp.name}': authorization_token_file '${mcp.authorization_token_file}' is a legacy JWT file. ` +
+                `Run \`knowhow secrets migrate-jwt --apply\` (rewrites it to a vault:// reference) or set KNOWHOW_JWT.`
+            );
+          }
+          mcp.authorization_token = sanitizeJwt(process.env.KNOWHOW_JWT);
         } else {
           // Enforces 0600 (one-line warning when it was wider)
           mcp.authorization_token = await readTokenFile(mcp.authorization_token_file, async (r) => r);
@@ -337,7 +345,8 @@ export class McpService {
     const results = await Promise.allSettled(
       this.clients.map(async (client, index) => {
         const config = this.config[index];
-        const shouldAutoConnect = config.autoConnect !== false;
+        const decision = decideAutoConnect(config);
+        const shouldAutoConnect = decision.connect;
 
         if (shouldAutoConnect && !this.connected[index]) {
           console.log(`Connecting to MCP server: ${config.name}`);
@@ -363,8 +372,9 @@ export class McpService {
           }
           this.connected[index] = true;
         } else if (!shouldAutoConnect) {
-          console.log(
-            `Skipping auto-connect for MCP server: ${config.name} (autoConnect: false)`
+          const log = decision.refusedExplicit ? console.warn : console.log;
+          log(
+            `Skipping auto-connect for MCP server: ${config.name} (${decision.reason}). Use the connectMcpServer tool to connect on demand.`
           );
         }
       })
@@ -374,7 +384,7 @@ export class McpService {
     const successful = results.filter((r) => r.status === "fulfilled").length;
     // Since we no longer re-throw, count servers that are NOT connected after the attempt
     const failed = this.clients.filter(
-      (_, i) => this.config[i]?.autoConnect !== false && !this.connected[i]
+      (_, i) => decideAutoConnect(this.config[i] ?? {}).connect && !this.connected[i]
     ).length;
     if (failed > 0) {
       console.warn(
@@ -547,7 +557,7 @@ export class McpService {
       return {
         name: config.name,
         connected: this.connected[index] || false,
-        autoConnect: config.autoConnect !== false,
+        autoConnect: decideAutoConnect(config).connect,
         toolCount,
       };
     });

@@ -220,10 +220,10 @@ export class BrowserLoginService {
   }
 
   /**
-   * Securely stores the JWT token to the file system
+   * Stores the JWT token in the secrets vault (never a file)
    */
   private async storeJwt(jwt: string): Promise<void> {
-    storeJwtForApi(jwt, this.baseUrl);
+    await storeJwtForApi(jwt, this.baseUrl);
   }
 
   /**

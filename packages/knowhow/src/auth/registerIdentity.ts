@@ -2,7 +2,7 @@ import path from "path";
 import { getOrCreatePublicKey } from "./keyManager";
 import { registerPublicKey, exchangePublicKeyJwt, storeJwt } from "./keyAuth";
 import { getConfig, updateConfig } from "../config";
-import { getJwtFilePath, loadJwtFromDisk } from "./jwtStore";
+import { jwtRefForApi, loadJwtFromRef, sanitizeJwt } from "./jwtStore";
 import { setOrgIdForApi } from "./environmentAuth";
 
 export interface RegisterIdentityOptions {
@@ -44,15 +44,18 @@ export function extractOrgIdFromJwt(jwt: string): string {
  */
 export async function registerIdentity(options: RegisterIdentityOptions = {}): Promise<void> {
   const apiUrl = options.apiUrl ?? process.env.KNOWHOW_API_URL ?? "https://api.knowhow.tyvm.ai";
-  const jwtPath = getJwtFilePath(apiUrl);
-  const sourceJwt = loadJwtFromDisk(apiUrl);
-  if (!sourceJwt) throw new Error(`JWT file is empty: ${jwtPath}`);
+  const jwtRef = jwtRefForApi(apiUrl);
+  // Env tokens win. Unattended machines (cloud host enrollment) pass the one-time enrollment JWT as KNOWHOW_JWT and
+  // keep NO login token afterwards: the registered Ed25519 identity mints short-lived JWTs on demand.
+  const envJwt = sanitizeJwt(process.env.KNOWHOW_JWT);
+  const sourceJwt = envJwt || (await loadJwtFromRef(jwtRef));
+  if (!sourceJwt) throw new Error(`No login token in ${jwtRef}. Run \`knowhow login\` first.`);
 
   const orgId = extractOrgIdFromJwt(sourceJwt);
   const keyPair = getOrCreatePublicKey(options.identityPath);
   await registerPublicKey(sourceJwt, keyPair.publicKeyBase64, apiUrl);
   const identityJwt = await exchangePublicKeyJwt(orgId, apiUrl, options.identityPath);
-  storeJwt(identityJwt, apiUrl);
+  if (!envJwt) await storeJwt(identityJwt, apiUrl);
 
   const config = await getConfig();
   if (!config.modelProviders) config.modelProviders = [];

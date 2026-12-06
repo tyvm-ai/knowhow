@@ -40,19 +40,36 @@ import os from "os";
 import path from "path";
 import { login } from "../../src/login";
 import { DeviceConfirmationRequiredError } from "../../src/auth/keyAuth";
+import { setJwtVaultForTests, getJwtVault, jwtRefForRemoteName } from "../../src/auth/jwtVault";
+import { VaultProvider } from "../../src/services/secrets/providers/VaultProvider";
+
+/** Login tokens live in the secrets vault (group `knowhow`), one entry per remote. */
+async function seedJwt(remoteName: string, value: string) {
+  const [, group, name] = /^vault:\/\/([^/]+)\/(.+)$/.exec(jwtRefForRemoteName(remoteName))!;
+  await getJwtVault().set(`${group}/${name}`, value);
+}
+async function readSeededJwt(remoteName: string) {
+  const [, group, name] = /^vault:\/\/([^/]+)\/(.+)$/.exec(jwtRefForRemoteName(remoteName))!;
+  return (await getJwtVault().readGroup(group))[name];
+}
 
 describe("login public-key bootstrap", () => {
   const originalCwd = process.cwd();
   let workingDirectory: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.clearAllMocks();
     jest.spyOn(console, "log").mockImplementation(() => undefined);
     jest.spyOn(console, "warn").mockImplementation(() => undefined);
     workingDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "knowhow-login-"));
     fs.mkdirSync(path.join(workingDirectory, ".knowhow"));
-    fs.writeFileSync(path.join(workingDirectory, ".knowhow", ".jwt.api.example"), "raw-jwt");
     process.chdir(workingDirectory);
+    delete process.env.KNOWHOW_SECRETS_SESSION;
+    delete process.env.KNOWHOW_JWT;
+    setJwtVaultForTests(
+      new VaultProvider({ dir: path.join(workingDirectory, "secrets"), getPassphrase: async () => "pw" })
+    );
+    await seedJwt("api.example", "raw-jwt");
     hasKeyPair.mockReturnValue(false);
     browserLogin.mockResolvedValue(undefined);
     getConfig.mockResolvedValue({ modelProviders: [] });
@@ -72,6 +89,7 @@ describe("login public-key bootstrap", () => {
   });
 
   afterEach(() => {
+    setJwtVaultForTests(undefined);
     process.chdir(originalCwd);
     fs.rmSync(workingDirectory, { recursive: true, force: true });
     jest.restoreAllMocks();
@@ -97,7 +115,7 @@ describe("login public-key bootstrap", () => {
           "api.example": {
             name: "api.example",
             apiUrl: "https://api.example",
-            jwtPath: ".knowhow/.jwt.api.example",
+            jwtRef: "vault://knowhow/JWT_API_EXAMPLE",
             orgId: "org-1",
           },
         }),
@@ -106,7 +124,7 @@ describe("login public-key bootstrap", () => {
   });
 
   it("persists an explicit --api-url as the authenticated remote", async () => {
-    fs.writeFileSync(path.join(workingDirectory, ".knowhow", ".jwt.local"), "local-jwt");
+    await seedJwt("local", "local-jwt");
 
     await login(false, undefined, "http://localhost:4000/", "local");
 
@@ -117,7 +135,7 @@ describe("login public-key bootstrap", () => {
           local: {
             name: "local",
             apiUrl: "http://localhost:4000",
-            jwtPath: ".knowhow/.jwt.local",
+            jwtRef: "vault://knowhow/JWT_LOCAL",
             orgId: "org-1",
           },
         }),
@@ -129,16 +147,16 @@ describe("login public-key bootstrap", () => {
     );
   });
 
-  it("refreshes the selected development remote JWT in .knowhow/.jwt.dev", async () => {
+  it("refreshes the selected development remote JWT in vault://knowhow/JWT_DEV", async () => {
     const devApiUrl = "https://api.dev.knowhow.tyvm.ai";
-    const jwtPath = path.join(workingDirectory, ".knowhow", ".jwt.dev");
-    fs.writeFileSync(jwtPath, "expired-token");
+    await seedJwt("dev", "expired-token");
     ask.mockResolvedValueOnce("fresh-dev-token");
     getConfig.mockResolvedValue({ modelProviders: [] });
 
     await login(true, undefined, devApiUrl, "dev");
 
-    expect(fs.readFileSync(jwtPath, "utf8")).toBe("fresh-dev-token");
+    expect(await readSeededJwt("dev")).toBe("fresh-dev-token");
+    expect(fs.existsSync(path.join(workingDirectory, ".knowhow", ".jwt.dev"))).toBe(false);
     expect(httpGet).toHaveBeenCalledWith(
       `${devApiUrl}/api/users/me`,
       expect.objectContaining({
@@ -152,7 +170,7 @@ describe("login public-key bootstrap", () => {
           dev: {
             name: "dev",
             apiUrl: devApiUrl,
-            jwtPath: ".knowhow/.jwt.dev",
+            jwtRef: "vault://knowhow/JWT_DEV",
             orgId: "org-1",
           },
         }),
@@ -229,10 +247,7 @@ describe("login public-key bootstrap", () => {
     const devJwt = `${Buffer.from("{}").toString("base64url")}.${Buffer.from(
       JSON.stringify({ org: "org-dev" })
     ).toString("base64url")}.signature`;
-    fs.writeFileSync(
-      path.join(workingDirectory, ".knowhow", ".jwt.api.example"),
-      devJwt
-    );
+    await seedJwt("api.example", devJwt);
     hasKeyPair.mockReturnValue(true);
     getConfig.mockResolvedValue({
       orgId: "org-local",

@@ -4,7 +4,7 @@ import * as path from "path";
 import * as readline from "readline";
 
 /** Bump when the wording/risk changes materially: everybody is asked again. */
-export const CONSENT_VERSION = 1;
+export const CONSENT_VERSION = 2;
 
 export const ACCEPT_FLAG = "--accept-remote-control";
 export const ACCEPT_ENV = "KNOWHOW_ACCEPT_REMOTE_CONTROL";
@@ -48,6 +48,7 @@ export function consentNotice(fullAccess: boolean) {
     "Running `knowhow worker` makes THIS MACHINE remotely controllable by your Knowhow agents (and anyone who",
     "can act as you or your org through Knowhow): they can read and write files in this folder, run git, start",
     "agents and use any MCP servers configured here. Treat it like an SSH session into this machine.",
+    "In short: agents can read and change files and run programs as your user.",
   ];
   if (fullAccess) {
     lines.push(

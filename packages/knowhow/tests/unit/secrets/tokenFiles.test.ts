@@ -115,7 +115,7 @@ describe("CLI-5 token files", () => {
       expect(fs.existsSync(path.join(tmp, "secrets"))).toBe(false);
       const out = res.lines.join("\n") + JSON.stringify(res);
       expect(out).not.toContain(TOKEN);
-      expect(out).toContain("CLI-managed login token");
+      expect(out).toContain("secrets migrate-jwt");
       expect(out).toContain("file not readable");
     });
 
@@ -126,7 +126,7 @@ describe("CLI-5 token files", () => {
       expect(text).not.toContain(TOKEN);
       const out = JSON.parse(text);
       expect(out.mcps[0].authorization_token_file).toBe("vault://mcp/REMOTE_TOKEN");
-      expect(out.mcps[1].authorization_token_file).toBe(".jwt"); // CLI-managed: untouched
+      expect(out.mcps[1].authorization_token_file).toBe(".jwt"); // login token file: left to migrate-jwt
       expect(out.mcps[2].authorization_token_file).toBe("vault://mcp/OTHER");
       expect((await vault.readGroup("mcp")).REMOTE_TOKEN).toBe(TOKEN);
       const printed = res.lines.join("\n") + JSON.stringify(res);

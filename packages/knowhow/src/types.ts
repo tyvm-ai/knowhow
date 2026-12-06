@@ -73,7 +73,13 @@ export type EmbedSource = {
 export type KnowhowRemote = {
   name: string;
   apiUrl: string;
-  jwtPath: string;
+  /**
+   * Secret reference of this remote's login JWT, e.g. `vault://knowhow/JWT_DEV`
+   * (one entry per remote/org). Login JWTs are never stored in `.knowhow/.jwt*` files.
+   */
+  jwtRef: string;
+  /** Legacy token file path. Only read by `knowhow secrets migrate-jwt`; never written. */
+  jwtPath?: string;
   orgId?: string;
 };
 
@@ -111,6 +117,8 @@ export type Config = {
    * `knowhow secrets mark <group/NAME> --public`.
    */
   redactIgnore?: string[];
+  /** Grafana credentials. `secret` is a secret reference (`vault://knowhow/GRAFANA_SECRET`), never a literal or a file. */
+  grafana?: { secret?: string };
   /** Google Programmable Search credentials: literals or secret refs (`env://`, `vault://`). Defaults to GOOGLE_SEARCH_API_KEY / GOOGLE_SEARCH_CX. */
   googleSearch?: { apiKey?: string; cx?: string };
   /**
@@ -152,6 +160,11 @@ export type Config = {
   };
   modules: string[];
   agents: Assistant[];
+  /**
+   * Frontend origins (https://host[:port], no path/userinfo) that may host the browser login page for a
+   * self-hosted API. Explicit only; read from ~/.knowhow/knowhow.json, never derived from a URL.
+   */
+  trustedFrontendOrigins?: string[];
   mcps: McpConfig[];
   modelProviders: ModelProvider[];
   ycmd?: {

@@ -11,7 +11,15 @@ import {
   validateModuleSpec,
 } from "../services/modules/npmSpec";
 import {
+  ALL_CAPABILITIES,
+  describeCapabilities,
+  diffCapabilities,
+  normalizeCapabilities,
+} from "../services/modules/capabilities";
+import {
+  MODULE_LOCKFILES,
   MODULES_LOCK_FILE,
+  capabilityGrowth,
   readInstalledModuleInfo,
   readModulesLock,
   recordModuleLock,
@@ -80,6 +88,37 @@ interface InstallOptions {
  * correctly even under npm 11 / restrictive org policies that skip scripts by
  * default.
  */
+/** `npm ci` inside <knowhowDir>/node_modules/<name> against the lockfile the package ships (argv only, scripts off unless allowed). */
+export function installModuleDependenciesFromLockfile(
+  knowhowDir: string,
+  name: string,
+  options: InstallOptions = {}
+): "ci" | "no-lockfile" {
+  const moduleDir = path.join(knowhowDir, "node_modules", name);
+  if (!MODULE_LOCKFILES.some((f) => fs.existsSync(path.join(moduleDir, f)))) {
+    console.warn(
+      `⚠️  ${name} ships no npm-shrinkwrap.json / package-lock.json: its transitive dependencies are not pinned (resolved by npm just now).`
+    );
+    return "no-lockfile";
+  }
+  try {
+    runNpm(
+      [
+        "ci",
+        "--omit=dev",
+        "--omit=peer",
+        ...(options.allowScripts ? ["--foreground-scripts", "--ignore-scripts=false"] : ["--ignore-scripts"]),
+      ],
+      { cwd: moduleDir, stdio: "inherit" }
+    );
+  } catch (e: any) {
+    throw new Error(
+      `npm ci against ${name}'s own lockfile failed (${e?.message ?? e}); the module was NOT locked and will not load.`
+    );
+  }
+  return "ci";
+}
+
 export function npmInstallToKnowhow(
   mod: string,
   knowhowDir: string,
@@ -103,6 +142,23 @@ export function npmInstallToKnowhow(
       : []),
   ];
   runNpm(args, { stdio: "inherit" });
+
+  const name = moduleSpecName(mod);
+
+  // SECURITY (sf4): transitive dependencies. When the package ships its own lockfile, reinstall its dependency tree
+  // from it with `npm ci` (exact versions + integrity from the author's lockfile). Without one the tree is whatever
+  // npm resolved just now: warn (not an error, so older packages keep installing) and record no lockfile hash.
+  installModuleDependenciesFromLockfile(knowhowDir, name, options);
+
+  // SECURITY (sf4): an update that ADDS a capability is not locked: it stays refused by the loader until
+  // `knowhow modules trust <name>` shows the diff and the user approves.
+  const growth = capabilityGrowth(knowhowDir, name);
+  if (growth) {
+    throw new Error(
+      `${name} now declares more capabilities than were approved: ${growth.added.map((a) => `+ ${a}`).join(", ")}. ` +
+        `It will not load until you review and approve it: knowhow modules trust ${name}`
+    );
+  }
 
   // SECURITY (CLI-3): pin what was just installed (version + npm integrity) so the loader can
   // refuse a package that is later swapped or re-resolved.
@@ -669,6 +725,22 @@ export function addModulesCommand(program: Command): void {
           `${name}: installed ${info.version}${info.integrity ? ` (${info.integrity})` : " (no integrity in package-lock.json)"}`
         );
         if (prev) console.log(`  previously approved: ${prev.version}${prev.integrity ? ` (${prev.integrity})` : ""}`);
+        // sf4: capability diff (approved -> installed). Undeclared = everything.
+        const approvedCaps = prev?.capabilities ? normalizeCapabilities(prev.capabilities) : prev ? { ...ALL_CAPABILITIES } : undefined;
+        console.log(
+          `  capabilities: ${describeCapabilities(info.capabilities)}${info.capabilitiesDeclared ? "" : " (NOT declared by the module: assumed everything)"}`
+        );
+        if (approvedCaps) {
+          const diff = diffCapabilities(approvedCaps, info.capabilities);
+          for (const a of diff.added) console.log(`  + ${a}`);
+          for (const r of diff.removed) console.log(`  - ${r}`);
+          if (!diff.added.length && !diff.removed.length) console.log("  (capabilities unchanged)");
+        }
+        console.log(
+          info.lockfileHash
+            ? `  lockfile sha256: ${info.lockfileHash.slice(0, 16)}…`
+            : "  lockfile: none shipped (transitive dependencies are not pinned)"
+        );
         if (!opts.yes) {
           if (!process.stdin.isTTY) {
             console.error("✗ Refusing to trust a module non-interactively without --yes.");
@@ -828,12 +900,25 @@ export function addModulesCommand(program: Command): void {
         }
 
         console.log("");
+        let updated = 0;
+        const refused: string[] = [];
         for (const { mod, compatibleVersion } of toUpdate) {
           console.log(`  📦 Updating ${compatibleVersion}...`);
-          npmInstallToKnowhow(compatibleVersion, knowhowDir, { allowScripts });
-          console.log(`  ✅ Updated ${mod}`);
+          try {
+            npmInstallToKnowhow(compatibleVersion, knowhowDir, { allowScripts });
+            console.log(`  ✅ Updated ${mod}`);
+            updated++;
+          } catch (e: any) {
+            // sf4: capability growth / npm ci failure: keep going with the others, exit non-zero at the end
+            console.error(`  ✗ ${mod}: ${e?.message ?? e}`);
+            refused.push(mod);
+          }
         }
-        console.log(`\n🎉 Update complete! ${toUpdate.length} module(s) updated.`);
+        if (refused.length) {
+          console.error(`\n${refused.length} module(s) need attention: ${refused.join(", ")}`);
+          process.exit(1);
+        }
+        console.log(`\n🎉 Update complete! ${updated} module(s) updated.`);
       } catch (error: any) {
         console.error("Error during modules update:", error.message ?? error);
         process.exit(1);

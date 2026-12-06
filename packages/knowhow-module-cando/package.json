@@ -1,6 +1,14 @@
 {
   "name": "@tyvm/knowhow-module-cando",
   "version": "0.0.1",
+  "knowhow": {
+    "capabilities": {
+      "shell": true,
+      "network": true,
+      "filesOutsideProject": true,
+      "secrets": false
+    }
+  },
   "description": "CanDo p2p network tools (web cache, search, PoE price check / buy orders) for @tyvm/knowhow, as a thin HTTP client over the local CanDo app daemons",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",

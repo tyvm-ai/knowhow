@@ -1,6 +1,14 @@
 {
   "name": "@tyvm/knowhow-module-keychain",
   "version": "0.0.1",
+  "knowhow": {
+    "capabilities": {
+      "shell": true,
+      "network": false,
+      "filesOutsideProject": false,
+      "secrets": true
+    }
+  },
   "description": "OS keychain (macOS Keychain, libsecret, Windows Credential Locker), 1Password and Bitwarden secret references + vault passphrase source for @tyvm/knowhow. No runtime dependencies: shells out to the platform CLIs.",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",

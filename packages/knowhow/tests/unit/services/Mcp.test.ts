@@ -26,7 +26,7 @@ describe("McpService JWT file transport", () => {
   beforeEach(() => {
     capturedOptions = undefined;
     temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "knowhow-mcp-"));
-    tokenFile = path.join(temporaryDirectory, ".jwt");
+    tokenFile = path.join(temporaryDirectory, "remote-token.txt");
   });
 
   afterEach(() => {
@@ -52,6 +52,42 @@ describe("McpService JWT file transport", () => {
         },
       })
     );
+  });
+});
+
+describe("McpService legacy .knowhow/.jwt token files", () => {
+  const saved = process.env.KNOWHOW_JWT;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.KNOWHOW_JWT;
+    else process.env.KNOWHOW_JWT = saved;
+  });
+
+  it("no longer reads a .jwt file: points at migrate-jwt unless KNOWHOW_JWT is set", async () => {
+    delete process.env.KNOWHOW_JWT;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "knowhow-mcp-legacy-"));
+    try {
+      const legacy = path.join(dir, ".jwt");
+      fs.writeFileSync(legacy, "plaintext-legacy-token");
+      await expect(
+        new McpService().createTransport({
+          name: "legacy",
+          url: "https://api.example.test/mcp",
+          authorization_token_file: legacy,
+        })
+      ).rejects.toThrow(/migrate-jwt/);
+
+      process.env.KNOWHOW_JWT = "env-token";
+      await new McpService().createTransport({
+        name: "legacy-env",
+        url: "https://api.example.test/mcp",
+        authorization_token_file: legacy,
+      });
+      expect(capturedOptions?.requestInit?.headers).toEqual(
+        expect.objectContaining({ Authorization: "Bearer env-token" })
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

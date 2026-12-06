@@ -1,4 +1,5 @@
 import os from "os";
+import path from "path";
 import { WebSocket } from "ws";
 import { TunnelHandler } from "@tyvm/knowhow-tunnel";
 import { includedTools } from "./agents/tools/list";
@@ -28,6 +29,7 @@ import * as allTools from "./agents/tools";
 import workerTools from "./workers/tools";
 import { typedTools, typedToolDefinitions, TYPED_TOOL_NAMES } from "./workers/typed";
 import { ensureWorkerConsent } from "./workers/consent";
+import { legacyAllowedToolsWarning, sandboxMountsWarning, warnOnce } from "./workers/warnings";
 import { CallGuard } from "./workers/callGuard";
 import { wait } from "./utils";
 import { getConfig, updateConfig } from "./config";
@@ -249,7 +251,12 @@ export async function worker(options?: {
 
   if (shouldUseSandbox) {
     console.log(`🐳 Using sandbox mode (${sandboxSource})`);
-    await requireConsent(options);
+    // --sandbox keeps automatic consent (the container is the isolation), but host mounts are listed every time.
+    const home = os.homedir();
+    const defaultMounts = [`${process.cwd()}:/workspace`, `${path.join(home, ".knowhow")}:/root/.knowhow`];
+    const mountWarning = sandboxMountsWarning([...defaultMounts, ...(config.worker?.volumes ?? [])]);
+    if (mountWarning) console.warn(mountWarning);
+    await requireConsent({ ...options, acceptRemoteControl: true });
     return runWorkerInSandbox(options, config);
   }
 
@@ -313,12 +320,20 @@ export async function worker(options?: {
 
   // Handle registration flag
   if (options?.register) {
+    // startAllWorkers launches registered paths with --accept-remote-control, so the user accepts HERE.
+    await requireConsent(options);
     await registerWorkerPath(process.cwd());
     return;
   }
 
   // Informed consent before this machine becomes remotely controllable.
   await requireConsent(options);
+
+  // Old allowedTools configs that still name the raw shell tools: warn once, never migrate.
+  warnOnce(
+    "legacy-allowed-tools-shell",
+    legacyAllowedToolsWarning(options?.allowedTools ?? config.worker?.allowedTools, options?.fullAccess)
+  );
 
   // Workers whose allowedTools predate the media tools (0.0.171) would silently refuse backend calls for
   // worker-served image / audio / video models: add the new tools whenever completions are allowed.

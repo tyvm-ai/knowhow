@@ -48,6 +48,18 @@ import type { ResolvedModelInfo } from "../../clients/pricing/modelInfo";
 import { Marked } from "../../utils";
 import { TraceAll } from "../../util/Trace";
 
+/**
+ * True when a completion failed only because the model spent its whole output
+ * budget on reasoning. Matches by name or message so errors relayed through
+ * the backend proxy (which lose their class) are recognised too.
+ */
+export function isOutputBudgetExhausted(e: unknown): boolean {
+  if (!e) return false;
+  if ((e as any).name === "OutputBudgetExhaustedError") return true;
+  const msg = String((e as any).message ?? e);
+  return /returned no text or tool use \(stop_reason: max_tokens/i.test(msg);
+}
+
 export { Message, Tool, ToolCall };
 export interface ModelPreference {
   model: string;
@@ -1147,6 +1159,16 @@ export abstract class BaseAgent implements IAgent {
       });
       return true;
     } catch (e) {
+      // The model answered but burned its tiny probe budget on thinking. That
+      // still proves the provider, auth, quota and model are working, so treat
+      // it as healthy instead of failing over (or exhausting all models).
+      if (isOutputBudgetExhausted(e)) {
+        this.log(
+          `Health check: ${this.getModel()} spent the probe budget on reasoning; treating as healthy.`,
+          "warn"
+        );
+        return true;
+      }
       this.log(String(e), "error");
       return false;
     }

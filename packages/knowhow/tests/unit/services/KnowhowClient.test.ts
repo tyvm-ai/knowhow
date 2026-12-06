@@ -33,10 +33,11 @@ jest.mock("../../../src/auth/keyAuth", () => ({
   storeJwt: (...args: unknown[]) => mockStoreJwt(...args),
 }));
 
-import { KnowhowSimpleClient } from "../../../src/services/KnowhowClient";
+import { KnowhowSimpleClient, clearProcessJwtCacheForTests } from "../../../src/services/KnowhowClient";
 
 describe("KnowhowSimpleClient identity renewal", () => {
   afterEach(() => {
+    clearProcessJwtCacheForTests();
     jest.restoreAllMocks();
     jest.clearAllMocks();
   });

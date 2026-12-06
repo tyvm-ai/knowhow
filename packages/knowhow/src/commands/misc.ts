@@ -27,7 +27,7 @@ export function addLoginCommand(program: Command): void {
     .description("Login to knowhow")
     .option("--jwt", "Use manual JWT input instead of browser login")
     .option("-i, --identity <path>", "Ed25519 private key to use for public-key login")
-    .option("--register-identity", "Register an Ed25519 identity using the JWT in .knowhow/.jwt")
+    .option("--register-identity", "Register an Ed25519 identity using the login token stored in the secrets vault")
     .option("--key-gen", "Generate or validate the CLI Ed25519 identity keypair and exit")
     .option("--api-url <url>", "API base URL override (falls back to KNOWHOW_API_URL env)")
     .option("--remote <name>", "Authenticate against a named remote (dev is built in)")

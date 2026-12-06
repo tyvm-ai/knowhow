@@ -203,6 +203,11 @@ export class VaultProvider implements CredentialProvider {
     return path.join(this.dir, "vault", `${group}.enc`);
   }
 
+  /** Does the group exist on disk (locked or not)? */
+  hasGroup(group: string): boolean {
+    return this.readEnvelope(group) !== undefined;
+  }
+
   listGroups(): string[] {
     const names = new Set(Object.keys(this.readGroups()));
     try {
@@ -255,17 +260,51 @@ export class VaultProvider implements CredentialProvider {
         );
       }
     }
+    // Batch unlock (unlockMany): try the passphrase just typed for the previous group before prompting again.
+    if (!key && this.reusePassphrase !== undefined && this.reusePassphrase !== "") {
+      try {
+        const candidate = keyForEnvelope(this.reusePassphrase, env);
+        decryptWithKey(candidate, env);
+        key = candidate;
+      } catch {
+        // different passphrase: prompt below
+      }
+    }
     if (!key) {
       const why = options?.reason ? ` (${options.reason})` : "";
       const pass = await this.getPassphrase(`Passphrase for secrets group '${group}'${why}: `, false);
       key = keyForEnvelope(pass, env);
       decryptWithKey(key, env); // throws on wrong passphrase
+      if (this.reusePassphrase !== undefined) this.reusePassphrase = pass;
     }
     if (meta.unlock === "session") {
       this.keys.set(group, key);
       this.session.putKey(group, key);
     }
     return key;
+  }
+
+  private reusePassphrase: string | undefined;
+
+  /**
+   * Unlock several groups, prompting once when they share a passphrase (a different one is asked for separately).
+   * Never throws for a group that fails: returns it in `failed` with the reason.
+   */
+  async unlockMany(groups: string[], options?: ResolveOptions) {
+    const failed: { group: string; error: string }[] = [];
+    this.reusePassphrase = "";
+    try {
+      for (const group of groups) {
+        try {
+          await this.unlock(group, options);
+        } catch (err: any) {
+          failed.push({ group, error: String(err?.message || err) });
+        }
+      }
+    } finally {
+      this.reusePassphrase = undefined;
+    }
+    return failed;
   }
 
   async unlock(group = DEFAULT_GROUP, options?: ResolveOptions) {
@@ -362,6 +401,55 @@ export class VaultProvider implements CredentialProvider {
     env = encryptWithKey(key, salt, JSON.stringify(values), params);
     if (!this.readGroups()[group]) this.setGroup(group, {});
     writeFileAtomic(this.groupFile(group), JSON.stringify(env));
+  }
+
+  /**
+   * Create an empty group with `passphrase` (prompts for a new one, with confirmation, when omitted) and leave it
+   * unlocked for this process / session. No-op when the group already exists.
+   */
+  async createGroup(group: string, passphrase?: string, meta: Partial<GroupMeta> = {}) {
+    VaultProvider.validateGroup(group);
+    if (this.readEnvelope(group)) return false;
+    const pass = passphrase ?? (await this.getPassphrase(`New passphrase for secrets group '${group}': `, true));
+    if (!pass) throw new Error("Empty passphrase");
+    const salt = crypto.randomBytes(16);
+    const key = deriveKey(pass, salt, KDF_PARAMS);
+    this.setGroup(group, meta);
+    writeFileAtomic(this.groupFile(group), JSON.stringify(encryptWithKey(key, salt, JSON.stringify({}), KDF_PARAMS)));
+    if (this.getGroup(group).unlock === "session") {
+      this.keys.set(group, key);
+      this.session.putKey(group, key);
+    }
+    return true;
+  }
+
+  /**
+   * A passphrase that a registered passphrase source (e.g. the OS keychain) holds for an existing group, verified
+   * against that group. Never prompts. Used to create a new group under the same passphrase without asking.
+   */
+  async findSourcePassphrase(): Promise<{ source: PassphraseSource; passphrase: string; from: string } | undefined> {
+    const groups = this.readGroups();
+    for (const group of this.listGroups()) {
+      const meta = groups[group];
+      if (!meta?.passphraseSource || meta.unlock === "always") continue;
+      const source = this.passphraseSources.get(meta.passphraseSource);
+      if (!source) continue;
+      try {
+        const passphrase = await source.get(group);
+        if (!passphrase) continue;
+        this.verifyPassphrase(group, passphrase);
+        return { source, passphrase, from: group };
+      } catch {
+        // stale / unavailable: try the next group
+      }
+    }
+    return undefined;
+  }
+
+  /** True when the group can be unlocked without a prompt (already unlocked, or a registered source supplies it). */
+  hasUsablePassphraseSource(group: string): boolean {
+    const meta = this.getGroup(group);
+    return !!meta.passphraseSource && this.passphraseSources.has(meta.passphraseSource);
   }
 
   /**

@@ -1,6 +1,14 @@
 {
   "name": "@tyvm/knowhow-module-load-webpage",
   "version": "0.0.1",
+  "knowhow": {
+    "capabilities": {
+      "shell": true,
+      "network": true,
+      "filesOutsideProject": false,
+      "secrets": false
+    }
+  },
   "description": "Playwright-based webpage loading tool for @tyvm/knowhow",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",

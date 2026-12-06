@@ -105,7 +105,9 @@ export async function startAllWorkers(): Promise<void> {
     
     console.log(`Starting worker at: ${workerPath}`);
     
-    const knowhowCmd = getKnowhowSpawn(["worker"]);
+    // The user registered this path on purpose; the daemon is non-interactive, so acceptance is passed explicitly
+    // (the consent text is still shown by `knowhow worker --register` / the first interactive run).
+    const knowhowCmd = getKnowhowSpawn(["worker", "--accept-remote-control"]);
     const workerProcess = spawn(knowhowCmd.command, knowhowCmd.args, {
       ...knowhowCmd.options,
       cwd: workerPath,

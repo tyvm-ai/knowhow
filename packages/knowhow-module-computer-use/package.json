@@ -1,6 +1,14 @@
 {
   "name": "@tyvm/knowhow-module-computer-use",
   "version": "0.0.1",
+  "knowhow": {
+    "capabilities": {
+      "shell": true,
+      "network": false,
+      "filesOutsideProject": true,
+      "secrets": true
+    }
+  },
   "description": "Cross-platform computer-use tools (mouse/keyboard/screen/windows) for @tyvm/knowhow, backed by the knowhow-owned Rust core.",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",

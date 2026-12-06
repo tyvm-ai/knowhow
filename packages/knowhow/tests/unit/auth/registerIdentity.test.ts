@@ -14,6 +14,9 @@ jest.mock("../../../src/auth/keyManager", () => ({ getOrCreatePublicKey }));
 jest.mock("../../../src/config", () => ({ getConfig, updateConfig }));
 
 import { decodeJwtPayload, extractOrgIdFromJwt, registerIdentity } from "../../../src/auth/registerIdentity";
+import { setJwtVaultForTests, writeVaultRef } from "../../../src/auth/jwtVault";
+import { jwtRefForApi } from "../../../src/auth/jwtStore";
+import { VaultProvider } from "../../../src/services/secrets/providers/VaultProvider";
 
 function makeJwt(payload: Record<string, unknown>): string {
   return `${Buffer.from("{}").toString("base64url")}.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.sig`;
@@ -25,14 +28,19 @@ describe("registerIdentity", () => {
   const sourceJwt = makeJwt({ org: "org-test" });
   const publicKeyBase64 = Buffer.alloc(32, 5).toString("base64");
 
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.clearAllMocks();
     jest.spyOn(console, "log").mockImplementation(() => undefined);
     workDir = fs.mkdtempSync(path.join(os.tmpdir(), "knowhow-register-identity-"));
     fs.mkdirSync(path.join(workDir, ".knowhow"), { recursive: true });
-    fs.writeFileSync(path.join(workDir, ".knowhow", ".jwt"), sourceJwt);
-    fs.writeFileSync(path.join(workDir, ".knowhow", ".jwt.api.example"), sourceJwt);
     process.chdir(workDir);
+    delete process.env.KNOWHOW_SECRETS_SESSION;
+    setJwtVaultForTests(
+      new VaultProvider({ dir: path.join(workDir, "secrets"), getPassphrase: async () => "pw" })
+    );
+    // The project login token lives in the vault, per remote (never in a .jwt file).
+    await writeVaultRef(jwtRefForApi("https://api.example"), sourceJwt);
+    await writeVaultRef(jwtRefForApi("https://api.knowhow.tyvm.ai"), sourceJwt);
     getOrCreatePublicKey.mockReturnValue({
       publicKeyBase64,
       fingerprint: "SHA256:test",
@@ -45,6 +53,7 @@ describe("registerIdentity", () => {
   });
 
   afterEach(() => {
+    setJwtVaultForTests(undefined);
     process.chdir(originalCwd);
     fs.rmSync(workDir, { recursive: true, force: true });
     jest.restoreAllMocks();
@@ -74,9 +83,22 @@ describe("registerIdentity", () => {
   });
 
   it("requires a nonempty project JWT", async () => {
-    fs.writeFileSync(path.join(workDir, ".knowhow", ".jwt"), " ");
-    await expect(registerIdentity()).rejects.toThrow("JWT file is empty");
+    await writeVaultRef(jwtRefForApi("https://api.knowhow.tyvm.ai"), " ");
+    await expect(registerIdentity()).rejects.toThrow(/No login token in vault:\/\/knowhow\/JWT_ORIGIN/);
     expect(registerPublicKey).not.toHaveBeenCalled();
+  });
+
+  it("uses KNOWHOW_JWT as the source token and does not store the derived identity JWT", async () => {
+    const envJwt = makeJwt({ org: "org-env" });
+    process.env.KNOWHOW_JWT = envJwt;
+    try {
+      await registerIdentity({ apiUrl: "https://api.example" });
+    } finally {
+      delete process.env.KNOWHOW_JWT;
+    }
+    expect(registerPublicKey).toHaveBeenCalledWith(envJwt, publicKeyBase64, "https://api.example");
+    expect(exchangePublicKeyJwt).toHaveBeenCalledWith("org-env", "https://api.example", undefined);
+    expect(storeJwt).not.toHaveBeenCalled();
   });
 
   it("does not replace the JWT when registration fails", async () => {

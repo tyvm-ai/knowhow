@@ -10,8 +10,8 @@ import path from "path";
  *   SecretsService instead of fs.readFileSync.
  * - Plain token files are kept owner-only (0600). A widened file is repaired and a one-line warning is printed
  *   (once per path per process). Windows has no POSIX modes, so the check is skipped there.
- * - Files that the CLI itself rotates (`.jwt`, `.jwt.<env>`) are NOT moved into the vault by migrate-secrets
- *   (the CLI would overwrite them at the next login); they are only kept at 0600.
+ * - Legacy login-token files (`.jwt`, `.jwt.<env>`, grafana.secret) are no longer written by the CLI; they are
+ *   imported by `knowhow secrets migrate-jwt`. Until then the permission sweep keeps stray ones at 0600.
  */
 
 const JWT_FILE_RE = /^\.jwt(\..+)?$/;
@@ -22,7 +22,7 @@ export function looksLikeSecretRef(value: string | undefined): boolean {
   return typeof value === "string" && REF_PREFIX_RE.test(value.trim());
 }
 
-/** True for CLI-managed login token files (`.jwt`, `.jwt.local`, …). */
+/** True for legacy login token files (`.jwt`, `.jwt.local`, …). */
 export function isCliManagedJwtFile(filePath: string): boolean {
   return JWT_FILE_RE.test(path.basename(filePath));
 }

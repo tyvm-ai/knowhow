@@ -186,16 +186,24 @@ export class ModulesService {
                 `otherwise reinstall it with "knowhow modules install ${modulePath}${globalFlag}".`
             );
           }
+          if (verdict.status === "capability-growth") {
+            const globalFlag =
+              verdict.knowhowDir === path.join(os.homedir(), ".knowhow") ? " --global" : "";
+            throw new Error(
+              `refusing to load: ${modulePath} ${verdict.reason}. Review the change and run "knowhow modules trust ${modulePath}${globalFlag}" to approve it.`
+            );
+          }
           if (verdict.status === "unlocked") {
+            // sf4: strict by default; the first-load adoption below only runs with KNOWHOW_MODULES_LOCK=warn.
             if (isStrictModuleLock()) {
               throw new Error(
-                `refusing to load: no version/integrity lock recorded (KNOWHOW_MODULES_LOCK=strict). Run "knowhow modules trust ${modulePath}" after reviewing it.`
+                `refusing to load: no version/integrity lock recorded for ${modulePath}. Run "knowhow modules install ${modulePath}", or review it and run "knowhow modules trust ${modulePath}" (set KNOWHOW_MODULES_LOCK=warn to restore the old lock-on-first-load behaviour).`
               );
             }
             if (!options.registerOnly) {
               console.warn(
                 `⚠️  Module ${modulePath} has no recorded version/integrity lock; locking the currently installed version now ` +
-                  `(run "knowhow modules install ${modulePath}" to refresh it, set KNOWHOW_MODULES_LOCK=strict to refuse unlocked modules).`
+                  `(KNOWHOW_MODULES_LOCK=warn is set; unset it to refuse unlocked modules).`
               );
             }
             adopt = { knowhowDir: verdict.knowhowDir!, name: verdict.name! };
@@ -218,6 +226,14 @@ export class ModulesService {
           }
           selectedResolvedPath = resolvedPath;
           loaded = true;
+          if (verdict.status === "verified" && verdict.refresh) {
+            // narrowed capabilities / first-seen lockfile hash: refresh the approval (never widens: growth was refused above)
+            try {
+              recordModuleLock(verdict.knowhowDir!, verdict.name!, "install");
+            } catch {
+              /* read-only dir: the next start refreshes */
+            }
+          }
           if (adopt) {
             try {
               recordModuleLock(adopt.knowhowDir, adopt.name, "first-load");

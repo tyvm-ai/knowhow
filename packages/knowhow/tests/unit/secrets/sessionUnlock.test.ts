@@ -1,0 +1,173 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { collectVaultGroups, ensureLoginGroup, unlockDefaultGroups } from "../../../src/services/secrets/sessionUnlock";
+import { setJwtVaultForTests } from "../../../src/auth/jwtVault";
+import { VaultProvider } from "../../../src/services/secrets/providers/VaultProvider";
+
+describe("unlockDefaultGroups", () => {
+  const originalEnv = { ...process.env };
+  let root: string;
+  let prompts: number;
+  let passphrase: string;
+
+  const lockedVault = () =>
+    new VaultProvider({
+      dir: path.join(root, "secrets"),
+      getPassphrase: async () => {
+        prompts++;
+        return passphrase;
+      },
+    });
+
+  beforeEach(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "knowhow-unlock-"));
+    prompts = 0;
+    passphrase = "pw";
+    delete process.env.KNOWHOW_SECRETS_SESSION;
+    delete process.env.KNOWHOW_JWT;
+    delete process.env.KNOWHOW_VAULT_PASSPHRASE;
+    const seed = lockedVault();
+    await seed.setMany("ai", { OPENAI: "x" });
+    await seed.setMany("knowhow", { JWT_DEV: "y" });
+    await seed.setMany("tools", { T: "z" });
+    prompts = 0;
+    delete process.env.KNOWHOW_SECRETS_SESSION; // seeding unlocked the groups: start locked
+    setJwtVaultForTests(lockedVault());
+  });
+
+  afterEach(() => {
+    setJwtVaultForTests(undefined);
+    process.env = { ...originalEnv };
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("collects groups from vault:// refs anywhere in the config", () => {
+    const groups = collectVaultGroups({
+      a: "vault://ai/OPENAI",
+      b: [{ c: "vault://tools/T" }, "plain"],
+      d: "secret://work/X",
+    });
+    expect([...groups].sort()).toEqual(["ai", "tools", "work"]);
+  });
+
+  it("announces the groups, prompts once for a shared passphrase and exports the session", async () => {
+    const log = jest.fn();
+    const unlocked = await unlockDefaultGroups({
+      config: { k: "vault://ai/OPENAI" },
+      log,
+      isTTY: true,
+    });
+    expect(unlocked).toEqual(["ai", "knowhow"]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("secrets are required, unlocking: ai, knowhow"));
+    expect(prompts).toBe(1);
+    expect(process.env.KNOWHOW_SECRETS_SESSION).toBeTruthy();
+    // second call: everything already unlocked → no prompt, no message
+    log.mockClear();
+    expect(await unlockDefaultGroups({ config: { k: "vault://ai/OPENAI" }, log, isTTY: true })).toEqual([]);
+    expect(log).not.toHaveBeenCalled();
+    expect(prompts).toBe(1);
+  });
+
+  it("fails non-interactively with the exact unlock command when the login group is locked", async () => {
+    await expect(unlockDefaultGroups({ log: jest.fn(), isTTY: false })).rejects.toThrow(
+      /secrets are required but locked: knowhow.*knowhow secrets unlock knowhow/
+    );
+    expect(prompts).toBe(0);
+  });
+
+  it("KNOWHOW_JWT means the login group is not requested", async () => {
+    process.env.KNOWHOW_JWT = "env-token";
+    expect(await unlockDefaultGroups({ log: jest.fn(), isTTY: false })).toEqual([]);
+    expect(prompts).toBe(0);
+  });
+
+  it("only warns (no failure) when just optional groups are locked", async () => {
+    process.env.KNOWHOW_JWT = "env-token";
+    const log = jest.fn();
+    expect(await unlockDefaultGroups({ config: { k: "vault://ai/OPENAI" }, log, isTTY: false })).toEqual([]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("knowhow secrets unlock ai"));
+  });
+
+  it("ignores groups that do not exist yet and 'always' groups", async () => {
+    const vault = lockedVault();
+    vault.setGroup("tools", { unlock: "always" } as any);
+    setJwtVaultForTests(vault);
+    process.env.KNOWHOW_JWT = "env-token";
+    const log = jest.fn();
+    const unlocked = await unlockDefaultGroups({
+      config: { a: "vault://tools/T", b: "vault://missing/NOPE" },
+      log,
+      isTTY: true,
+    });
+    expect(unlocked).toEqual([]);
+    expect(log).not.toHaveBeenCalled();
+    expect(prompts).toBe(0);
+  });
+
+  it("reports which group failed to unlock", async () => {
+    passphrase = "wrong";
+    await expect(unlockDefaultGroups({ log: jest.fn(), isTTY: true })).rejects.toThrow(/Could not unlock: knowhow/);
+  });
+
+  it("unlocks groups referenced only in the global part of the merged config", async () => {
+    const unlocked = await unlockDefaultGroups({
+      config: { local: {}, global: { modelProviders: [{ apiKey: "vault://tools/T" }] } },
+      log: jest.fn(),
+      isTTY: true,
+    });
+    expect(unlocked).toEqual(["knowhow", "tools"]);
+  });
+
+  it("uses a registered passphrase source instead of prompting", async () => {
+    const vault = lockedVault();
+    vault.setGroup("ai", { passphraseSource: "fake" });
+    vault.setGroup("knowhow", { passphraseSource: "fake" });
+    vault.addPassphraseSource({ name: "fake", get: async () => "pw" });
+    setJwtVaultForTests(vault);
+    const unlocked = await unlockDefaultGroups({ config: { k: "vault://ai/OPENAI" }, log: jest.fn(), isTTY: false });
+    expect(unlocked).toEqual(["ai", "knowhow"]);
+    expect(prompts).toBe(0);
+  });
+
+  describe("missing login group", () => {
+    beforeEach(() => {
+      fs.rmSync(path.join(root, "secrets", "vault", "knowhow.enc"));
+      const meta = JSON.parse(fs.readFileSync(path.join(root, "secrets", "groups.json"), "utf8"));
+      delete meta.groups.knowhow;
+      fs.writeFileSync(path.join(root, "secrets", "groups.json"), JSON.stringify(meta));
+    });
+
+    it("is created silently from a passphrase source of another group and remembered there", async () => {
+      const stored: Record<string, string> = {};
+      const vault = lockedVault();
+      vault.setGroup("ai", { passphraseSource: "fake" });
+      vault.addPassphraseSource({
+        name: "fake",
+        get: async (g) => (g === "ai" ? "pw" : stored[g]),
+        store: async (g, p) => {
+          stored[g] = p;
+        },
+      });
+      setJwtVaultForTests(vault);
+      expect(await ensureLoginGroup({ interactive: false, log: jest.fn() })).toBe(true);
+      expect(prompts).toBe(0);
+      expect(stored.knowhow).toBe("pw");
+      expect(vault.getGroup("knowhow").passphraseSource).toBe("fake");
+      // unlocked for this session: storing the JWT needs no prompt
+      await vault.set("knowhow/JWT_PROD", "jwt");
+      expect(prompts).toBe(0);
+      expect(fs.existsSync(path.join(root, "secrets", "vault", "knowhow.enc"))).toBe(true);
+    });
+
+    it("is created with one prompt when interactive and no source can supply a passphrase", async () => {
+      expect(await ensureLoginGroup({ interactive: true, log: jest.fn() })).toBe(true);
+      expect(prompts).toBe(1);
+    });
+
+    it("is not created without a TTY or source", async () => {
+      expect(await ensureLoginGroup({ interactive: false, log: jest.fn() })).toBe(false);
+      expect(prompts).toBe(0);
+    });
+  });
+});

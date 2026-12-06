@@ -4,6 +4,7 @@ import http, {
   RefreshableHeaders,
 } from "../utils/http";
 import { emitResponseMetadata } from "./responseMetadata";
+import { sanitizeJwt } from "../auth/jwtStore";
 
 import {
   GenericClient,
@@ -272,8 +273,31 @@ export class HttpClient implements GenericClient {
     }
   }
 
+  /**
+   * Load the bearer token for this provider. `filePath` may be:
+   *  - a vault reference (vault://group/NAME): read from the unlocked vault group;
+   *  - a legacy login-JWT name (.knowhow/.jwt, .jwt.dev, ...): login JWTs no longer live in files, so this uses
+   *    KNOWHOW_JWT (cloud workers / CI) or the active remote's vault entry;
+   *  - any other file: read as before.
+   */
   loadJwtFile(filePath: string) {
     try {
+      const { parseVaultRef, readVaultRefSync } = require("../auth/jwtVault");
+      if (parseVaultRef(filePath)) {
+        this.setJwt(sanitizeJwt(readVaultRefSync(filePath)));
+        return;
+      }
+      if (/^\.jwt(\.|$)/.test(path.basename(filePath))) {
+        const { loadKnowhowJwt } = require("../services/KnowhowClient");
+        const jwt = loadKnowhowJwt(require("../remotes").getActiveRemoteSync().apiUrl);
+        if (!jwt) {
+          throw new Error(
+            "no login token available (set KNOWHOW_JWT, or run `knowhow login` / `knowhow secrets unlock knowhow`)"
+          );
+        }
+        this.setJwt(jwt);
+        return;
+      }
       const jwtFile = path.join(process.cwd(), filePath);
       if (!fs.existsSync(jwtFile)) {
         throw new Error(`JWT file not found: ${filePath}`);

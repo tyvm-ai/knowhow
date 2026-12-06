@@ -120,7 +120,7 @@ export async function authenticateWithKey(
   if (!keyPairExists(privateKeyPath) && !keyPairExists()) return false;
 
   try {
-    storeJwt(await exchangeAvailablePublicKeyJwt(orgId, apiUrl, privateKeyPath), apiUrl);
+    await storeJwt(await exchangeAvailablePublicKeyJwt(orgId, apiUrl, privateKeyPath), apiUrl);
     return true;
   } catch (error: unknown) {
     // The identity is not registered for this environment/org (or was revoked).
@@ -157,6 +157,6 @@ export async function registerPublicKey(
   );
 }
 
-export function storeJwt(jwt: string, apiUrl: string = DEFAULT_API_URL): void {
-  storeJwtForApi(jwt, apiUrl);
+export async function storeJwt(jwt: string, apiUrl: string = DEFAULT_API_URL): Promise<void> {
+  await storeJwtForApi(jwt, apiUrl);
 }

@@ -1,6 +1,14 @@
 {
   "name": "@tyvm/knowhow-module-ast",
   "version": "0.0.1",
+  "knowhow": {
+    "capabilities": {
+      "shell": false,
+      "network": false,
+      "filesOutsideProject": false,
+      "secrets": false
+    }
+  },
   "description": "Tree-sitter AST parsing tools for @tyvm/knowhow",
   "main": "ts_build/src/index.js",
   "types": "ts_build/src/index.d.ts",

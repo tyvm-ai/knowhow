@@ -25,11 +25,21 @@ import { ModulesService } from "../../../src/services/modules";
 const INTEGRITY = "sha512-AAAAAAAA";
 
 /** Create <tmp>/.knowhow/node_modules/<name> as npm would, plus package-lock.json. */
-function installFake(root: string, name: string, version: string, integrity: string | null = INTEGRITY, body = "") {
+function installFake(
+  root: string,
+  name: string,
+  version: string,
+  integrity: string | null = INTEGRITY,
+  body = "",
+  extra: Record<string, unknown> = {},
+  moduleLockfile?: string
+) {
   const kh = path.join(root, ".knowhow");
   const dir = path.join(kh, "node_modules", ...name.split("/"));
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version, main: "index.js" }));
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version, main: "index.js", ...extra }));
+  if (moduleLockfile !== undefined) fs.writeFileSync(path.join(dir, "package-lock.json"), moduleLockfile);
+  else fs.rmSync(path.join(dir, "package-lock.json"), { force: true });
   fs.writeFileSync(
     path.join(dir, "index.js"),
     `${body}\nmodule.exports = { init: async()=>{}, register: async()=>{ global.__loaded = (global.__loaded||[]).concat(${JSON.stringify(
@@ -60,7 +70,11 @@ describe("moduleLock", () => {
 
   it("reads installed version + integrity (scoped names too)", () => {
     const { kh } = installFake(root, "@scope/mod", "1.2.3");
-    expect(readInstalledModuleInfo(kh, "@scope/mod")).toEqual({ version: "1.2.3", integrity: INTEGRITY });
+    expect(readInstalledModuleInfo(kh, "@scope/mod")).toMatchObject({
+      version: "1.2.3",
+      integrity: INTEGRITY,
+      capabilitiesDeclared: false,
+    });
     expect(readInstalledModuleInfo(kh, "nope")).toBeUndefined();
   });
 
@@ -121,9 +135,11 @@ describe("moduleLock", () => {
     expect(verifyModuleLock("mod", path.join(plain, "index.js")).status).toBe("unmanaged");
   });
 
-  it("strict mode flag", () => {
+  it("strict by default; KNOWHOW_MODULES_LOCK=warn opts out; strict still accepted", () => {
+    expect(isStrictModuleLock({} as any)).toBe(true);
     expect(isStrictModuleLock({ KNOWHOW_MODULES_LOCK: "strict" } as any)).toBe(true);
-    expect(isStrictModuleLock({} as any)).toBe(false);
+    expect(isStrictModuleLock({ KNOWHOW_MODULES_LOCK: "WARN" } as any)).toBe(false);
+    expect(isStrictModuleLock({ KNOWHOW_MODULES_LOCK: "" } as any)).toBe(true);
   });
 
   describe("ModulesService enforcement (before require)", () => {
@@ -159,7 +175,8 @@ describe("moduleLock", () => {
       expect(out).toMatch(/knowhow modules trust lock-bad-mod/);
     });
 
-    it("legacy unlocked module: warns, loads, and is locked on first successful load", async () => {
+    it("KNOWHOW_MODULES_LOCK=warn: unlocked module warns, loads, and is locked on first successful load", async () => {
+      process.env.KNOWHOW_MODULES_LOCK = "warn";
       const { kh } = installFake(root, "lock-legacy-mod", "2.0.0");
       expect(readModulesLock(kh).modules["lock-legacy-mod"]).toBeUndefined();
       await new ModulesService().loadModulesFrom({ modules: ["lock-legacy-mod"] }, ctx(), [path.join(kh, "node_modules")]);
@@ -168,14 +185,13 @@ describe("moduleLock", () => {
       expect(readModulesLock(kh).modules["lock-legacy-mod"]).toMatchObject({ version: "2.0.0", source: "first-load" });
     });
 
-    it("strict mode refuses an unlocked module and does not lock it", async () => {
-      process.env.KNOWHOW_MODULES_LOCK = "strict";
+    it("default (strict) refuses an unlocked module and does not lock it", async () => {
       const { kh } = installFake(root, "lock-strict-mod", "1.0.0", INTEGRITY, "global.__EXECUTED2 = true;");
       delete (global as any).__EXECUTED2;
       await new ModulesService().loadModulesFrom({ modules: ["lock-strict-mod"] }, ctx(), [path.join(kh, "node_modules")]);
       expect((global as any).__EXECUTED2).toBeUndefined();
       expect(readModulesLock(kh).modules["lock-strict-mod"]).toBeUndefined();
-      expect(stderr.mock.calls.map((c) => String(c[0])).join("")).toMatch(/KNOWHOW_MODULES_LOCK=strict/);
+      expect(stderr.mock.calls.map((c) => String(c[0])).join("")).toMatch(/knowhow modules trust lock-strict-mod/);
     });
 
     it("trust (recordModuleLock) re-approves a changed module", async () => {
@@ -185,6 +201,134 @@ describe("moduleLock", () => {
       recordModuleLock(kh, "lock-trust-mod", "trust");
       await new ModulesService().loadModulesFrom({ modules: ["lock-trust-mod"] }, ctx(), [path.join(kh, "node_modules")], { registerOnly: true });
       expect((global as any).__loaded).toEqual(["lock-trust-mod"]);
+    });
+  });
+});
+
+describe("moduleLock: capabilities + lockfile hash (sf4)", () => {
+  let root: string;
+  const NONE = { shell: false, network: false, filesOutsideProject: false, secrets: false };
+  const decl = (c: Record<string, unknown>) => ({ knowhow: { capabilities: c } });
+  const ctx = () => ({ Events: { log: jest.fn() } } as any);
+  let stderr: jest.SpyInstance;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "kh-modcap-"));
+    (global as any).__loaded = [];
+    stderr = jest.spyOn(process.stderr, "write").mockImplementation(() => true);
+  });
+  afterEach(() => {
+    stderr.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+    delete (global as any).__loaded;
+    delete process.env.KNOWHOW_MODULES_LOCK;
+  });
+  const out = () => stderr.mock.calls.map((c) => String(c[0])).join("");
+
+  it("round trip: records capabilities, declared flag and lockfile hash", () => {
+    const { kh } = installFake(root, "cap-mod", "1.0.0", INTEGRITY, "", decl({ shell: true }), '{"lockfileVersion":3}');
+    const entry = recordModuleLock(kh, "cap-mod")!;
+    expect(entry.capabilities).toEqual({ ...NONE, shell: true });
+    expect(entry.capabilitiesDeclared).toBe(true);
+    expect(entry.lockfileHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(readModulesLock(kh).modules["cap-mod"]).toEqual(entry);
+    expect(readInstalledModuleInfo(kh, "cap-mod")!.lockfileHash).toBe(entry.lockfileHash);
+  });
+
+  it("undeclared module is recorded as everything / not declared", () => {
+    const { kh } = installFake(root, "undeclared-mod", "1.0.0");
+    const entry = recordModuleLock(kh, "undeclared-mod")!;
+    expect(entry.capabilitiesDeclared).toBe(false);
+    expect(entry.capabilities).toEqual({ shell: true, network: true, filesOutsideProject: true, secrets: true });
+    expect(entry.lockfileHash).toBeUndefined();
+  });
+
+  it("same capabilities verify without refresh", () => {
+    const { kh, entry } = installFake(root, "same-mod", "1.0.0", INTEGRITY, "", decl({ network: ["a.com"] }));
+    recordModuleLock(kh, "same-mod");
+    const v = verifyModuleLock("same-mod", entry);
+    expect(v.status).toBe("verified");
+    expect(v.refresh).toBe(false);
+  });
+
+  it("growth is refused (status capability-growth) with a + diff", () => {
+    const { kh } = installFake(root, "grow-mod", "1.0.0", INTEGRITY, "", decl({}));
+    recordModuleLock(kh, "grow-mod");
+    const { entry } = installFake(root, "grow-mod", "1.0.0", INTEGRITY, "", decl({ shell: true, network: true }));
+    const v = verifyModuleLock("grow-mod", entry);
+    expect(v.status).toBe("capability-growth");
+    expect(v.diff!.added).toEqual(expect.arrayContaining(["shell", "network: any host"]));
+  });
+
+  it("an old lock entry (no capabilities) approved everything: a narrower module verifies and asks for a refresh", () => {
+    const { kh, entry } = installFake(root, "old-mod", "1.0.0", INTEGRITY, "", decl({ secrets: true }));
+    recordModuleLock(kh, "old-mod");
+    const lock = readModulesLock(kh);
+    delete lock.modules["old-mod"].capabilities;
+    delete lock.modules["old-mod"].capabilitiesDeclared;
+    fs.writeFileSync(path.join(kh, MODULES_LOCK_FILE), JSON.stringify(lock));
+    const v = verifyModuleLock("old-mod", entry);
+    expect(v.status).toBe("verified");
+    expect(v.refresh).toBe(true);
+    expect(v.diff!.grows).toBe(false);
+  });
+
+  it("an old lock entry + a module that stays undeclared is still verified", () => {
+    const { kh, entry } = installFake(root, "old-undecl", "1.0.0");
+    recordModuleLock(kh, "old-undecl");
+    const lock = readModulesLock(kh);
+    delete lock.modules["old-undecl"].capabilities;
+    fs.writeFileSync(path.join(kh, MODULES_LOCK_FILE), JSON.stringify(lock));
+    expect(verifyModuleLock("old-undecl", entry).status).toBe("verified");
+  });
+
+  it("lockfile hash mismatch / loss is refused", () => {
+    const { kh, entry } = installFake(root, "lf-mod", "1.0.0", INTEGRITY, "", decl({}), '{"a":1}');
+    recordModuleLock(kh, "lf-mod");
+    expect(verifyModuleLock("lf-mod", entry).status).toBe("verified");
+    installFake(root, "lf-mod", "1.0.0", INTEGRITY, "", decl({}), '{"a":2}');
+    const changed = verifyModuleLock("lf-mod", entry);
+    expect(changed.status).toBe("mismatch");
+    expect(changed.reason).toMatch(/transitive dependencies\) changed/);
+    installFake(root, "lf-mod", "1.0.0", INTEGRITY, "", decl({}));
+    const lost = verifyModuleLock("lf-mod", entry);
+    expect(lost.status).toBe("mismatch");
+    expect(lost.reason).toMatch(/missing/);
+  });
+
+  describe("ModulesService", () => {
+    it("refuses (does not execute) a module that grew capabilities, until trust", async () => {
+      const { kh } = installFake(root, "svc-grow", "1.0.0", INTEGRITY, "", decl({}));
+      recordModuleLock(kh, "svc-grow");
+      installFake(root, "svc-grow", "1.0.0", INTEGRITY, "global.__EXECUTED3 = true;", decl({ shell: true }));
+      delete (global as any).__EXECUTED3;
+      await new ModulesService().loadModulesFrom({ modules: ["svc-grow"] }, ctx(), [path.join(kh, "node_modules")]);
+      expect((global as any).__EXECUTED3).toBeUndefined();
+      expect(out()).toMatch(/refusing to load/);
+      expect(out()).toMatch(/\+ shell/);
+      expect(out()).toMatch(/knowhow modules trust svc-grow/);
+      // trust = recordModuleLock(..., "trust")
+      recordModuleLock(kh, "svc-grow", "trust");
+      await new ModulesService().loadModulesFrom({ modules: ["svc-grow"] }, ctx(), [path.join(kh, "node_modules")], { registerOnly: true });
+      expect((global as any).__loaded).toEqual(["svc-grow"]);
+    });
+
+    it("loads a narrowed module and refreshes the lock to the narrower set", async () => {
+      const { kh } = installFake(root, "svc-narrow", "1.0.0", INTEGRITY, "", decl({ shell: true, secrets: true }));
+      recordModuleLock(kh, "svc-narrow");
+      installFake(root, "svc-narrow", "1.0.0", INTEGRITY, "", decl({ secrets: true }));
+      await new ModulesService().loadModulesFrom({ modules: ["svc-narrow"] }, ctx(), [path.join(kh, "node_modules")], { registerOnly: true });
+      expect((global as any).__loaded).toEqual(["svc-narrow"]);
+      expect(readModulesLock(kh).modules["svc-narrow"].capabilities).toEqual({ ...NONE, secrets: true });
+    });
+
+    it("refuses a module whose lockfile changed", async () => {
+      const { kh } = installFake(root, "svc-lf", "1.0.0", INTEGRITY, "", decl({}), "A");
+      recordModuleLock(kh, "svc-lf");
+      installFake(root, "svc-lf", "1.0.0", INTEGRITY, "global.__EXECUTED4 = true;", decl({}), "B");
+      delete (global as any).__EXECUTED4;
+      await new ModulesService().loadModulesFrom({ modules: ["svc-lf"] }, ctx(), [path.join(kh, "node_modules")]);
+      expect((global as any).__EXECUTED4).toBeUndefined();
+      expect(out()).toMatch(/refusing to load/);
     });
   });
 });

@@ -32,6 +32,7 @@ describe("typed tool registry", () => {
     "kh_fs_list", "kh_fs_read", "kh_fs_write", "kh_git_status", "kh_git_diff", "kh_git_branch_list",
     "kh_git_checkout", "kh_git_pull", "kh_git_push", "kh_git_commit", "kh_git_remotes",
     "kh_git_remote_rename", "kh_git_unpushed", "kh_git_repo_info", "kh_download_file",
+    "kh_fs_stat", "kh_fs_read_range", "kh_media_download", "kh_media_upload",
   ];
 
   it("exposes every kh_* tool from the contract, with a definition and an implementation", () => {

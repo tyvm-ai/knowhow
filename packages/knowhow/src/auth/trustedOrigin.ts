@@ -8,10 +8,9 @@
  *
  * Trusted origins for an API URL:
  *  - the API origin itself;
- *  - the frontend origin from `KNOWHOW_FRONTEND_URL` (self-hosted / custom setups);
- *  - the frontend origin derived from the API host: `api.<host>` -> `<host>`
- *    (https://api.knowhow.tyvm.ai -> https://knowhow.tyvm.ai,
- *     https://api.dev.knowhow.tyvm.ai -> https://dev.knowhow.tyvm.ai).
+ *  - the fixed frontend of the official APIs (api.knowhow.tyvm.ai, api.dev.knowhow.tyvm.ai);
+ *  - the explicit `trustedFrontendOrigins` list in ~/.knowhow/knowhow.json (sf4: nothing is derived
+ *    from the URL or from KNOWHOW_FRONTEND_URL any more).
  *
  * Carve-outs for local development: when the API host is loopback
  * (localhost / 127.x / ::1), any loopback origin (any port, http allowed) is
@@ -19,6 +18,10 @@
  *
  * Everything else must match one of those origins exactly (scheme included), and must not carry userinfo (`user:pw@host`).
  */
+
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 
 export class UntrustedLoginUrlError extends Error {
   constructor(message: string, public readonly browserUrl: string) {
@@ -40,19 +43,46 @@ function safeUrl(value: string): URL | undefined {
   }
 }
 
-/** Frontend origin derived from the API url, or undefined if there is no convention to apply. */
-export function deriveFrontendOrigin(apiUrl: string): string | undefined {
-  const api = safeUrl(apiUrl);
-  if (!api) return undefined;
-  if (api.hostname.toLowerCase().startsWith("api.") && api.hostname.length > 4) {
-    return `${api.protocol}//${api.host.slice(4)}`;
+/**
+ * Built-in frontends for the OFFICIAL APIs only (a fixed table, not derived from the URL the server hands us).
+ * Anything else (self-hosted, staging, ...) must be listed in `trustedFrontendOrigins` in ~/.knowhow/knowhow.json.
+ */
+const OFFICIAL_FRONTENDS: Record<string, string> = {
+  "https://api.knowhow.tyvm.ai": "https://knowhow.tyvm.ai",
+  "https://api.dev.knowhow.tyvm.ai": "https://dev.knowhow.tyvm.ai",
+};
+
+/** sf4: normalise a `trustedFrontendOrigins` entry to scheme://host[:port], or undefined if unusable.
+ *  Needs an explicit http(s) scheme, no userinfo; any path/query/hash is dropped; http only for loopback. */
+export function normalizeTrustedOrigin(entry: unknown): string | undefined {
+  if (typeof entry !== "string") return undefined;
+  const url = safeUrl(entry.trim());
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return undefined;
+  if (url.username || url.password) return undefined;
+  if (url.protocol === "http:" && !isLoopbackHost(url.hostname)) return undefined;
+  return url.origin;
+}
+
+/** Explicit list from the USER-level config (never the project config: a cloned repo must not widen trust). */
+export function readTrustedFrontendOrigins(
+  file = path.join(os.homedir(), ".knowhow", "knowhow.json")
+): string[] {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    return normalizeTrustedList(parsed?.trustedFrontendOrigins);
+  } catch {
+    return [];
   }
-  return undefined;
+}
+
+export function normalizeTrustedList(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  return [...new Set(list.map(normalizeTrustedOrigin).filter((o): o is string => !!o))];
 }
 
 export interface TrustedOriginOptions {
-  /** Defaults to process.env.KNOWHOW_FRONTEND_URL. */
-  frontendUrl?: string | undefined;
+  /** Explicit trusted frontends; defaults to `trustedFrontendOrigins` from ~/.knowhow/knowhow.json. */
+  trustedFrontendOrigins?: string[] | undefined;
 }
 
 /** Origins (scheme://host[:port]) that may host the login page for `apiUrl`. */
@@ -62,15 +92,16 @@ export function getTrustedLoginOrigins(
 ): string[] {
   const origins = new Set<string>();
   const api = safeUrl(apiUrl);
-  if (api) origins.add(api.origin);
-  const derived = deriveFrontendOrigin(apiUrl);
-  if (derived) origins.add(derived);
-  const envFrontend =
-    "frontendUrl" in opts ? opts.frontendUrl : process.env.KNOWHOW_FRONTEND_URL;
-  if (envFrontend) {
-    const parsed = safeUrl(envFrontend);
-    if (parsed) origins.add(parsed.origin);
+  if (api) {
+    origins.add(api.origin);
+    const official = OFFICIAL_FRONTENDS[api.origin];
+    if (official) origins.add(official);
   }
+  const explicit =
+    "trustedFrontendOrigins" in opts
+      ? normalizeTrustedList(opts.trustedFrontendOrigins)
+      : readTrustedFrontendOrigins();
+  for (const o of explicit) origins.add(o);
   return [...origins];
 }
 
@@ -110,13 +141,13 @@ export function assertTrustedLoginUrl(
 
   // Everything else (including a loopback API pointing at a remote host) needs an exactly
   // matching origin. The scheme is part of the origin, so an https API only ever trusts https
-  // frontends; http is accepted only when the API / KNOWHOW_FRONTEND_URL itself is http.
+  // frontends; http is accepted only when the API itself (or a loopback entry in trustedFrontendOrigins) is http.
   const trusted = getTrustedLoginOrigins(apiUrl, opts);
   if (!trusted.includes(url.origin)) {
     throw new UntrustedLoginUrlError(
       `The login URL origin ${url.origin} does not match the Knowhow API/frontend you are logging in to ` +
         `(expected ${trusted.join(" or ") || "a known origin"}). ` +
-        `If this is your own deployment, set KNOWHOW_FRONTEND_URL to its frontend URL.`,
+        `If this is your own deployment, add its frontend origin to "trustedFrontendOrigins" in ~/.knowhow/knowhow.json.`,
       browserUrl
     );
   }

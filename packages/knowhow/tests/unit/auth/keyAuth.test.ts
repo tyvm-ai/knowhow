@@ -27,6 +27,9 @@ jest.mock("../../../src/auth/browserLogin", () => ({
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { setJwtVaultForTests } from "../../../src/auth/jwtVault";
+import { loadJwtForApiSync } from "../../../src/auth/jwtStore";
+import { VaultProvider } from "../../../src/services/secrets/providers/VaultProvider";
 import {
   DeviceConfirmationRequiredError,
   authenticateWithKey,
@@ -148,18 +151,23 @@ describe("keyAuth", () => {
     expect(signMessage).not.toHaveBeenCalled();
   });
 
-  it("stores a refreshed JWT in the active isolated project", () => {
+  it("stores a refreshed JWT in the secrets vault, never in a .jwt file", async () => {
     const originalCwd = process.cwd();
     const temporaryProject = fs.mkdtempSync(path.join(os.tmpdir(), "knowhow-key-auth-"));
+    const vault = new VaultProvider({
+      dir: path.join(temporaryProject, "secrets"),
+      getPassphrase: async () => "pw",
+    });
     try {
       process.chdir(temporaryProject);
+      setJwtVaultForTests(vault);
 
-      storeJwt("fresh-project-jwt");
+      await storeJwt("fresh-project-jwt");
 
-      const jwtPath = path.join(temporaryProject, ".knowhow", ".jwt");
-      expect(fs.readFileSync(jwtPath, "utf8")).toBe("fresh-project-jwt");
-      expect(fs.statSync(jwtPath).mode & 0o777).toBe(0o600);
+      expect(loadJwtForApiSync("https://api.knowhow.tyvm.ai")).toBe("fresh-project-jwt");
+      expect(fs.existsSync(path.join(temporaryProject, ".knowhow", ".jwt"))).toBe(false);
     } finally {
+      setJwtVaultForTests(undefined);
       process.chdir(originalCwd);
       fs.rmSync(temporaryProject, { recursive: true, force: true });
     }

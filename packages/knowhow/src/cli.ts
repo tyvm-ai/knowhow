@@ -72,6 +72,7 @@ import { addRepoCommand } from "./commands/repo";
 import { addAppCommand } from "./commands/app";
 import { addHistoryCommand } from "./commands/history";
 import { addSecretsCommand } from "./commands/secrets";
+import { addAuthCommand } from "./commands/auth";
 import { addConfigCommand } from "./commands/config";
 import { addEnvCommand } from "./commands/env";
 
@@ -119,6 +120,7 @@ async function main() {
   addLoginCommand(program);
   addRemoteCommand(program);
   addSecretsCommand(program);
+  addAuthCommand(program);
   addConfigCommand(program);
   addEnvCommand(program);
   addOrgCommand(program);

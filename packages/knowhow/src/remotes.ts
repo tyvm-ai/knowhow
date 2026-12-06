@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { Config, KnowhowRemote } from "./types";
+import { jwtRefForRemoteName } from "./auth/jwtVault";
 
 export const DEFAULT_REMOTE_NAME = "origin";
 export const DEFAULT_API_URL = "https://api.knowhow.tyvm.ai";
@@ -15,7 +16,11 @@ export function normalizeApiUrl(apiUrl: string): string {
   return url.toString().replace(/\/$/, "");
 }
 
-export function defaultJwtPath(apiUrl: string): string {
+/**
+ * LEGACY (migration only): where the pre-vault CLI kept the login JWT for an API.
+ * Runtime code must never read or write these files; see `knowhow secrets migrate-jwt`.
+ */
+export function legacyJwtPathFor(apiUrl: string): string {
   const normalized = normalizeApiUrl(apiUrl);
   if (normalized === DEFAULT_API_URL) return ".knowhow/.jwt";
   const { hostname, port } = new URL(normalized);
@@ -38,7 +43,7 @@ export function createRemote(name: string, apiUrl: string): KnowhowRemote {
     throw new Error("Remote names may only contain letters, numbers, '.', '_' and '-'.");
   }
   const normalizedUrl = normalizeApiUrl(apiUrl);
-  return { name, apiUrl: normalizedUrl, jwtPath: defaultJwtPath(normalizedUrl) };
+  return { name, apiUrl: normalizedUrl, jwtRef: jwtRefForRemoteName(name) };
 }
 
 export function getConfiguredRemotes(config: Config): Record<string, KnowhowRemote> {
@@ -155,6 +160,12 @@ export function inferRemoteName(apiUrl: string): string {
   return hostname.toLowerCase().replace(/[^a-z0-9.-]+/g, "-");
 }
 
-export function resolveJwtPath(jwtPath: string): string {
+/** The vault reference holding this remote's login JWT (tolerates remotes saved before jwtRef existed). */
+export function getJwtRef(remote: Pick<KnowhowRemote, "name" | "jwtRef">): string {
+  return remote.jwtRef || jwtRefForRemoteName(remote.name);
+}
+
+/** LEGACY (migration only): absolute path of a pre-vault JWT file. */
+export function resolveLegacyJwtPath(jwtPath: string): string {
   return path.resolve(process.cwd(), jwtPath);
 }

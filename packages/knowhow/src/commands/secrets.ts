@@ -66,8 +66,9 @@ async function runRemoteAudit(redactor: any, opts: any, fix: boolean, log: (m: s
   const apiUrl = opts.apiUrl || KNOWHOW_API_URL;
 
   let client: InstanceType<typeof KnowhowSimpleClient>;
-  if (opts.jwtFile) {
-    const jwt = fs.readFileSync(String(opts.jwtFile).replace(/^~(?=$|\/)/, os.homedir()), "utf8").trim();
+  if (opts.jwtRef) {
+    const { services } = await import("../services");
+    const jwt = String(await services().Secrets.resolve(String(opts.jwtRef), { reason: "remote audit token" })).trim();
     client = new KnowhowSimpleClient(apiUrl, jwt);
   } else if (opts.org) {
     const { exchangeAvailablePublicKeyJwt } = await import("../auth/keyAuth");
@@ -430,7 +431,7 @@ export function addSecretsCommand(program: Command) {
     .option("--processes", "Also scan .knowhow/processes/** (process logs)")
     .option("--all", "Sessions, history and processes in ./.knowhow and ~/.knowhow")
     .option("--no-sessions", "Skip .knowhow/chats/sessions and chat history")
-    .option("--no-config", "Skip .knowhow config/state files (knowhow.json, backups, .jwt*, tasks/, docs/, prompts/)")
+    .option("--no-config", "Skip .knowhow config/state files (knowhow.json, backups, tasks/, docs/, prompts/)")
     .option("--groups <groups>", "Vault groups to check, comma-separated (default: every session group; 'always' groups only when named)")
     .option("--no-vault", "Don't load vault groups")
     .option("--from-file <files>", "Also treat values from these env files (export NAME=value) as secrets, comma-separated")
@@ -445,7 +446,7 @@ export function addSecretsCommand(program: Command) {
     .option("--ignore <refs>", "Allowlist: labels/names never treated as secrets, comma-separated (e.g. vault://work/TVM_EMAIL,JIRA_USER); adds to config secrets.redactIgnore")
     .option("--remote", "Audit the backend instead of local files: every chat session, chat message and task thread (opt-in; resumable)")
     .option("--org <orgId>", "With --remote: audit this org (exchanges the CLI public key for a token; default: current login)")
-    .option("--jwt-file <file>", "With --remote: use the token in this file")
+    .option("--jwt-ref <ref>", "With --remote: use the token behind this secret reference (e.g. vault://knowhow/JWT_PERSONAL)")
     .option("--api-url <url>", "With --remote: API base URL")
     .option("--since <date>", "With --remote: only sessions updated since this date")
     .option("--limit <n>", "With --remote: scan at most n sessions this run")
@@ -588,6 +589,31 @@ export function addSecretsCommand(program: Command) {
           );
         }
         if (leaks.length && !fix) process.exitCode = 2;
+      } catch (e) {
+        fail(e);
+      }
+    });
+
+  cmd
+    .command("migrate-jwt")
+    .description(
+      "Move .knowhow/.jwt* login tokens and grafana.secret into the vault (group 'knowhow'), rewrite knowhow.json to " +
+        "vault:// refs and delete the files. Dry run unless --apply. Never prints values."
+    )
+    .option("--apply", "Write changes (default is a dry run)")
+    .option("--global", "Migrate ~/.knowhow instead of ./.knowhow")
+    .option("--overwrite", "Replace a vault entry that already holds a different value")
+    .action(async (opts) => {
+      try {
+        const nodePath = await import("path");
+        const nodeOs = await import("os");
+        const { migrateJwt } = await import("../services/secrets/migrateJwt");
+        const knowhowDir = opts.global
+          ? process.env.KNOWHOW_GLOBAL_CONFIG_DIR || nodePath.join(nodeOs.homedir(), ".knowhow")
+          : nodePath.join(process.cwd(), ".knowhow");
+        const res = await migrateJwt({ knowhowDir, apply: !!opts.apply, overwrite: !!opts.overwrite });
+        res.lines.forEach((l) => console.log(l));
+        if (!res.applied && (res.moves.length > 0 || res.grafana)) process.exitCode = 2;
       } catch (e) {
         fail(e);
       }

@@ -1,6 +1,14 @@
 {
   "name": "@tyvm/knowhow-module-tracing",
   "version": "0.1.0",
+  "knowhow": {
+    "capabilities": {
+      "shell": false,
+      "network": true,
+      "filesOutsideProject": false,
+      "secrets": false
+    }
+  },
   "description": "OpenTelemetry tracing module for @tyvm/knowhow — sends CLI agent traces to Grafana Tempo",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",

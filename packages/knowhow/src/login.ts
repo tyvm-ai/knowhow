@@ -13,14 +13,14 @@ import {
   registerPublicKey,
 } from "./auth/keyAuth";
 import { getDefaultPrivateKeyPath, getOrCreatePublicKey } from "./auth/keyManager";
-import { sanitizeJwt, storeJwtForApi } from "./auth/jwtStore";
+import { sanitizeJwt, storeJwtForApi, loadJwtFromRef } from "./auth/jwtStore";
 import { getOrgIdForApi, setOrgIdForApi } from "./auth/environmentAuth";
 import {
   createRemote,
   findRemoteForApi,
   inferRemoteName,
   registerRemote,
-  resolveJwtPath,
+  getJwtRef,
 } from "./remotes";
 import { KnowhowRemote } from "./types";
 
@@ -53,8 +53,8 @@ export async function login(
 
   if (jwtFlag) {
     const jwt = await ask("Enter your JWT: ");
-    const jwtFile = storeJwtForApi(jwt, remote.apiUrl, remote.jwtPath);
-    console.log(`JWT updated successfully in ${path.relative(process.cwd(), jwtFile)}.`);
+    const jwtRef = await storeJwtForApi(jwt, remote.apiUrl, getJwtRef(remote));
+    console.log(`JWT updated successfully in ${jwtRef} (secrets vault).`);
   } else if (options.org === true) {
     // Reset the org: skip key auth (it is bound to the saved org) and let the user choose on the approval page.
     const selectedIdentityPath = identityPath ?? getDefaultPrivateKeyPath();
@@ -282,14 +282,13 @@ export async function loadJwt(remote?: KnowhowRemote): Promise<string> {
   const selectedRemote = remote ??
     findRemoteForApi(await getConfig(), KNOWHOW_API_URL) ??
     createRemote(inferRemoteName(KNOWHOW_API_URL), KNOWHOW_API_URL);
-  const jwtFile = resolveJwtPath(selectedRemote.jwtPath);
-  const jwt = fs.existsSync(jwtFile) ? sanitizeJwt(fs.readFileSync(jwtFile, "utf8")) : "";
+  const jwtRef = getJwtRef(selectedRemote);
+  const jwt = await loadJwtFromRef(jwtRef);
 
   if (!jwt) {
-    if (!fs.existsSync(jwtFile)) {
-      throw new Error(`Error: JWT file not found: ${jwtFile}`);
-    }
-    throw new Error("Error: JWT is empty. Re-login with knowhow login --jwt.");
+    throw new Error(
+      `Error: no login token in ${jwtRef}. Run \`knowhow login --remote ${selectedRemote.name}\` (or set KNOWHOW_JWT).`
+    );
   }
 
   return jwt;

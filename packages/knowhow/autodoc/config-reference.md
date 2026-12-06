@@ -50,6 +50,7 @@ During `knowhow init`, Knowhow also creates a global config at:
 | `modules` | `string[]` | **Yes** | `[]` | Extra NPM modules to load (tools/agents/plugins/clients). |
 | `agents` | `Assistant[]` | **Yes** | see default | Custom chat agents available in Knowhow chat. |
 | `mcps` | `McpConfig[]` | **Yes** | see defaults | MCP servers to start/connect. |
+| `trustedFrontendOrigins` | `string[]` | No | `[]` | Extra browser-login frontend origins you trust (`https://` or loopback `http://`, no userinfo; user config only). Never derived from the API URL. |
 | `modelProviders` | `ModelProvider[]` | **Yes** | see defaults | Custom model provider endpoints/config. |
 | `ycmd` | `{ enabled?: boolean; installPath?: string; port?: number; logLevel?: ...; completionTimeout?: number }` | No | see defaults | ycmd language server configuration. |
 | `files` | `{ remotePath: string; localPath: string; direction?: "download" \| "upload" \| "sync" }[]` | No | — | Remote/local file sync configuration. |
@@ -345,7 +346,16 @@ Each `EmbedSource` has:
 
 ---
 
+## `trustedFrontendOrigins`
+
+- **Type:** `string[]`
+- **Required:** No
+- **Default:** none (only the official frontends are trusted)
+- **Notes:** read from `~/.knowhow/knowhow.json` only. Entries are normalised to an origin (path dropped); `https://` is required, `http://` only for localhost/loopback; entries with a username/password are ignored.
+
 ## `mcps` (MCP servers)
+
+> `autoConnect` only takes effect for pinned entries (exact version + recorded integrity). An unpinned `npx`/`bunx`/`pnpm dlx` server never auto-connects.
 
 - **Type:** `McpConfig[]`
 - **Required:** Yes
@@ -357,7 +367,7 @@ Each `EmbedSource` has:
 | Field | Type | Required | Default | Description |
 |---|---|---:|---|---|
 | `name` | `string` | **Yes** | — | MCP server name. |
-| `autoConnect` | `boolean` | No | — | Whether to auto-connect. |
+| `autoConnect` | `boolean` | No | — | Whether to auto-connect (only honoured for pinned entries; see above). |
 | `command` | `string` | No | — | Command to run (e.g., `npx`). |
 | `args` | `string[]` | No | — | Command arguments. |
 | `url` | `string` | No | — | If provided, connect via URL instead of launching a process. |
@@ -400,7 +410,7 @@ For `npx`/`bunx`/`pnpm dlx` servers the package argument should be an exact vers
 | `url` | `string` | No | — | Base URL for the provider endpoint. |
 | `envKey` | `string` | No | — | Environment variable name holding provider auth (e.g., `OPENAI_API_KEY`). |
 | `headers` | `{ [key: string]: string }` | No | — | Additional HTTP headers. |
-| `jwtFile` | `string` | No | — | Path to a JWT file. |
+| `jwtFile` | `string` | No | — | Legacy. A `vault://group/NAME` ref is read from the vault; a `.jwt*` name resolves to `KNOWHOW_JWT` or the active remote's vault token. Login JWTs are no longer stored in files. |
 | `timeout` | `number` | No | — | Request timeout. |
 | `extra_body` | `Record<string, any>` | No | — | Extra fields injected into provider requests. |
 | `pricing` | `Record<string, { input?: number; output?: number; cached_input?: number; cache_hit?: number }>` | No | — | Optional model pricing map. |

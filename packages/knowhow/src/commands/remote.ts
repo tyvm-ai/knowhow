@@ -8,7 +8,7 @@ import {
   getRemoteByName,
   getRemoteOverrideWarning,
   registerRemote,
-  resolveJwtPath,
+  getJwtRef,
 } from "../remotes";
 
 export function addRemoteCommand(program: Command): void {
@@ -64,7 +64,7 @@ export function addRemoteCommand(program: Command): void {
       }
       for (const [name, remote] of Object.entries(remotes)) {
         const marker = (config.activeRemote ?? DEFAULT_REMOTE_NAME) === name ? "*" : " ";
-        console.log(`${marker} ${name}\t${remote.apiUrl}\t${remote.jwtPath}${remote.orgId ? `\t${remote.orgId}` : ""}`);
+        console.log(`${marker} ${name}\t${remote.apiUrl}\t${getJwtRef(remote)}${remote.orgId ? `\t${remote.orgId}` : ""}`);
       }
       const warning = getRemoteOverrideWarning(config);
       if (warning) console.warn(warning);
@@ -84,14 +84,14 @@ export function addRemoteCommand(program: Command): void {
     });
 
   command
-    .command("get-jwt-path")
-    .description("Print the absolute JWT path for a remote")
+    .command("get-jwt-ref")
+    .description("Print the vault reference that holds a remote's login JWT (never the token itself)")
     .argument("[name]", "Remote name")
     .action(async (name?: string) => {
       const config = await getConfig();
       const selectedName = name ?? config.activeRemote ?? DEFAULT_REMOTE_NAME;
       const remote = getRemoteByName(config, selectedName);
       if (!remote) throw new Error(`Unknown remote '${selectedName}'.`);
-      console.log(resolveJwtPath(remote.jwtPath));
+      console.log(getJwtRef(remote));
     });
 }

@@ -1,7 +1,8 @@
 import { Command } from "commander";
 import * as crypto from "crypto";
 import * as fs from "fs";
-import { execSync } from "child_process";
+import { spawnSync } from "child_process";
+import { splitArgv } from "../utils/lintCommand";
 import { globSync } from "glob";
 import { getHashes, saveHashes } from "../hashes";
 
@@ -19,6 +20,26 @@ function hashFiles(files: string[]): string {
     hash.update(content);
   }
   return hash.digest("hex");
+}
+
+const SHELL_SYNTAX = /&&|\|\||[;|<>`\n]|\$\(|\$\{|\$[A-Za-z_]/;
+
+/**
+ * SECURITY (sf4): `--run` is executed WITHOUT a shell by default (argv split, quotes honoured), so nothing in the string
+ * (or a glob-expanded file name) is ever interpreted as shell syntax. Commands that need `&&`, pipes, redirects or
+ * `$VAR` must say so with `--shell`.
+ */
+export function planRun(run: string, useShell: boolean): { file: string; args: string[] } {
+  if (useShell) return { file: "/bin/sh", args: ["-c", run] };
+  const unquoted = run.replace(/'[^']*'|"[^"]*"/g, "");
+  if (SHELL_SYNTAX.test(unquoted)) {
+    throw new Error(
+      "--run contains shell syntax (&&, ||, ;, |, redirects, $VAR, backticks). It is run without a shell; add --shell to use /bin/sh."
+    );
+  }
+  const argv = splitArgv(run);
+  if (argv.length === 0) throw new Error("--run is empty");
+  return { file: argv[0], args: argv.slice(1) };
 }
 
 export function addHashCommand(program: Command): void {
@@ -54,6 +75,7 @@ export function addHashCommand(program: Command): void {
         "If changed (or first run), run this shell command and — only if it " +
         "succeeds — save the new hash. Replaces the '(hash) || (build && hash --save)' pattern."
     )
+    .option("--shell", "Run --run through /bin/sh (needed for &&, pipes, redirects, $VAR). Default: no shell, argv only.")
     .option("--verbose", "Print what files were found and the computed hash")
     .action(
       async (opts: {
@@ -62,6 +84,7 @@ export function addHashCommand(program: Command): void {
         output?: string;
         save?: boolean;
         run?: string;
+        shell?: boolean;
         verbose?: boolean;
       }) => {
         const hashes = await getHashes();
@@ -140,11 +163,17 @@ export function addHashCommand(program: Command): void {
           if (opts.verbose) {
             console.error(`[knowhow hash] ✗ changed — running "${opts.run}"`);
           }
+          let plan: { file: string; args: string[] };
           try {
-            execSync(opts.run, { stdio: "inherit", shell: "/bin/sh" });
+            plan = planRun(opts.run, !!opts.shell);
           } catch (err: any) {
+            console.error(`[knowhow hash] ${err.message}`);
+            process.exit(2);
+          }
+          const res = spawnSync(plan.file, plan.args, { stdio: "inherit" });
+          if (res.error || res.status !== 0) {
             // Command failed — do NOT save the hash so it retries next time.
-            process.exit(typeof err?.status === "number" ? err.status : 1);
+            process.exit(typeof res.status === "number" && res.status !== 0 ? res.status : 1);
           }
 
           // Command succeeded — only save the hash if --save was also passed.

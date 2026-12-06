@@ -3,11 +3,14 @@ import { PluginBase, PluginMeta } from "./PluginBase";
 import { PluginContext } from "./types";
 import { EventService } from "../services/EventService";
 import { spawn } from "child_process";
+import { buildLintInvocation } from "../utils/lintCommand";
 
 export interface LintJob {
   filePath: string;
   extension: string;
   command: string;
+  /** Config template (`$1` = file); the file is passed as an argument, never interpolated. */
+  template?: string;
 }
 
 export interface LintRunState {
@@ -69,12 +72,15 @@ export class LinterPlugin extends PluginBase {
       return;
     }
 
-    let lintCommand = config.lintCommands[extension];
-    if (lintCommand.includes("$1")) {
-      lintCommand = lintCommand.replace("$1", filePath);
-    }
-
-    const job: LintJob = { filePath, extension, command: lintCommand };
+    // SECURITY (sf4): keep the template and pass the file as an argument (see utils/lintCommand.ts);
+    // `command` is only the display string.
+    const template = config.lintCommands[extension];
+    const job: LintJob = {
+      filePath,
+      extension,
+      command: buildLintInvocation(template, filePath).display,
+      template,
+    };
 
     const state = this.runState.get(extension);
 
@@ -141,7 +147,8 @@ You will receive the results shortly. Continue working and the linter output wil
     let stdout = "";
     let stderr = "";
 
-    const child = spawn(command, { shell: true });
+    const inv = buildLintInvocation(job.template ?? command, filePath);
+    const child = spawn(inv.file, inv.args, { shell: false });
 
     child.stdout?.on("data", (d: Buffer) => {
       stdout += d.toString();

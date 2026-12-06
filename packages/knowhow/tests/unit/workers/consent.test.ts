@@ -149,6 +149,12 @@ describe("ensureWorkerConsent", () => {
     expect(consentNotice(false)).not.toMatch(/raw SHELL/);
     expect(consentNotice(true)).toMatch(/raw SHELL/);
   });
+
+  it("states plainly that agents can read/change files and run programs as your user", () => {
+    for (const full of [false, true]) {
+      expect(consentNotice(full)).toMatch(/agents can read and change files and run programs as your user/);
+    }
+  });
 });
 
 describe("consent file", () => {

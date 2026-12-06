@@ -5,6 +5,7 @@ import * as fs from "fs";
 import { KnowhowSimpleClient, KNOWHOW_API_URL } from "../services/KnowhowClient";
 import { McpService } from "../services/Mcp";
 import http from "../utils/http";
+import { getJwtRef, getActiveRemoteSync } from "../remotes";
 import {
   applyUpdates,
   pinEntryIfUnpinned,
@@ -785,7 +786,7 @@ async function addRemoteMcp(
     const proxyUrl = `${KNOWHOW_API_URL}/api/mcp-proxy/${server.id}/mcp`;
     console.log(`  Proxy URL: ${proxyUrl}`);
     console.log(`\nTo use this MCP locally via the backend proxy, add to your config:`);
-    console.log(`  knowhow mcp add ${name}-remote ${proxyUrl} --auth-token-file .knowhow/.jwt`);
+    console.log(`  knowhow mcp add ${name}-remote ${proxyUrl} --auth-token-file ${getJwtRef(getActiveRemoteSync())}`);
 
     // Remind users to create secrets if authConfig references secret keys
     if (body.authConfig) {

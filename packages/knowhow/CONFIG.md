@@ -154,14 +154,51 @@ knowhow mcp update foo --remote --url https://...   # unchanged: update a server
 `authorization_token_file` accepts a plain path **or a secret reference** (`vault://group/NAME`, `keychain://...`, `env://`, ...), which is
 resolved through the secrets service and never read from disk. `knowhow config migrate-secrets` (dry run by default, `--apply` to write)
 moves the contents of referenced token files into the vault (group `mcp`, name `<SERVER>_TOKEN`) and rewrites the entry to a `vault://mcp/...` reference;
-it never prints token contents. Delete the leftover plaintext file afterwards. The CLI's own rotating `.knowhow/.jwt*` files are not migrated; they,
-`grafana.secret` and any other token file that remains are kept at mode `0600` (a one-line warning is printed when they had been widened; skipped on Windows).
+it never prints token contents. Delete the leftover plaintext file afterwards. Login tokens and `grafana.secret` are handled by `knowhow secrets migrate-jwt` (see docs/secrets.md); any other token file that remains is kept at mode `0600` (a one-line warning is printed when they had been widened; skipped on Windows).
 
 ### Module installs (`knowhow modules`)
 
 Each installed module's resolved version and integrity are recorded in `<.knowhow dir>/modules.lock.json` (local `.knowhow`, or `~/.knowhow` with `--global`) and verified
 before the module is loaded. A mismatch refuses to load the module; review it, then run `knowhow modules trust <module>` (`-y` for non-interactive use).
-Modules installed before this existed are locked on their first successful load (warning); set `KNOWHOW_MODULES_LOCK=strict` to refuse unlocked modules.
+**Strict by default:** a module with no lock entry is refused. Install it with `knowhow modules install <module>` (which records the lock) or review it and
+run `knowhow modules trust <module>`. To restore the old behaviour (warn, then lock on first load) set `KNOWHOW_MODULES_LOCK=warn`.
+
+**Capabilities.** A module declares what it needs in its `package.json`:
+
+```json
+{ "knowhow": { "capabilities": { "shell": true, "network": ["api.example.com"], "filesOutsideProject": false, "secrets": true } } }
+```
+
+`network` is `true` (any host), `false`, or a list of hosts. A module that declares nothing is treated as needing **everything**. The approved set is stored in
+`modules.lock.json`. If an install/update or a load finds a module with MORE than was approved, it is refused ("+ shell") until you run
+`knowhow modules trust <module>`, which shows the diff and asks (non-interactive: `--yes`). Narrowing is accepted silently.
+These declarations are consent and audit, not a sandbox: a module is still arbitrary Node code running in the CLI process.
+
+If the package ships an `npm-shrinkwrap.json` / `package-lock.json`, its dependencies are installed with `npm ci` against it and the lockfile's sha256 is recorded
+and re-checked on load. Packages without a lockfile install with a warning (transitive dependencies are not pinned).
+
+### Frontend login origins (`trustedFrontendOrigins`)
+
+`knowhow login` only follows a browser-login redirect to the official frontends, plus any origin you list here in `~/.knowhow/knowhow.json`
+(the user config; a project `.knowhow/knowhow.json` is **not** read for this):
+
+```json
+{ "trustedFrontendOrigins": ["https://app.example.com", "http://localhost:3000"] }
+```
+
+Entries must be `https://` (`http://` only for localhost/loopback), with no username/password; any path is dropped. The trusted origin is never derived from the
+API URL or `KNOWHOW_FRONTEND_URL`.
+
+### MCP `autoConnect`
+
+An MCP server only auto-connects when it is pinned (an exact version and a recorded integrity from `knowhow mcp install`). An unpinned `npx`/`bunx`/`pnpm dlx`
+server never auto-connects, even with `autoConnect: true` (a warning explains how to pin it). Servers that run your own `command` or a URL still
+need an explicit `autoConnect: true`.
+
+### `knowhow hash --run`
+
+`--run "<command>"` is run without a shell (arguments are split like a shell would, but `&&`, `|`, `;`, `$(...)`, redirects are refused).
+Add `--shell` to run it through `/bin/sh -c` when you really need shell syntax.
 
 See [docs/secrets.md](./docs/secrets.md) for `knowhow secrets` / `knowhow env`.
 

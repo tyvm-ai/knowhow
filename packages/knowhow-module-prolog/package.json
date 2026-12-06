@@ -1,6 +1,14 @@
 {
   "name": "@tyvm/knowhow-module-prolog",
   "version": "0.0.1",
+  "knowhow": {
+    "capabilities": {
+      "shell": false,
+      "network": false,
+      "filesOutsideProject": false,
+      "secrets": false
+    }
+  },
   "description": "Prolog world-model querying and symbolic plan evaluation tools for Knowhow",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",

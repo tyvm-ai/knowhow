@@ -310,7 +310,7 @@ knowhow secrets audit --json                           # machine-readable (names
 knowhow secrets audit path/to/file-or-dir              # explicit targets
 ```
 
-By default the audit also scans `.knowhow` config and state files (`knowhow.json`, its `.bak*` copies, `.jwt*`, `grafana.secret`, `tasks/`, `docs/`, `prompts/`).
+By default the audit also scans `.knowhow` config and state files (`knowhow.json`, its `.bak*` copies, legacy `.jwt*` / `grafana.secret` leftovers, `tasks/`, `docs/`, `prompts/`).
 It never scans the vault, key files (`id_*`, `*.pem`, `*.key`, `*.enc`), `.git` or `node_modules`. Files the CLI reads at runtime (config, token files) are
 **report only**: `--fix` will not rewrite them; use `knowhow config migrate-secrets --apply` instead.
 
@@ -440,6 +440,28 @@ org vault (`--user` for your user vault) without it going through your shell his
 The knowhow-web backend reads its own secrets through `getSecret()` (`src/util/secretEnv.ts`).
 With `KNOWHOW_SCRUB_ENV=true`, it captures them at boot and deletes them from `process.env`, so
 spawned processes never inherit them. It also supports `NAME_FILE=/run/secrets/...`.
+
+## Login tokens (JWTs) live in the vault
+
+`knowhow login` no longer writes `.knowhow/.jwt*`. Each remote in `.knowhow/knowhow.json` has a `jwtRef`
+(`vault://knowhow/JWT_ORIGIN`, `JWT_DEV`, `JWT_LOCAL`, ... one entry per remote or org, e.g. `JWT_PERSONAL`) and
+the token is stored encrypted in the `knowhow` vault group. The first login creates the group and asks for a new
+passphrase. There is no fallback to token files.
+
+- **Order:** the `KNOWHOW_JWT` env var (cloud workers, CI, sandboxes) always wins, then the remote's `jwtRef`.
+- **Unlocking:** `knowhow chat`, `agent` and `worker` print `secrets are required, unlocking: ai, knowhow` and
+  ask for the passphrase once (reused for groups sharing it). Without a TTY and with a locked vault they fail with
+  `run knowhow secrets unlock <groups>`. Nothing is unlocked when `KNOWHOW_JWT` is set and nothing else needs the vault.
+- **Migration:** `knowhow secrets migrate-jwt` (dry run, never prints a value), then
+  `knowhow secrets migrate-jwt --apply [--global] [--overwrite]`. It imports every `.knowhow/.jwt*` (including odd
+  names such as `.jwt.prod`) and `.knowhow/grafana.secret` into the `knowhow` group, sets `jwtRef`, drops `jwtPath`,
+  rewrites MCP `authorization_token_file: ".knowhow/.jwt"` to a `vault://` ref and then deletes the files.
+  Nothing is deleted unless the vault write succeeded; it is safe to re-run.
+- **Agents and scripts:** `knowhow auth token [--remote dev|prod|<name>]` prints the token (stdout only; the
+  output filter redacts it in agent transcripts). `knowhow auth claims` prints org, user, scopes and expiry and
+  never the token. Exit codes: 3 vault locked, 4 not logged in, 5 token expired. `knowhow auth token --identity`
+  mints a short-lived token from the registered Ed25519 identity (unattended machines; no vault, nothing written).
+- **Other values:** `grafana.secret` in config accepts `vault://knowhow/GRAFANA_SECRET`.
 
 ## Secret agent socket (deferred)
 

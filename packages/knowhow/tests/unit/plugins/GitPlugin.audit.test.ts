@@ -167,4 +167,100 @@ describe("working-set cleanup planning", () => {
     expect(res.find((r) => r.localTaskId === "task-1")!.status).toBe("deleted");
     expect(res.find((r) => r.localTaskId === "task-3")).toMatchObject({ status: "error", error: "boom" });
   });
+
+  describe("immediate purge (bulk + fallback)", () => {
+    const purged = (id: string, extra = {}) => ({
+      taskId: id,
+      status: "purged" as const,
+      deletedSnapshots: 2,
+      versionsDeleted: 5,
+      ...extra,
+    });
+
+    it("uses the bulk purge with reason secret-exposure and forgets local push state", async () => {
+      task("task-1", "remote-1");
+      const targets = planWorkingSetCleanup([finding("task-1")], dir);
+      const api = {
+        deleteTaskWorkingSet: jest.fn(),
+        purgeTaskWorkingSets: jest.fn().mockResolvedValue({ results: [purged("remote-1")], truncated: false }),
+      };
+      const res = await applyWorkingSetCleanup(targets, api, dir, { apply: true });
+      expect(api.purgeTaskWorkingSets).toHaveBeenCalledWith({ taskIds: ["remote-1"], reason: "secret-exposure" });
+      expect(api.deleteTaskWorkingSet).not.toHaveBeenCalled();
+      expect(res[0]).toMatchObject({ status: "deleted", deletedSnapshots: 2, versionsDeleted: 5 });
+      expect(res[0].graceWindow).toBeUndefined();
+      expect(fs.existsSync(path.join(dir, "task-1", "working-set-sync.json"))).toBe(false);
+    });
+
+    it("chunks into <=100 task ids per call", async () => {
+      const targets = Array.from({ length: 205 }, (_, i) => ({
+        localTaskId: `t${i}`,
+        remoteTaskId: `r${i}`,
+        pushedLocally: false,
+        stillInFiles: false,
+        paths: [],
+      }));
+      const api = {
+        deleteTaskWorkingSet: jest.fn(),
+        purgeTaskWorkingSets: jest.fn(async (req: { taskIds: string[] }) => ({
+          results: req.taskIds.map((id) => purged(id)),
+        })),
+      };
+      const res = await applyWorkingSetCleanup(targets, api, dir, { apply: true });
+      expect(api.purgeTaskWorkingSets.mock.calls.map((c) => c[0].taskIds.length)).toEqual([100, 100, 5]);
+      expect(res).toHaveLength(205);
+      expect(res.every((r) => r.status === "deleted")).toBe(true);
+    });
+
+    it("reports per-task errors from a partial bulk answer without failing the others", async () => {
+      task("task-1", "remote-1");
+      task("task-3", "remote-3");
+      const targets = planWorkingSetCleanup([finding("task-1"), finding("task-3")], dir);
+      const api = {
+        deleteTaskWorkingSet: jest.fn(),
+        purgeTaskWorkingSets: jest.fn().mockResolvedValue({
+          results: [purged("remote-1"), { taskId: "remote-3", status: "error", failures: 1 }],
+        }),
+      };
+      const res = await applyWorkingSetCleanup(targets, api, dir, { apply: true });
+      expect(res.find((r) => r.localTaskId === "task-1")!.status).toBe("deleted");
+      expect(res.find((r) => r.localTaskId === "task-3")!.status).toBe("error");
+      // a failed purge keeps the local state so a retry is possible
+      expect(fs.existsSync(path.join(dir, "task-3", "working-set-sync.json"))).toBe(true);
+    });
+
+    it.each([400, 404, 405])("falls back to single deletes when the bulk route answers %i (older server)", async (code) => {
+      task("task-1", "remote-1");
+      const targets = planWorkingSetCleanup([finding("task-1")], dir);
+      const api = {
+        // old server: the plain delete ignores purge=immediate and answers the old shape
+        deleteTaskWorkingSet: jest.fn().mockResolvedValue({ taskId: "remote-1", deletedSnapshots: 1 }),
+        purgeTaskWorkingSets: jest.fn().mockRejectedValue(Object.assign(new Error("x"), { response: { status: code } })),
+      };
+      const res = await applyWorkingSetCleanup(targets, api, dir, { apply: true });
+      expect(api.deleteTaskWorkingSet).toHaveBeenCalledWith("remote-1");
+      expect(res[0]).toMatchObject({ status: "deleted", deletedSnapshots: 1, graceWindow: true });
+    });
+
+    it("does not fall back (and does not throw) on other bulk errors", async () => {
+      task("task-1", "remote-1");
+      const targets = planWorkingSetCleanup([finding("task-1")], dir);
+      const api = {
+        deleteTaskWorkingSet: jest.fn(),
+        purgeTaskWorkingSets: jest.fn().mockRejectedValue(Object.assign(new Error("slow down"), { response: { status: 429 } })),
+      };
+      const res = await applyWorkingSetCleanup(targets, api, dir, { apply: true });
+      expect(api.deleteTaskWorkingSet).not.toHaveBeenCalled();
+      expect(res[0]).toMatchObject({ status: "error", error: "slow down" });
+    });
+
+    it("never calls the bulk route in dry-run", async () => {
+      task("task-1", "remote-1");
+      const targets = planWorkingSetCleanup([finding("task-1")], dir);
+      const api = { deleteTaskWorkingSet: jest.fn(), purgeTaskWorkingSets: jest.fn() };
+      const res = await applyWorkingSetCleanup(targets, api, dir, { apply: false });
+      expect(api.purgeTaskWorkingSets).not.toHaveBeenCalled();
+      expect(res[0].status).toBe("dry-run");
+    });
+  });
 });

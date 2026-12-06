@@ -1,6 +1,9 @@
 import { PluginBase, PluginMeta } from "./PluginBase";
 import { PluginContext } from "./types";
-import { execAsync } from "../utils";
+import { execFileAsync } from "../utils/execFileAsync";
+
+/** SECURITY (sf4): tmux is always run with an argv array (no shell). */
+const tmux = (args: string[]) => execFileAsync("tmux", args);
 
 export class TmuxPlugin extends PluginBase {
   static readonly meta: PluginMeta = {
@@ -24,8 +27,7 @@ export class TmuxPlugin extends PluginBase {
    */
   async isInTmux(): Promise<boolean> {
     try {
-      const { stdout } = await execAsync("echo $TMUX");
-      return stdout.trim().length > 0;
+      return (process.env.TMUX ?? "").trim().length > 0;
     } catch {
       return false;
     }
@@ -36,9 +38,11 @@ export class TmuxPlugin extends PluginBase {
    */
   async getCurrentSession(): Promise<string> {
     try {
-      const { stdout } = await execAsync(
-        "tmux display-message -p '#{session_name}:#{window_index}:#{window_name}'"
-      );
+      const { stdout } = await tmux([
+        "display-message",
+        "-p",
+        "#{session_name}:#{window_index}:#{window_name}",
+      ]);
       return stdout.trim();
     } catch (error) {
       return "";
@@ -50,7 +54,7 @@ export class TmuxPlugin extends PluginBase {
    */
   async getSessions(): Promise<string[]> {
     try {
-      const { stdout } = await execAsync("tmux list-sessions");
+      const { stdout } = await tmux(["list-sessions"]);
       return stdout
         .trim()
         .split("\n")
@@ -65,7 +69,7 @@ export class TmuxPlugin extends PluginBase {
    */
   async getWindows(): Promise<string[]> {
     try {
-      const { stdout } = await execAsync("tmux list-windows");
+      const { stdout } = await tmux(["list-windows"]);
       return stdout
         .trim()
         .split("\n")
@@ -80,9 +84,12 @@ export class TmuxPlugin extends PluginBase {
    */
   async getPanes(): Promise<string[]> {
     try {
-      const { stdout } = await execAsync(
-        "tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index} #{pane_title} #{pane_current_command} #{pane_current_path}'"
-      );
+      const { stdout } = await tmux([
+        "list-panes",
+        "-a",
+        "-F",
+        "#{session_name}:#{window_index}.#{pane_index} #{pane_title} #{pane_current_command} #{pane_current_path}",
+      ]);
       return stdout
         .trim()
         .split("\n")

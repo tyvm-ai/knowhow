@@ -136,7 +136,7 @@ export const defaultConfig = {
     origin: {
       name: "origin",
       apiUrl: "https://api.knowhow.tyvm.ai",
-      jwtPath: ".knowhow/.jwt",
+      jwtRef: "vault://knowhow/JWT_ORIGIN",
     },
   },
 
@@ -161,7 +161,6 @@ const globalTemplateFiles = {
   "language.json": JSON.stringify(defaultLanguage, null, 2),
   ".ignore": "",
   ".hashes.json": "{}",
-  ".jwt": "",
 };
 
 for (const prompt of Prompts) {

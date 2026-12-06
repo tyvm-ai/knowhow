@@ -1,6 +1,14 @@
 {
   "name": "@tyvm/knowhow-module-terminal",
   "version": "0.0.20",
+  "knowhow": {
+    "capabilities": {
+      "shell": true,
+      "network": true,
+      "filesOutsideProject": false,
+      "secrets": true
+    }
+  },
   "description": "Terminal addon module for @tyvm/knowhow — portless PTY over the tunnel WebSocket",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",

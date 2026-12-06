@@ -1,9 +1,10 @@
-import fs from "fs";
-import path from "path";
-import { findRemoteForApiSync, resolveJwtPath } from "../remotes";
-import { enforceOwnerOnly } from "../services/secrets/tokenFiles";
+import { createRemote, findRemoteForApiSync, getJwtRef, inferRemoteName } from "../remotes";
+import { readVaultRefSync, writeVaultRef, VaultLockedError, parseVaultRef, getJwtVault } from "./jwtVault";
 
-const PRODUCTION_API_HOST = "api.knowhow.tyvm.ai";
+/**
+ * Login JWTs are stored ONLY in the secrets vault (vault://knowhow/JWT_<REMOTE>), never in `.knowhow/.jwt*` files.
+ * The legacy files are read by `knowhow secrets migrate-jwt` alone.
+ */
 
 /**
  * Clean up a pasted/echoed JWT: surrounding whitespace/newlines, wrapping quotes, and a stray leading `-n` (what
@@ -17,68 +18,47 @@ export function sanitizeJwt(raw: string | undefined | null): string {
   return jwt;
 }
 
-/** Return a readable, environment-specific JWT filename for an API URL. */
-export function getJwtFileName(apiUrl: string): string {
-  try {
-    const { hostname, port } = new URL(apiUrl);
-    const normalizedHost = hostname.toLowerCase();
-
-    if (normalizedHost === PRODUCTION_API_HOST) return ".jwt";
-    if (
-      normalizedHost === "localhost" ||
-      normalizedHost === "::1" ||
-      normalizedHost.startsWith("127.")
-    ) {
-      return ".jwt.local";
-    }
-    if (normalizedHost === "api.dev.knowhow.tyvm.ai" || normalizedHost.includes(".dev.")) {
-      return ".jwt.dev";
-    }
-
-    const environment = `${normalizedHost}${port ? `-${port}` : ""}`
-      .replace(/[^a-z0-9.-]+/g, "-")
-      .replace(/^-+|-+$/g, "");
-    return environment ? `.jwt.${environment}` : ".jwt";
-  } catch {
-    return ".jwt";
-  }
-}
-
-export function getJwtFilePath(
-  apiUrl: string,
-  configDir = path.join(process.cwd(), ".knowhow")
-): string {
-  return path.join(configDir, getJwtFileName(apiUrl));
+/** The vault ref for the remote that serves `apiUrl` (configured remote, else the inferred default name). */
+export function jwtRefForApi(apiUrl: string): string {
+  const remote = findRemoteForApiSync(apiUrl) ?? createRemote(inferRemoteName(apiUrl), apiUrl);
+  return getJwtRef(remote);
 }
 
 /**
- * Load the JWT selected for an environment. The optional legacy path provides
- * the directory for configs that historically pointed at `.jwt`.
+ * Synchronous, never-prompting read. Returns "" when nothing is stored; throws VaultLockedError when the vault
+ * group exists but is locked in this process/session.
  */
-export function loadJwtFromDisk(apiUrl: string, legacyPath?: string): string {
-  const basePath = legacyPath ?? path.join(process.cwd(), ".knowhow", ".jwt");
-  const configuredPath = findRemoteForApiSync(apiUrl)?.jwtPath;
-  const jwtPath = configuredPath
-    ? resolveJwtPath(configuredPath)
-    : path.join(path.dirname(basePath), getJwtFileName(apiUrl));
-  if (!fs.existsSync(jwtPath)) return "";
-  // CLI-5: keep login tokens owner-only (repairs + one-line warning if widened)
-  enforceOwnerOnly(jwtPath);
-  return sanitizeJwt(fs.readFileSync(jwtPath, "utf8"));
+export function loadJwtForApiSync(apiUrl: string, ref: string = jwtRefForApi(apiUrl)): string {
+  return sanitizeJwt(readVaultRefSync(ref));
 }
 
-/** Atomically store a JWT in the file selected for the API environment. */
-export function storeJwtForApi(jwt: string, apiUrl: string, configuredPath?: string): string {
-  const jwtFilePath = configuredPath ? resolveJwtPath(configuredPath) : getJwtFilePath(apiUrl);
-  const directory = path.dirname(jwtFilePath);
-  const temporaryPath = `${jwtFilePath}.${process.pid}.tmp`;
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+/** Like loadJwtForApiSync but returns "" instead of throwing when the vault is locked. */
+export function tryLoadJwtForApiSync(apiUrl: string, ref?: string): string {
   try {
-    fs.writeFileSync(temporaryPath, sanitizeJwt(jwt), { mode: 0o600, flag: "wx" });
-    fs.renameSync(temporaryPath, jwtFilePath);
-    fs.chmodSync(jwtFilePath, 0o600);
-  } finally {
-    fs.rmSync(temporaryPath, { force: true });
+    return loadJwtForApiSync(apiUrl, ref);
+  } catch (err) {
+    if (err instanceof VaultLockedError) return "";
+    throw err;
   }
-  return jwtFilePath;
+}
+
+/** Async read of a vault ref; unlocks the group (prompting on a TTY) when needed. */
+export async function loadJwtFromRef(ref: string): Promise<string> {
+  const parsed = parseVaultRef(ref);
+  if (!parsed) throw new Error(`Not a vault reference: ${ref}`);
+  const vault = getJwtVault();
+  if (!vault.hasGroup(parsed.group)) return "";
+  try {
+    const values = await vault.readGroup(parsed.group);
+    return sanitizeJwt(values[parsed.name]);
+  } catch (err: any) {
+    if (/No TTY|passphrase/i.test(String(err?.message))) throw new VaultLockedError(parsed.group);
+    throw err;
+  }
+}
+
+/** Store a JWT in the vault (creates the group on first use, prompting for a new passphrase). Returns the ref. */
+export async function storeJwtForApi(jwt: string, apiUrl: string, ref: string = jwtRefForApi(apiUrl)): Promise<string> {
+  await writeVaultRef(ref, sanitizeJwt(jwt));
+  return ref;
 }
