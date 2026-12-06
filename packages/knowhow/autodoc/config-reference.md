@@ -373,8 +373,8 @@ Each `EmbedSource` has:
     {
       "name": "browser",
       "command": "npx",
-      "args": ["-y", "@playwright/mcp@latest", "--browser", "chrome"],
-      "autoConnect": true
+      "args": ["-y", "@playwright/mcp@0.0.86", "--browser", "chrome"],
+      "autoConnect": false
     }
   ]
 }

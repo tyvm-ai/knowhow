@@ -6,6 +6,7 @@ import { getConfig, getGlobalConfig } from "../../config";
 import { KnowhowModule, ModuleContext } from "./types";
 import { services } from "../";
 import { toUniqueArray } from "../../utils";
+import { validateModuleSpec } from "./npmSpec";
 
 /**
  * Module resolution search paths.
@@ -118,6 +119,19 @@ export class ModulesService {
     }[] = [];
 
     for (const modulePath of allModulePaths) {
+      // SECURITY (CLI-3): bare (npm) module names come from config and are
+      // require()d, i.e. executed. Only accept plain registry package names;
+      // local modules must be explicit relative ("./x") or absolute paths.
+      if (
+        !modulePath.startsWith(".") &&
+        !path.isAbsolute(modulePath) &&
+        !validateModuleSpec(modulePath)
+      ) {
+        console.warn(
+          `⚠️  Skipping module ${JSON.stringify(String(modulePath).slice(0, 80))}: not a valid npm package name or local path.`
+        );
+        continue;
+      }
       // Build an ordered list of candidate resolutions for this module.
       // Relative paths resolve to a single candidate (relative to cwd), while
       // npm package names get one candidate per search path so we can fall

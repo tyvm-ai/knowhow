@@ -4,6 +4,7 @@ import { McpServerService } from "../../services/McpServer";
 import { McpService } from "../../services/Mcp";
 import { ToolsService } from "../../services/Tools";
 import { services } from "../../services";
+import { resolveWorkerToolNames } from "../toolAccess";
 
 export interface ReloadConfigResult {
   success: boolean;
@@ -25,7 +26,8 @@ export function makeReloadConfigTool(
   Mcp: McpService,
   Tools: ToolsService,
   mcpServer: McpServerService,
-  setToolsToUse: (tools: ReturnType<typeof Tools.getToolsByNames>) => void
+  setToolsToUse: (tools: ReturnType<typeof Tools.getToolsByNames>) => void,
+  fullAccess?: boolean
 ) {
   const reloadConfig = async (): Promise<ReloadConfigResult> => {
     try {
@@ -42,8 +44,11 @@ export function makeReloadConfigTool(
       await Mcp.connectToConfigured(Tools);
 
       // Rebuild the allowed tools list from fresh config
-      const allowedToolNames =
-        freshConfig.worker?.allowedTools ?? Tools.getToolNames();
+      const allowedToolNames = resolveWorkerToolNames(
+        freshConfig.worker?.allowedTools,
+        Tools.getToolNames(),
+        fullAccess
+      );
       const newToolsToUse = Tools.getToolsByNames(allowedToolNames);
       setToolsToUse(newToolsToUse);
 

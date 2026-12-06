@@ -7,6 +7,7 @@
  */
 
 import { Config } from "./types";
+import { PLAYWRIGHT_MCP_VERSION, pinPlaywrightMcpEntries } from "./mcpSecurity";
 
 export type Migration = {
   version: number;
@@ -102,9 +103,24 @@ const migration1: Migration = {
 };
 
 /**
+ * Migration 2 (CLI-2): pin the default Playwright MCP server.
+ * Rewrites `@playwright/mcp@latest` (or unversioned) to an exact version so the
+ * CLI no longer executes the newest npm release on every start. Does NOT change
+ * `autoConnect` - flipping that is a UX decision left to the user.
+ */
+const migration2: Migration = {
+  version: 2,
+  description: `Pin @playwright/mcp to ${PLAYWRIGHT_MCP_VERSION} instead of @latest (supply-chain hardening)`,
+  migrate: (config: any) => {
+    const modified = pinPlaywrightMcpEntries(config?.mcps);
+    return { modified, config };
+  },
+};
+
+/**
  * All migrations in order
  */
-export const migrations: Migration[] = [migration1];
+export const migrations: Migration[] = [migration1, migration2];
 
 /**
  * Apply all migrations to a config object

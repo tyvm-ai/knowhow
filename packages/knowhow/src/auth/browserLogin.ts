@@ -1,6 +1,5 @@
 import http from "../utils/http";
-import { exec } from "child_process";
-import { promisify } from "util";
+import { execFile } from "child_process";
 import crypto from "crypto";
 import * as os from "os";
 import * as fs from "fs";
@@ -323,29 +322,67 @@ export function getCliUserAgent(): string {
 }
 
 /**
- * Utility function to open a URL in the default browser across different platforms
+ * Validate a URL before handing it to the OS URL handler (CLI-7).
+ * Only absolute http(s) URLs without whitespace/control characters are allowed;
+ * returns the normalized href (which percent-encodes anything unusual).
+ */
+export function validateBrowserUrl(url: string): string {
+  if (typeof url !== "string" || url.length === 0 || url.length > 4096) {
+    throw new Error("Invalid URL");
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\s\u0000-\u001f\u007f]/.test(url)) {
+    throw new Error("URL contains whitespace or control characters");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("Invalid URL");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Refusing to open non-http(s) URL (protocol ${parsed.protocol})`);
+  }
+  return parsed.href;
+}
+
+/**
+ * Build the [command, args] used to open a URL on a platform. The URL is always
+ * a single argv element and is never interpreted by a shell.
+ */
+export function getOpenBrowserCommand(
+  platform: string,
+  href: string
+): { command: string; args: string[] } {
+  switch (platform) {
+    case "darwin": // macOS
+      return { command: "open", args: [href] };
+    case "win32": // Windows (no cmd.exe / shell involved)
+      return { command: "rundll32", args: ["url.dll,FileProtocolHandler", href] };
+    default: // Linux and others
+      return { command: "xdg-open", args: [href] };
+  }
+}
+
+/**
+ * Utility function to open a URL in the default browser across different platforms.
+ *
+ * SECURITY (CLI-7): the URL comes from a server response, so it is validated
+ * (http/https only) and passed to the opener via execFile with an args array
+ * (no shell), instead of being interpolated into a shell command string.
  */
 export async function openBrowser(url: string): Promise<void> {
-  const execAsync = promisify(exec);
-
   try {
+    const href = validateBrowserUrl(url);
     const platform = os.platform();
-    console.log(`Opening browser for URL: ${url} on platform: ${platform}`);
+    console.log(`Opening browser for URL: ${href} on platform: ${platform}`);
 
-    let command: string;
-    switch (platform) {
-      case "darwin": // macOS
-        command = `open "${url}"`;
-        break;
-      case "win32": // Windows
-        command = `start "" "${url}"`;
-        break;
-      default: // Linux and others
-        command = `xdg-open "${url}"`;
-        break;
-    }
-
-    await execAsync(command);
+    const { command, args } = getOpenBrowserCommand(platform, href);
+    await new Promise<void>((resolve, reject) => {
+      execFile(command, args, { windowsHide: true }, (err) =>
+        err ? reject(err) : resolve()
+      );
+    });
   } catch (error) {
     // If we can't open the browser automatically, that's not a fatal error
     // The user can still manually navigate to the URL

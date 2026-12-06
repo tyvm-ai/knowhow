@@ -106,9 +106,31 @@ safe set (`HOME, PATH, SHELL, TERM, USER, LOGNAME`) plus their `env` block. Valu
   With `@tyvm/knowhow-module-keychain` in `modules`, `keychain://service/account`, `op://vault/item/field` and `bw://item/field` work as well.
 - `inheritEnv: ["A", "B"]` passes only those parent variables; `inheritEnv: true` restores the old behaviour (full env)
 
+**Do not put literal credentials in `knowhow.json`** (MCP `env`, `authorization_token`, headers, API keys).
+Config files are plain text, often committed or backed up, and are written with mode `0600`.
+Use references instead. To convert an existing config:
+
+```bash
+knowhow config migrate-secrets                 # dry run: lists entry paths only, writes nothing (exit code 2 if literals found)
+knowhow config migrate-secrets --apply         # stores values in the vault (group "mcp") and rewrites the config to vault:// refs
+knowhow config migrate-secrets --global --apply --group mcp --include-model-providers
+```
+
+A one-time warning is printed to stderr when a loaded config contains literal credentials (entry paths only, never values).
+Silence it with `KNOWHOW_SUPPRESS_SECRET_WARNING=1`. `--apply` leaves a `knowhow.json.bak` (mode `0600`) that still holds the old
+values - delete it after verifying.
+
+MCP servers run through `npx`/`bunx`/`pnpm dlx` should pin a version (`pkg@1.2.3`); unpinned packages produce a warning
+(`KNOWHOW_SUPPRESS_MCP_PIN_WARNING=1` to silence). The default `browser` MCP is pinned and `autoConnect: false` (opt-in; connect it on demand).
+
 See [docs/secrets.md](./docs/secrets.md) for `knowhow secrets` / `knowhow env`.
 
 ## Expose Tools to Knowhow Site via workers
+> **Shell access is off by default.** `knowhow worker` does not expose `execCommand`, `executeScript`/`startScript` or `workerExec`
+> unless you pass `--full-access` (all tools, the previous behaviour) or list them explicitly in `worker.allowedTools` (an explicit list is always honoured).
+> A one-line notice at startup says which mode the worker is in. Cloud / sandbox workers that need a shell should be started with `knowhow worker --full-access`.
+> Note: a `worker.allowedTools` list written by an older version already contains `execCommand`; remove it from that list to disable shell.
+
 After you've connected via `knowhow login` you can connect tools from your local machine
 Run `knowhow worker` to generate a block like below. Edit it to include the tools you want to expose.
 Then run `knowhow worker` again to connect

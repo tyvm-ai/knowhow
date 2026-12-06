@@ -176,6 +176,24 @@ knowhow secrets lock                  # destroy the session
 
 ## Commands
 
+### Migrate literal credentials out of `knowhow.json`
+
+```bash
+knowhow config migrate-secrets            # DRY RUN (default): lists entry paths and target refs, never values; exit 2 if literals found
+knowhow config migrate-secrets --apply    # store in the vault, then rewrite the config to vault://mcp/<SERVER>_<KEY>
+knowhow config migrate-secrets --apply --group work     # use another vault group
+knowhow config migrate-secrets --global --apply         # ~/.knowhow/knowhow.json instead of ./.knowhow/knowhow.json
+knowhow config migrate-secrets --include-model-providers --apply   # also modelProviders[].apiKey / headers
+```
+
+It scans `mcps[].env`, `mcps[].authorization_token`, `mcps[].headers`, (and with `--include-model-providers`
+`modelProviders[].apiKey/headers`). Existing references and non-secret values (PATH, paths, ...) are left alone, and re-running is a no-op.
+All values are written to the vault first; the config is only rewritten (mode `0600`, previous file kept as `.bak`, also `0600`)
+after the vault write is verified, so a failure never leaves a half-migrated config. The `.bak` still holds the old literals: delete it once verified.
+On load, knowhow warns (stderr, once per file, paths only) when literal credentials remain; set `KNOWHOW_SUPPRESS_SECRET_WARNING=1` to silence.
+
+### Other commands
+
 ```bash
 # store / inspect (values come from a hidden prompt or stdin, never argv)
 knowhow secrets set ai/OPENAI_API_KEY

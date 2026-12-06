@@ -1,10 +1,16 @@
 import { Command } from "commander";
-import { execSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { getConfig, getGlobalConfig, updateConfig, updateGlobalConfig } from "../config";
 import * as readline from "readline";
+import {
+  assertModuleSpec,
+  runNpm,
+  validateModuleSpec,
+} from "../services/modules/npmSpec";
+
+export { validateModuleSpec };
 
 // Default built-in modules that `knowhow modules setup` adds to the config.
 export const BUILTIN_MODULES = [
@@ -67,23 +73,29 @@ interface InstallOptions {
  * correctly even under npm 11 / restrictive org policies that skip scripts by
  * default.
  */
-function npmInstallToKnowhow(
+export function npmInstallToKnowhow(
   mod: string,
   knowhowDir: string,
   options: InstallOptions = {}
 ): void {
+  // SECURITY (CLI-3): the spec may come from config or CLI args. Validate it
+  // and pass it to npm as a single argv element - never through a shell string.
+  assertModuleSpec(mod);
   // --omit=peer: every first-party module declares @tyvm/knowhow as a peerDependency. npm >= 7 would otherwise
   // auto-install a NESTED copy of the CLI (whatever was latest at install time) into <knowhowDir>/node_modules, which
   // shadows the running CLI for the modules (e.g. "Cannot find module '@tyvm/knowhow/sdk'" with a stale copy).
   // Modules resolve the running CLI through Module.globalPaths instead (see ModulesService.loadModulesFrom).
-  const peerFlags = " --omit=peer";
-  const scriptFlags = peerFlags + (options.allowScripts
-    ? " --foreground-scripts --ignore-scripts=false"
-    : "");
-  execSync(`npm install --prefix "${knowhowDir}" ${mod}${scriptFlags}`, {
-    stdio: "inherit",
-    encoding: "utf-8",
-  });
+  const args = [
+    "install",
+    "--prefix",
+    knowhowDir,
+    mod,
+    "--omit=peer",
+    ...(options.allowScripts
+      ? ["--foreground-scripts", "--ignore-scripts=false"]
+      : []),
+  ];
+  runNpm(args, { stdio: "inherit" });
 
   // When scripts weren't explicitly allowed, npm 11+ (and restrictive org/CI
   // policies) silently *skip* package install/build scripts. For native addons
@@ -211,11 +223,12 @@ interface NpmRegistryInfo {
  */
 async function fetchNpmRegistryInfo(mod: string): Promise<NpmRegistryInfo | null> {
   try {
+    assertModuleSpec(mod);
     // npm view <pkg> version time --json returns either a single value or array
-    const output = execSync(`npm view ${mod} version time --json`, {
+    const output = runNpm(["view", mod, "version", "time", "--json"], {
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
-    });
+    }) as unknown as string;
     const parsed = JSON.parse(output.trim());
     let latestVersion: string;
     let timestamps: Record<string, string> = {};
@@ -311,6 +324,7 @@ function nodeSatisfiesRange(nodeVersion: string, range: string): boolean {
  * Uses the npm registry API to get per-version engine requirements.
  */
 async function fetchLatestCompatibleVersion(mod: string): Promise<string> {
+  assertModuleSpec(mod);
   const currentNode = process.version; // e.g. "v20.17.0"
   try {
     // Encode scoped package names for URL (e.g. @tyvm/pkg -> @tyvm%2Fpkg)
@@ -414,6 +428,34 @@ function promptConfirm(question: string): Promise<boolean> {
   });
 }
 
+/**
+ * SECURITY (CLI-3): installing an npm module executes third-party code (at
+ * install time when scripts are allowed, and at every CLI start via require()).
+ * Require explicit confirmation listing the exact packages. `--yes` skips the
+ * prompt; a non-interactive session without `--yes` fails closed.
+ *
+ * Returns true when the install may proceed, false when the user declined.
+ */
+export async function confirmModuleInstall(
+  specs: string[],
+  opts: { yes?: boolean; allowScripts?: boolean } = {}
+): Promise<boolean> {
+  specs.forEach((s) => assertModuleSpec(s));
+  if (opts.yes) return true;
+  if (!process.stdin.isTTY) {
+    throw new Error(
+      `Refusing to install ${specs.join(", ")} non-interactively without confirmation. ` +
+        `Re-run with --yes to approve.`
+    );
+  }
+  console.log("\nThe following npm package(s) will be installed and then loaded (executed) by knowhow:");
+  specs.forEach((s) => console.log(`  - ${s}`));
+  if (opts.allowScripts) {
+    console.log("  ! --allow-scripts is set: the packages' install/postinstall scripts WILL run on this machine.");
+  }
+  return promptConfirm("Only continue if you trust these packages. Install?");
+}
+
 export function addModulesCommand(program: Command): void {
   const modulesCmd = program
     .command("modules")
@@ -425,6 +467,7 @@ export function addModulesCommand(program: Command): void {
       "Add default built-in modules to your config and install them into .knowhow/node_modules"
     )
     .option("--global", "Use the global config (~/.knowhow/knowhow.json)")
+    .option("-y, --yes", "Skip the install confirmation prompt")
     .option(
       "--allow-scripts",
       "Allow modules' native install/build scripts to run (needed for native deps like isolated-vm under npm 11)"
@@ -446,6 +489,22 @@ export function addModulesCommand(program: Command): void {
         // Even if modules are already in the config, they may not be installed.
         // Check and install any that are missing from .knowhow/node_modules.
         let anyChanges = false;
+        const toInstall = BUILTIN_MODULES.filter(
+          (m) =>
+            !m.startsWith(".") &&
+            !m.startsWith("/") &&
+            (!isModuleInstalled(m, knowhowDir) || allowScripts)
+        );
+        if (toInstall.length > 0) {
+          const ok = await confirmModuleInstall(toInstall, {
+            yes: opts.yes,
+            allowScripts,
+          });
+          if (!ok) {
+            console.log("Cancelled. Nothing was installed.");
+            return;
+          }
+        }
         for (const mod of BUILTIN_MODULES) {
           if (!mod.startsWith(".") && !mod.startsWith("/")) {
             // Reinstall if the module isn't installed yet, OR if the user
@@ -493,6 +552,7 @@ export function addModulesCommand(program: Command): void {
     )
     .option("--global", "Use the global config (~/.knowhow/knowhow.json)")
     .option("--latest", "Force install the latest version (bypasses package-lock)")
+    .option("-y, --yes", "Skip the install confirmation prompt")
     .option(
       "--allow-scripts",
       "Allow the module's native install/build scripts to run (needed for native deps like isolated-vm under npm 11)"
@@ -520,6 +580,11 @@ export function addModulesCommand(program: Command): void {
             console.log(`ℹ No installable modules found in ${configLabel}.`);
             return;
           }
+          installable.forEach((m) => assertModuleSpec(m));
+          if (!(await confirmModuleInstall(installable, { yes: opts.yes, allowScripts }))) {
+            console.log("Cancelled. Nothing was installed.");
+            return;
+          }
           console.log(
             `📦 Installing ${installable.length} module(s) from ${configLabel} into ${knowhowDir}/node_modules...`
           );
@@ -534,6 +599,11 @@ export function addModulesCommand(program: Command): void {
         }
 
         // Install the specified module
+        assertModuleSpec(moduleName);
+        if (!(await confirmModuleInstall([moduleName], { yes: opts.yes, allowScripts }))) {
+          console.log("Cancelled. Nothing was installed.");
+          return;
+        }
         const installTarget = opts.latest ? await fetchLatestCompatibleVersion(moduleName) : moduleName;
         console.log(`📦 Installing ${installTarget} into ${knowhowDir}/node_modules...`);
         npmInstallToKnowhow(installTarget, knowhowDir, { allowScripts });
@@ -685,6 +755,9 @@ export function addModulesCommand(program: Command): void {
         }
 
         console.log(`\n${toUpdate.length} module(s) can be updated.`);
+        if (allowScripts) {
+          console.log("  ! --allow-scripts is set: install/postinstall scripts WILL run.");
+        }
 
         if (!skipConfirm) {
           const confirmed = await promptConfirm(`Update ${toUpdate.length} module(s) now?`);

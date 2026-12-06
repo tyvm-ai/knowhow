@@ -13,6 +13,8 @@ export interface DockerWorkerOptions {
   config?: Config;
   share?: boolean;
   unshare?: boolean;
+  /** Start the containerised worker with `knowhow worker --full-access` */
+  fullAccess?: boolean;
 }
 
 @TraceAll()
@@ -389,6 +391,7 @@ export class DockerService {
       ...envFileArgs,
       `-w /workspace`,
       DockerService.IMAGE_NAME,
+      ...(options.fullAccess ? ["knowhow", "worker", "--full-access"] : []),
     ].join(" ");
 
     console.log("Starting Docker container...");

@@ -28,6 +28,10 @@ export function addWorkerCommand(program: Command): void {
     )
     .option("--passkey", "Set up passkey authentication for this worker")
     .option("--passkey-reset", "Remove passkey authentication requirement")
+    .option(
+      "--full-access",
+      "Expose ALL tools, including raw shell tools (execCommand, scripts). Without it the default tool list has no shell access"
+    )
     .action(async (options) => {
       const { setupServices } = await import("./services");
       await setupServices();

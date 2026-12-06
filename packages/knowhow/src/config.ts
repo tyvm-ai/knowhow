@@ -16,8 +16,17 @@ import {
 } from "./types";
 import { mkdir, writeFile, readFile, fileExists } from "./utils";
 import { applyMigrations } from "./migrations";
+import {
+  findLiteralSecrets,
+  describeFindings,
+} from "./services/secrets/migrateConfigSecrets";
+import {
+  PLAYWRIGHT_MCP_PACKAGE,
+  PLAYWRIGHT_MCP_VERSION,
+  warnUnpinnedMcpPackages,
+} from "./mcpSecurity";
 
-const defaultConfig = {
+export const defaultConfig = {
   promptsDir: ".knowhow/prompts",
   modules: [],
   plugins: {
@@ -84,7 +93,15 @@ const defaultConfig = {
     {
       name: "browser",
       command: "npx",
-      args: ["-y", "@playwright/mcp@latest", "--browser", "chrome"],
+      // CLI-2: pinned to an exact version (never @latest) and opt-in. Connect on
+      // demand with the connectMcpServer tool, or set "autoConnect": true.
+      args: [
+        "-y",
+        `${PLAYWRIGHT_MCP_PACKAGE}@${PLAYWRIGHT_MCP_VERSION}`,
+        "--browser",
+        "chrome",
+      ],
+      autoConnect: false,
     },
   ],
 
@@ -232,19 +249,36 @@ export async function updateLanguageConfig(language: Language) {
   await writeFile(".knowhow/language.json", JSON.stringify(language, null, 2));
 }
 
+/**
+ * Write a config file readable only by the owner (CLI-5). Configs can hold
+ * credentials (MCP env, tokens), so both the file and its `.bak` copy are 0600.
+ * `mode` only applies when a file is created, so chmod explicitly as well.
+ */
+export async function writeConfigFileSecure(filePath: string, config: unknown) {
+  if (fs.existsSync(filePath)) {
+    const bak = filePath + ".bak";
+    await fs.promises.copyFile(filePath, bak);
+    await chmodQuiet(bak);
+  }
+  await writeFile(filePath, JSON.stringify(config, null, 2), { mode: 0o600 });
+  await chmodQuiet(filePath);
+}
+
+async function chmodQuiet(filePath: string) {
+  if (process.platform === "win32") return;
+  try {
+    await fs.promises.chmod(filePath, 0o600);
+  } catch {
+    // best effort
+  }
+}
+
 export async function updateConfig(config: Config) {
   if (!config || typeof config !== "object") {
     throw new Error("Invalid config object");
   }
 
-  if (fs.existsSync(".knowhow/knowhow.json")) {
-    await fs.promises.copyFile(
-      ".knowhow/knowhow.json",
-      ".knowhow/knowhow.json.bak"
-    );
-  }
-
-  await writeFile(".knowhow/knowhow.json", JSON.stringify(config, null, 2));
+  await writeConfigFileSecure(".knowhow/knowhow.json", config);
 }
 
 async function copyTemplates(globalConfigDir: string) {
@@ -282,6 +316,37 @@ export function getConfigSync() {
 }
 
 let loggedWarning = false;
+const warnedLiteralSecrets = new Set<string>();
+
+/**
+ * Warn (stderr, once per config file per process) when a config holds literal
+ * credentials. Lists entry paths only - never values (CLI-5).
+ */
+export function warnLiteralSecrets(config: any, label: string): string[] {
+  if (process.env.KNOWHOW_SUPPRESS_SECRET_WARNING === "1") return [];
+  const sub = process.argv[2];
+  if (sub === "secrets" || sub === "config") return [];
+  if (warnedLiteralSecrets.has(label)) return [];
+  let paths: string[] = [];
+  try {
+    paths = describeFindings(findLiteralSecrets(config, { includeModelProviders: true }));
+  } catch {
+    return [];
+  }
+  if (paths.length === 0) return [];
+  warnedLiteralSecrets.add(label);
+  console.warn(
+    `⚠️  ${label} contains ${paths.length} literal credential(s): ${paths.join(", ")}. ` +
+      `Move them to secret references with \`knowhow config migrate-secrets\` (dry run; add --apply to write). ` +
+      `Silence with KNOWHOW_SUPPRESS_SECRET_WARNING=1.`
+  );
+  return paths;
+}
+
+/** Test helper. */
+export function _resetLiteralSecretWarnings() {
+  warnedLiteralSecrets.clear();
+}
 /**
  * Checks whether an item in a sources/embedSources array is a SourceRef
  * (i.e. `{ from: "..." }`) rather than a real source entry.
@@ -347,6 +412,8 @@ export async function getConfig() {
     // Resolve any { from: "..." } SourceRef entries in sources / embedSources
     parsedConfig.sources = resolveSourceRefs<GenerationSource>(parsedConfig.sources, "sources");
     parsedConfig.embedSources = resolveSourceRefs<EmbedSource>(parsedConfig.embedSources, "embedSources");
+    warnUnpinnedMcpPackages(parsedConfig.mcps, ".knowhow/knowhow.json");
+    warnLiteralSecrets(parsedConfig, ".knowhow/knowhow.json");
     return parsedConfig as Config;
   } catch (error) {
     console.error("Error reading .knowhow/knowhow.json:", error);
@@ -362,7 +429,10 @@ export async function getGlobalConfig(): Promise<Config> {
   }
   try {
     const config = await readFile(globalConfigPath, "utf8");
-    return JSON.parse(config) as Config;
+    const parsed = JSON.parse(config) as Config;
+    warnUnpinnedMcpPackages(parsed.mcps, "~/.knowhow/knowhow.json");
+    warnLiteralSecrets(parsed, "~/.knowhow/knowhow.json");
+    return parsed;
   } catch (error) {
     console.warn("Failed to load global knowhow config:", error);
     return {} as Config;
@@ -378,11 +448,7 @@ export async function updateGlobalConfig(config: Config) {
   await mkdir(globalConfigDir, { recursive: true });
   const globalConfigPath = path.join(globalConfigDir, "knowhow.json");
 
-  if (fs.existsSync(globalConfigPath)) {
-    await fs.promises.copyFile(globalConfigPath, globalConfigPath + ".bak");
-  }
-
-  await writeFile(globalConfigPath, JSON.stringify(config, null, 2));
+  await writeConfigFileSecure(globalConfigPath, config);
 }
 
 export async function migrateConfig() {

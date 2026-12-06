@@ -4,6 +4,16 @@ import { TunnelHandler } from "@tyvm/knowhow-tunnel";
 import { includedTools } from "./agents/tools/list";
 import { loadJwt } from "./login";
 import { services } from "./services";
+import {
+  resolveWorkerToolNames,
+  shellNotice,
+} from "./workers/toolAccess";
+export {
+  WORKER_RAW_SHELL_TOOLS,
+  withoutRawShellTools,
+  resolveWorkerToolNames,
+  shellNotice,
+} from "./workers/toolAccess";
 import { PasskeySetupService } from "./workers/auth/PasskeySetup";
 import { WorkerPasskeyAuthService } from "./workers/auth/WorkerPasskeyAuth";
 import { authenticateWithKey, hasKeyPair } from "./auth/keyAuth";
@@ -52,7 +62,7 @@ export function withMediaTools(allowed: string[], available: string[]) {
  * Run the worker in a Docker sandbox
  */
 async function runWorkerInSandbox(
-  options: { share?: boolean; unshare?: boolean; sandbox?: boolean },
+  options: { share?: boolean; unshare?: boolean; sandbox?: boolean; fullAccess?: boolean },
   config: any
 ) {
   const { Docker } = services();
@@ -99,6 +109,7 @@ async function runWorkerInSandbox(
       config,
       share: options?.share,
       unshare: options?.unshare,
+      fullAccess: options?.fullAccess,
     });
   } catch (error) {
     console.error("❌ Failed to start Docker container:", error.message);
@@ -122,6 +133,8 @@ export async function worker(options?: {
   passkey?: boolean;
   passkeyReset?: boolean;
   allowedTools?: string[];
+  /** Expose every tool, including raw shell tools (execCommand, scripts). Default: shell tools are withheld. */
+  fullAccess?: boolean;
 }) {
   const config = await getConfig();
 
@@ -252,7 +265,8 @@ export async function worker(options?: {
     );
     config.worker = {
       ...config.worker,
-      allowedTools: Tools.getToolNames(),
+      // Never persist the raw shell tools into the config by default: --full-access is a per-run flag.
+      allowedTools: resolveWorkerToolNames(undefined, Tools.getToolNames(), false),
       tunnel: {
         enabled: false,
         ...config.worker?.tunnel,
@@ -271,10 +285,17 @@ export async function worker(options?: {
   // Workers whose allowedTools predate the media tools (0.0.171) would silently refuse backend calls for
   // worker-served image / audio / video models: add the new tools whenever completions are allowed.
   const resolvedToolNames = withMediaTools(
-    options?.allowedTools ?? config.worker!.allowedTools,
+    resolveWorkerToolNames(
+      options?.allowedTools ?? config.worker!.allowedTools,
+      Tools.getToolNames(),
+      options?.fullAccess
+    ),
     Tools.getToolNames()
   );
   let toolsToUse = Tools.getToolsByNames(resolvedToolNames);
+
+  const notice = shellNotice(resolvedToolNames, options?.fullAccess);
+  if (notice) console.log(notice);
 
   // If passkey auth is enabled, wrap all tool functions to check locked state
   // and register the unlock/lock auth tools
@@ -318,7 +339,8 @@ export async function worker(options?: {
     mcpServer,
     (newTools) => {
       toolsToUse = newTools;
-    }
+    },
+    options?.fullAccess
   );
   Tools.addFunctions({ reloadConfig });
   toolsToUse = [...toolsToUse, reloadConfigDefinition];
@@ -465,8 +487,11 @@ export async function worker(options?: {
             await Mcp.connectToConfigured(Tools);
 
             // Rebuild the allowed tools list from fresh config
-            const allowedToolNames =
-              freshConfig.worker?.allowedTools ?? Tools.getToolNames();
+            const allowedToolNames = resolveWorkerToolNames(
+              freshConfig.worker?.allowedTools,
+              Tools.getToolNames(),
+              options?.fullAccess
+            );
             toolsToUse = Tools.getToolsByNames(allowedToolNames);
 
             // Update the MCP server with new tool list
