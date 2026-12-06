@@ -7,7 +7,8 @@ import { KnowhowModule, ModuleContext } from "./types";
 import { services } from "../";
 import { toUniqueArray } from "../../utils";
 import { validateModuleSpec } from "./npmSpec";
-import { isStrictModuleLock, recordModuleLock, verifyModuleLock } from "./moduleLock";
+import { isStrictModuleLock, readInstalledModuleInfo, recordModuleLock, verifyModuleLock } from "./moduleLock";
+import { verifyFirstPartyIntegrity } from "./firstParty";
 
 /**
  * Module resolution search paths.
@@ -172,7 +173,7 @@ export class ModulesService {
       let loaded = false;
       let selectedResolvedPath = modulePath;
       const errors: { candidate: string; error: Error }[] = [];
-      let adopt: { knowhowDir: string; name: string } | undefined;
+      let adopt: { knowhowDir: string; name: string; source: "first-load" | "first-party-auto" } | undefined;
       for (const resolvedPath of candidates) {
         try {
           // SECURITY (CLI-3): verify the installed package against the version/integrity
@@ -194,19 +195,34 @@ export class ModulesService {
             );
           }
           if (verdict.status === "unlocked") {
-            // sf4: strict by default; the first-load adoption below only runs with KNOWHOW_MODULES_LOCK=warn.
-            if (isStrictModuleLock()) {
+            // security-fixes-5 #14 (one release): a first-party @tyvm module whose installed integrity matches the npm
+            // registry is trusted without a prompt. Third-party modules stay strict.
+            const firstParty = verifyFirstPartyIntegrity(
+              verdict.name!,
+              readInstalledModuleInfo(verdict.knowhowDir!, verdict.name!)
+            );
+            if (firstParty.trusted) {
+              adopt = { knowhowDir: verdict.knowhowDir!, name: verdict.name!, source: "first-party-auto" };
+              if (!options.registerOnly) {
+                console.warn(
+                  `ℹ️  Module ${modulePath} is a first-party @tyvm module with no lock entry; its integrity matches the npm registry, so it was trusted automatically (migration, one release only).`
+                );
+              }
+            } else if (isStrictModuleLock()) {
+              // sf4: strict by default; the first-load adoption below only runs with KNOWHOW_MODULES_LOCK=warn.
+              const why = verdict.name!.startsWith("@tyvm/") ? ` (first-party auto-trust not applied: ${firstParty.reason})` : "";
               throw new Error(
-                `refusing to load: no version/integrity lock recorded for ${modulePath}. Run "knowhow modules install ${modulePath}", or review it and run "knowhow modules trust ${modulePath}" (set KNOWHOW_MODULES_LOCK=warn to restore the old lock-on-first-load behaviour).`
+                `refusing to load: no version/integrity lock recorded for ${modulePath}${why}. Run "knowhow modules install ${modulePath}", or review it and run "knowhow modules trust ${modulePath}" (set KNOWHOW_MODULES_LOCK=warn to restore the old lock-on-first-load behaviour).`
               );
+            } else {
+              if (!options.registerOnly) {
+                console.warn(
+                  `⚠️  Module ${modulePath} has no recorded version/integrity lock; locking the currently installed version now ` +
+                    `(KNOWHOW_MODULES_LOCK=warn is set; unset it to refuse unlocked modules).`
+                );
+              }
+              adopt = { knowhowDir: verdict.knowhowDir!, name: verdict.name!, source: "first-load" };
             }
-            if (!options.registerOnly) {
-              console.warn(
-                `⚠️  Module ${modulePath} has no recorded version/integrity lock; locking the currently installed version now ` +
-                  `(KNOWHOW_MODULES_LOCK=warn is set; unset it to refuse unlocked modules).`
-              );
-            }
-            adopt = { knowhowDir: verdict.knowhowDir!, name: verdict.name! };
           }
           const rawModule = require(resolvedPath);
           importedModule = (rawModule.default || rawModule) as KnowhowModule;
@@ -236,7 +252,7 @@ export class ModulesService {
           }
           if (adopt) {
             try {
-              recordModuleLock(adopt.knowhowDir, adopt.name, "first-load");
+              recordModuleLock(adopt.knowhowDir, adopt.name, adopt.source);
             } catch {
               // read-only dir etc.: the next start warns again
             }

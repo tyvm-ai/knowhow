@@ -41,8 +41,9 @@ export interface ModuleLockEntry {
   /** npm SRI string from package-lock.json (absent for linked/file packages). */
   integrity?: string;
   lockedAt: string;
-  /** "install" = recorded by knowhow install/update, "trust" = explicit approval, "first-load" = legacy adoption. */
-  source: "install" | "trust" | "first-load";
+  /** "install" = recorded by knowhow install/update, "trust" = explicit approval, "first-load" = legacy adoption,
+   * "first-party-auto" = a first-party @tyvm module whose integrity matched the npm registry (one-release migration). */
+  source: "install" | "trust" | "first-load" | "first-party-auto";
   /** Approved capabilities. Absent (entries from before sf4) = everything. */
   capabilities?: ModuleCapabilities;
   /** Whether the module's package.json declared capabilities when approved. */
