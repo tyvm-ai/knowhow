@@ -208,6 +208,8 @@ See [docs/secrets.md](./docs/secrets.md) for `knowhow secrets` / `knowhow env`.
 > A one-line notice at startup says which mode the worker is in. Cloud / sandbox workers that need a shell should be started with `knowhow worker --full-access`.
 > Note: a `worker.allowedTools` list written by an older version already contains `execCommand`; remove it from that list to disable shell.
 
+> **`worker.secrets`** (sandbox only): `["vault://group/NAME", "env://HOST_VAR", { "ref": "vault://g/N", "env": "ENV_NAME" }]` are resolved on the host and passed to the sandbox container as env vars. `--sandbox` mounts only a read-only allow-list of `~/.knowhow` and keeps node modules in a `knowhow-modules-<key>` volume. See [WORKER.md](./WORKER.md#docker-sandbox-mode---sandbox) and [docs/secrets.md](./docs/secrets.md).
+
 After you've connected via `knowhow login` you can connect tools from your local machine
 Run `knowhow worker` to generate a block like below. Edit it to include the tools you want to expose.
 Then run `knowhow worker` again to connect

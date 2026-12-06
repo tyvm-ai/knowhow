@@ -289,6 +289,10 @@ When sandbox is enabled, the worker:
    - JWT + API URL + config passed into the container
    - share/unshare flags passed through
 
+### What is mounted (read-only allow-list)
+
+`--sandbox` no longer mounts `~/.knowhow`. It mounts `<cwd>` at `/workspace` (read-write) and only these `~/.knowhow` entries, read-only, if they exist: `knowhow.json`, `package.json`, `package-lock.json`, `modules.lock.json`, `language.json`, `prompts/`, `skills/`. Modules are installed inside the container into a named volume `knowhow-modules-<key>` (key = hash of package.json, the lock files, image id and arch; a matching stamp skips the install). `keys/`, `keystores/`, `secrets/`, `run/`, `chats/`, `processes/` and `computer-use/` are never mounted. Pass secrets with `worker.secrets` (resolved on the host, env vars only, names logged). See `WORKER.md` for details.
+
 ### `worker.volumes` / `worker.envFile`
 Your configuration can define how the container mounts and environment variables are provided.
 

@@ -171,13 +171,64 @@ When sandbox mode is selected:
 1. Check Docker availability.
 2. Build the worker Docker image.
 3. Load JWT.
-4. Run the worker in Docker (`Docker.runWorkerContainer(...)`) with:
-   - `workspaceDir: process.cwd()`
-   - `jwt`
-   - `apiUrl: API_URL`
-   - `config` passed into container
-   - `share` / `unshare` options
-5. Forward container logs and stop the container on exit.
+4. List the mounts and secret names, ask for consent (automatic for `--sandbox`).
+5. Run the worker in Docker (`Docker.runWorkerContainer(...)`) with `workspaceDir: process.cwd()`, the `jwt`, `apiUrl`, `config`, and the `share` / `unshare` options.
+6. Forward container logs and stop the container on exit.
+
+### What the container can see
+
+The container no longer gets your whole `~/.knowhow`. It gets:
+
+| Mount | Mode | Notes |
+|-------|------|-------|
+| `<cwd>` -> `/workspace` | read-write | the workspace you started the worker in |
+| `~/.knowhow/knowhow.json`, `package.json`, `package-lock.json`, `modules.lock.json`, `language.json`, `prompts/`, `skills/` -> `/root/.knowhow/<same>` | **read-only**, only the ones that exist | the allow-list (`SAFE_KNOWHOW_ENTRIES` in `src/workers/sandboxContainer.ts`) |
+| named volume `knowhow-modules-<key>` -> `/root/.knowhow/node_modules` | read-write | the module cache (below) |
+| entries in `worker.volumes` | as written | see "Legacy mounts" |
+
+**Never mounted:** `keys/`, `keystores/`, `secrets/` (the vault), `run/`, `chats/`, `processes/`, `computer-use/`, the host `node_modules/`, and anything else not in the allow-list. Because `knowhow.json`, `package.json` and the lock files are read-only, the container cannot change the config or module list that the host later runs.
+
+The container authenticates with the injected `KNOWHOW_JWT` only. There is no vault, no passphrase and no key file inside it. `KNOWHOW_VAULT_PASSPHRASE` is never passed (an `envFile` that sets it, or `KNOWHOW_JWT`, is refused).
+
+It also runs with `--security-opt no-new-privileges` and `--cap-drop ALL` plus a small add-back list (CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, NET_BIND_SERVICE).
+
+### Module cache volume
+
+Modules are installed inside the container, not copied from the host. On start the container compares a stamp in the volume with a cache key. The key is a sha256 of `package.json`, `package-lock.json`, `modules.lock.json`, the image id (so a new Node or image rebuilds) and the CPU architecture. The volume name is `knowhow-modules-<first 12 hex of key>`.
+
+- **Hit:** the log shows `[sandbox] modules: cache hit` and no npm runs.
+- **Miss:** the log shows `[sandbox] modules: installing`, then `installed in Ns`. It runs `npm ci` (scripts allowed, so native addons such as `node-pty` build), runs `npm ci` in modules that ship their own lockfile, and writes the stamp.
+- Changing `package.json` or either lock file picks a different volume, so stale caches are never reused. Old volumes stay until you remove them.
+- Invalidate everything: `docker volume rm $(docker volume ls -q --filter name=knowhow-modules-)`.
+
+### `worker.secrets`
+
+Pass chosen secrets into the container as environment variables. The host resolves them (from the vault, or the host env), so the container never sees the vault.
+
+```json
+{
+  "worker": {
+    "secrets": [
+      "vault://ai/OPENAI_API_KEY",
+      { "ref": "vault://ci/NPM_TOKEN", "env": "NODE_AUTH_TOKEN" },
+      "env://HOST_ONLY_VAR"
+    ]
+  }
+}
+```
+
+- Refs are `vault://group/NAME`, `secret://...` or `env://NAME`. The env var name defaults to the last path segment upper-cased, or use `env`.
+- Names must match `[A-Za-z_][A-Za-z0-9_]*`, must be unique, and cannot be `KNOWHOW_VAULT_PASSPHRASE`, `KNOWHOW_JWT` or `KNOWHOW_API_URL`.
+- A secret that cannot be resolved stops the start with a clear error.
+- Only the names are logged. Values go through the `docker` process environment (`-e NAME`), not argv. They are still stored in the container config, so `docker inspect` on your machine shows them to anyone who can run docker.
+
+### Legacy mounts
+
+Older versions wrote `~/.knowhow:/root/.knowhow` into `worker.volumes`. That entry (and any volume that would expose `keys`, `keystores`, `secrets`, `run`, `chats`, `processes`, `computer-use` or `node_modules`) is now dropped at run time with a warning, and nothing is written back to `knowhow.json`. A volume that contains `~/.knowhow` as a parent gets a warning. You can delete the old entry from the config.
+
+### Try it
+
+`scripts/demo-sandbox-worker.sh [--backend dev|local|none]` builds nothing you need to keep: it boots the sandbox twice with a throw-away HOME and prints PASS/FAIL for the isolation checks, the cache hit and the boot times.
 
 ---
 

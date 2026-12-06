@@ -1,3 +1,4 @@
+import { buildKnowhowMounts, isForbiddenVolume, normalizeWorkerSecrets } from "./workers/sandboxContainer";
 import os from "os";
 import path from "path";
 import { WebSocket } from "ws";
@@ -253,8 +254,20 @@ export async function worker(options?: {
     console.log(`🐳 Using sandbox mode (${sandboxSource})`);
     // --sandbox keeps automatic consent (the container is the isolation), but host mounts are listed every time.
     const home = os.homedir();
-    const defaultMounts = [`${process.cwd()}:/workspace`, `${path.join(home, ".knowhow")}:/root/.knowhow`];
-    const mountWarning = sandboxMountsWarning([...defaultMounts, ...(config.worker?.volumes ?? [])]);
+    const knowhowDir = path.join(home, ".knowhow");
+    // Only a read-only allow-list of ~/.knowhow goes in (never keys/keystores/secrets/run/chats/...); see workers/sandboxContainer.ts
+    const defaultMounts = [
+      `${process.cwd()}:/workspace`,
+      ...buildKnowhowMounts(knowhowDir),
+    ];
+    const userMounts = (config.worker?.volumes ?? []).filter(
+      (v) => !isForbiddenVolume(v, knowhowDir, home)
+    );
+    const mountWarning = sandboxMountsWarning([...defaultMounts, ...userMounts]);
+    const secretEnvNames = normalizeWorkerSecrets(config.worker?.secrets).map((s) => s.env);
+    if (secretEnvNames.length) {
+      console.warn(`🔐 Secrets passed into the sandbox as env vars (from your vault): ${secretEnvNames.join(", ")}`);
+    }
     if (mountWarning) console.warn(mountWarning);
     await requireConsent({ ...options, acceptRemoteControl: true });
     return runWorkerInSandbox(options, config);

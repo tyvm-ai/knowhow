@@ -92,7 +92,8 @@ describe("CLI-3: no interpolated shell strings", () => {
 
   it("DockerService / ycmd installer / clipboard use argv based exec", () => {
     const docker = fs.readFileSync(path.join(SRC, "services/DockerService.ts"), "utf8");
-    expect(docker).toMatch(/execFileAsync\("docker", dockerArgs\)/);
+    // argv array (never a shell string); an options arg is allowed: --sandbox passes secrets via `env`, not argv
+    expect(docker).toMatch(/execFileAsync\("docker", dockerArgs[,)]/);
     expect(docker).not.toMatch(/docker (stop|rm|run) \$\{/);
     const ycmd = fs.readFileSync(path.join(SRC, "agents/tools/ycmd/installer.ts"), "utf8");
     expect(ycmd).toMatch(/execFileSync\('git', \['clone'/);

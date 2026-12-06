@@ -117,3 +117,7 @@ Make sure you've added the functions to your shell configuration and reloaded it
 ```bash
 source ~/.bashrc  # or source ~/.zshrc
 ```
+
+## demo-sandbox-worker.sh
+
+`scripts/demo-sandbox-worker.sh [--backend dev|local|none] [--skip-build] [--keep]` boots `knowhow worker --sandbox` twice (cold and cached module volume) with a throw-away HOME, checks isolation (no keys/vault, read-only config, native addon, secrets as env, no passphrase) and prints PASS/FAIL plus boot times. Needs Docker and `npm run build`. See `WORKER.md`.

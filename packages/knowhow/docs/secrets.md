@@ -463,6 +463,21 @@ passphrase. There is no fallback to token files.
   mints a short-lived token from the registered Ed25519 identity (unattended machines; no vault, nothing written).
 - **Other values:** `grafana.secret` in config accepts `vault://knowhow/GRAFANA_SECRET`.
 
+## Secrets for sandbox workers (`worker.secrets`)
+
+`knowhow worker --sandbox` never mounts the vault (`~/.knowhow/secrets`, `keys`, `keystores`) and never passes
+`KNOWHOW_VAULT_PASSPHRASE`. If the worker needs a few secrets, list them in `knowhow.json`:
+
+```json
+"worker": { "secrets": ["vault://ai/OPENAI_API_KEY", { "ref": "vault://ci/NPM_TOKEN", "env": "NODE_AUTH_TOKEN" }, "env://HOST_VAR"] }
+```
+
+The host resolves each ref (unlocking the vault as usual), logs the env var **names** only, and hands the values to
+`docker run` through its process environment (`-e NAME`, so they are not on argv). Reserved names
+(`KNOWHOW_VAULT_PASSPHRASE`, `KNOWHOW_JWT`, `KNOWHOW_API_URL`), invalid names and duplicates are rejected, and a ref
+that cannot be resolved stops the start. Values are stored in the container config: anyone who can run `docker inspect`
+on the host can read them. See [WORKER.md](../WORKER.md).
+
 ## Secret agent socket (deferred)
 
 A unix-socket agent (`knowhow secrets agent`, like `ssh-agent`) was considered and deliberately **deferred**.

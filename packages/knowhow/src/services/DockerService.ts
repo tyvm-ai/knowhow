@@ -12,7 +12,17 @@ export function assertDockerId(id: string): string {
 import * as path from "path";
 import * as os from "os";
 import { Config } from "../types";
-import { updateConfig } from "../config";
+import {
+  CONTAINER_KNOWHOW_DIR,
+  buildKnowhowMounts,
+  buildSandboxRunArgs,
+  computeModulesCacheKey,
+  hasModulesToInstall,
+  isForbiddenVolume,
+  modulesVolumeName,
+  resolveWorkerSecrets,
+  volumeExposesKnowhowDir,
+} from "../workers/sandboxContainer";
 import * as crypto from "crypto";
 import { TraceAll } from "../util/Trace";
 
@@ -289,6 +299,22 @@ export class DockerService {
     }
   }
 
+  /** Id of the built worker image (part of the module cache key: node version / OS live in the image). */
+  private async getImageId(): Promise<string> {
+    try {
+      const { stdout } = await execFileAsync("docker", [
+        "image",
+        "inspect",
+        "-f",
+        "{{.Id}}",
+        DockerService.IMAGE_NAME,
+      ]);
+      return stdout.trim();
+    } catch {
+      return "unknown-image";
+    }
+  }
+
   /**
    * Run the knowhow worker in a Docker container
    */
@@ -298,98 +324,101 @@ export class DockerService {
     const homedir = os.homedir();
     const relativeWorkspace = options.workspaceDir.replace(homedir, "~");
     const knowhowDir = path.join(homedir, ".knowhow");
-    const relativeKnowhowDir = "~/.knowhow";
     // Remove any existing container for this workspace
     await this.removeContainerByName(containerName);
 
-
     let config = options.config;
 
-    // Ensure config has the default volumes that we always mount
-    const defaultVolumes = [
-      `${relativeWorkspace}:/workspace`,
-      `${relativeKnowhowDir}:/root/.knowhow`,
-    ];
-
-    // Initialize worker.volumes if not present or merge with defaults
-    if (!config?.worker?.volumes || config.worker.volumes.length === 0) {
-      console.log("📝 Initializing default volume mounts in config...");
-      config = {
-        ...config,
-        worker: {
-          ...config?.worker,
-          volumes: defaultVolumes,
-        },
-      };
-      await updateConfig(config);
-      console.log("✓ Config updated with default volume mounts\n");
-    } else {
-      // Ensure default volumes are present in the config
-      const configVolumes = config.worker.volumes;
-      const missingDefaults = defaultVolumes.filter(
-        (dv) => !configVolumes.some((cv) => cv.split(":")[1] === dv.split(":")[1])
-      );
-
-      if (missingDefaults.length > 0) {
-        console.log("📝 Adding missing default volumes to config...");
-        config.worker.volumes = [...missingDefaults, ...configVolumes];
-        await updateConfig(config);
-        console.log("✓ Config updated with missing default volumes\n");
+    // SECURITY: the container never gets ~/.knowhow wholesale (identity key, vault, run state, host node_modules).
+    // A fixed read-only allow-list is mounted instead (see workers/sandboxContainer.ts); the workspace is mounted as before.
+    // Old versions persisted `~/.knowhow:/root/.knowhow` into worker.volumes: such entries are ignored here.
+    const defaultVolumes = [`${relativeWorkspace}:/workspace`];
+    const configVolumes = config?.worker?.volumes ?? [];
+    const keptVolumes: string[] = [];
+    for (const v of configVolumes) {
+      if (isForbiddenVolume(v, knowhowDir, homedir)) {
+        console.warn(`⚠️  Ignoring worker.volumes entry "${v}": it would expose ~/.knowhow to the container.`);
+      } else {
+        if (volumeExposesKnowhowDir(v, knowhowDir, homedir)) {
+          console.warn(`⚠️  worker.volumes entry "${v}" contains ~/.knowhow, so the container can read your keys and vault. Narrow it.`);
+        }
+        keptVolumes.push(v);
       }
     }
-
-
-    // Build docker run command from config volumes
-    const volumeMounts: string[] = [];
-
-    console.log(
-      `📁 Processing ${config.worker.volumes.length} volume mount(s)...`
+    const missingDefaults = defaultVolumes.filter(
+      (dv) => !keptVolumes.some((cv) => cv.split(":")[1] === dv.split(":")[1])
     );
+    const allVolumes = [...missingDefaults, ...keptVolumes];
 
-    const { valid, errors } = this.processVolumeMounts(config.worker.volumes);
-
-    // Report errors but continue with valid volumes
+    const volumeMounts: string[] = [];
+    console.log(`📁 Processing ${allVolumes.length} volume mount(s)...`);
+    const { valid, errors } = this.processVolumeMounts(allVolumes);
     if (errors.length > 0) {
       console.warn("⚠️  Some volume mounts could not be processed:");
       errors.forEach((error) => console.warn(`   ${error}`));
     }
-
-    if (valid.length > 0) {
-      console.log(`✓ Mounting ${valid.length} volume(s):`);
-      valid.forEach((mount) => {
-        const parts = mount.split(":");
-        const mode = parts[2] ? ` (${parts[2]})` : "";
-        console.log(`   ${parts[0]} → ${parts[1]}${mode}`);
-        volumeMounts.push("-v", mount);
-      });
-    } else {
+    if (valid.length === 0) {
       console.error("❌ No valid volume mounts available!");
       throw new Error("Cannot start container without valid volume mounts");
+    }
+    console.log(`✓ Mounting ${valid.length} volume(s):`);
+    valid.forEach((mount) => {
+      const parts = mount.split(":");
+      console.log(`   ${parts[0]} → ${parts[1]}${parts[2] ? ` (${parts[2]})` : ""}`);
+      volumeMounts.push(mount);
+    });
+
+    // Read-only config subset
+    const knowhowMounts = buildKnowhowMounts(knowhowDir);
+    console.log(`✓ Config (read-only): ${knowhowMounts.map((m) => m.split(":")[1].replace(`${CONTAINER_KNOWHOW_DIR}/`, "")).join(", ") || "(none)"}`);
+
+    // Persistent module cache keyed by package.json + lockfiles + image + arch
+    const installModules = hasModulesToInstall(knowhowDir);
+    const imageId = await this.getImageId();
+    const cacheKey = computeModulesCacheKey(knowhowDir, {
+      imageId,
+      arch: process.arch,
+    });
+    const modulesVolume = installModules ? modulesVolumeName(cacheKey) : undefined;
+    if (modulesVolume) {
+      console.log(`📦 Module cache volume: ${modulesVolume} (installed on first boot only)`);
+    }
+
+    // worker.secrets: resolved on the HOST vault; only these reach the container (as env vars)
+    let secretValues: Record<string, string> = {};
+    try {
+      const { services } = require("./index");
+      secretValues = await resolveWorkerSecrets(config?.worker?.secrets, (ref, o) =>
+        services().Secrets.resolve(ref, o)
+      );
+    } catch (e: any) {
+      throw new Error(`Could not resolve worker.secrets: ${e?.message ?? e}`);
     }
 
     // Prepare hostname and root for display in Docker
     const hostname = `${os.hostname()}.docker`;
     const workspaceRoot = process.env.WORKER_ROOT || relativeWorkspace;
 
-    // argv (no shell): values are passed verbatim, never quoted/interpreted. The JWT also no
-    // longer shows up in the host's shell command line.
+    // argv (no shell): values are passed verbatim. Secret values (JWT + worker.secrets) are passed by NAME
+    // (`-e NAME`) and travel in the docker CLI's environment, so they are not visible in argv / `ps`.
     const envVars: string[] = [
-      "-e", `KNOWHOW_JWT=${options.jwt}`,
-      "-e", `KNOWHOW_API_URL=${options.apiUrl}`,
-      "-e", `WORKSPACE_ROOT=${relativeWorkspace}`,
-      "-e", `WORKER_HOSTNAME=${hostname}`,
-      "-e", `WORKER_ROOT=${workspaceRoot}`,
+      `KNOWHOW_API_URL=${options.apiUrl}`,
+      `WORKSPACE_ROOT=${relativeWorkspace}`,
+      `WORKER_HOSTNAME=${hostname}`,
+      `WORKER_ROOT=${workspaceRoot}`,
+      "KNOWHOW_DOCKER=true",
+      "HOME=/root",
     ];
 
     // Consent was already given on the host by `knowhow worker`; the container is non-interactive.
     if (options.acceptRemoteControl) {
-      envVars.push("-e", "KNOWHOW_ACCEPT_REMOTE_CONTROL=1");
+      envVars.push("KNOWHOW_ACCEPT_REMOTE_CONTROL=1");
     }
 
     if (options.share) {
-      envVars.push("-e", "WORKER_SHARED=true");
+      envVars.push("WORKER_SHARED=true");
     } else if (options.unshare) {
-      envVars.push("-e", "WORKER_SHARED=false");
+      envVars.push("WORKER_SHARED=false");
     }
 
     // Handle envFile from config
@@ -399,6 +428,12 @@ export class DockerService {
       const fs = require("fs");
 
       if (fs.existsSync(envFilePath)) {
+        const body = fs.readFileSync(envFilePath, "utf8");
+        if (/^\s*(export\s+)?(KNOWHOW_VAULT_PASSPHRASE|KNOWHOW_JWT)\s*=/m.test(body)) {
+          throw new Error(
+            `worker.envFile ${envFilePath} sets KNOWHOW_VAULT_PASSPHRASE or KNOWHOW_JWT; refusing to pass the vault passphrase / override auth in the sandbox.`
+          );
+        }
         console.log(`📄 Using environment file: ${envFilePath}`);
         envFileArgs.push("--env-file", envFilePath);
       } else {
@@ -407,23 +442,36 @@ export class DockerService {
       }
     }
 
-    const dockerArgs = [
-      "run",
-      "-d",
-      "--name", assertDockerId(containerName),
-      "--network", "host", // Use host network for easier API connectivity
-      ...volumeMounts,
-      ...envVars,
-      ...envFileArgs,
-      "-w", "/workspace",
-      DockerService.IMAGE_NAME,
-      ...(options.fullAccess ? ["knowhow", "worker", "--full-access"] : []),
-    ];
+    const dockerArgs = buildSandboxRunArgs({
+      containerName: assertDockerId(containerName),
+      imageName: DockerService.IMAGE_NAME,
+      volumeSpecs: volumeMounts,
+      knowhowMounts,
+      modulesVolume,
+      cacheKey,
+      installModules,
+      env: envVars,
+      secretNames: ["KNOWHOW_JWT", ...Object.keys(secretValues)],
+      envFileArgs,
+      command: options.fullAccess
+        ? ["knowhow", "worker", "--full-access"]
+        : ["knowhow", "worker"],
+    });
+
+    const spawnEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...secretValues,
+      KNOWHOW_JWT: options.jwt,
+    };
+    // never let the vault passphrase reach the container (or even the docker CLI)
+    delete spawnEnv.KNOWHOW_VAULT_PASSPHRASE;
 
     console.log("Starting Docker container...");
 
     try {
-      const { stdout } = await execFileAsync("docker", dockerArgs);
+      const { stdout } = await execFileAsync("docker", dockerArgs, {
+        env: spawnEnv,
+      });
       const containerId = stdout.trim();
 
       console.log(
@@ -525,7 +573,7 @@ ffmpeg \
 && rm -rf /var/lib/apt/lists/*
 
 # Install necessary packages
-RUN apt-get install git python3 make g++ bash curl
+RUN apt-get install -y git python3 make g++ bash curl
 
 # Install knowhow CLI globally
 RUN npm install -g @tyvm/knowhow

@@ -203,6 +203,11 @@ export type Config = {
     workerId?: string;
     sandbox?: boolean;
     volumes?: string[];
+    /**
+     * Secrets for `--sandbox`, resolved on the HOST vault and injected as env vars (names only are logged).
+     * "vault://group/NAME" -> env NAME, or { ref: "vault://group/NAME", env: "MY_VAR" }.
+     */
+    secrets?: (string | { ref: string; env?: string })[];
     envFile?: string;
     auth?: {
       required?: boolean;

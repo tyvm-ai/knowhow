@@ -342,7 +342,7 @@ knowhow worker
 ```
 
 ### Security model
-- **Docker sandbox mode**: run the worker in a Docker container for tool isolation (`--sandbox` or `worker.sandbox: true`)
+- **Docker sandbox mode**: run the worker in a Docker container for tool isolation (`--sandbox` or `worker.sandbox: true`). The container gets only a read-only allow-list of `~/.knowhow` (no keys, vault or chats), a persistent module cache volume, and the secrets you list in `worker.secrets`; see [WORKER.md](./WORKER.md)
 - **Passkey-gated locked worker**: when passkey auth is configured, the worker starts **locked** and blocks tool calls until you unlock using the passkey flow
 
 ### Allowed tools (recommended flow)

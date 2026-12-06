@@ -65,7 +65,11 @@ This release covers the security rounds 4 and 5 CLI changes. Several of them cha
 
 - **Typed worker tools** (round 4): `kh_media_download`, `kh_media_upload` (argv-only, no shell or curl), `kh_fs_stat` and `kh_fs_read_range` (ranged reads of video files, used for the video preview).
 - A one-time warning if your worker config has a legacy `allowedTools` list that names shell tools. It tells you to use `--full-access`; nothing is migrated automatically. The warning prints once (state in `~/.knowhow/worker-warnings.json`).
-- `knowhow worker --sandbox` lists the host mounts it will use before starting. The sandbox mount defaults and secret injection are being changed in a separate change that is not described here.
+- `knowhow worker --sandbox` lists the host mounts and secret names it will use before starting.
+- **`--sandbox` no longer mounts `~/.knowhow`.** The container gets `<cwd>` at `/workspace` and a **read-only** allow-list of `~/.knowhow` (`knowhow.json`, `package.json`, `package-lock.json`, `modules.lock.json`, `language.json`, `prompts/`, `skills/`, only if present). `keys/`, `keystores/`, `secrets/`, `run/`, `chats/`, `processes/` and `computer-use/` are never mounted, and the container can no longer change the config or modules the host runs. It authenticates with the injected `KNOWHOW_JWT` only; `KNOWHOW_VAULT_PASSPHRASE` is never passed. It also runs with `no-new-privileges` and `--cap-drop ALL` (small add-back list).
+- **Module cache volume.** Modules are installed inside the container (`npm ci`, native addons build) into the named volume `knowhow-modules-<key>`. The key hashes `package.json`, `package-lock.json`, `modules.lock.json`, the image id and the CPU arch; a matching stamp skips the install on later starts (`[sandbox] modules: cache hit`). Remove old caches with `docker volume rm $(docker volume ls -q --filter name=knowhow-modules-)`.
+- **`worker.secrets`.** `["vault://group/NAME", "env://VAR", {"ref": "...", "env": "NAME"}]` are resolved on the host and passed as container env vars (names logged, values not on argv). See `WORKER.md`.
+- **Upgrade:** a legacy `~/.knowhow:/root/.knowhow` entry in `worker.volumes` is ignored with a warning and is no longer written back to `knowhow.json`; delete it. `knowhow.json` is mounted read-only, so config changes made by the worker inside the sandbox are no longer saved to the host.
 - The worker registry starts workers with `--accept-remote-control`; consent is collected once at `knowhow worker --register`.
 - Healthcheck budget fix.
 
