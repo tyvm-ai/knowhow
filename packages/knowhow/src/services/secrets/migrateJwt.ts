@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { jwtRefForRemoteName, jwtSecretName, parseVaultRef, getJwtVault, GRAFANA_SECRET_REF, KNOWHOW_SECRET_GROUP } from "../../auth/jwtVault";
 import { sanitizeJwt } from "../../auth/jwtStore";
+import { ensureLoginGroup } from "./sessionUnlock";
 import { DEFAULT_REMOTE_NAME } from "../../remotes";
 
 /**
@@ -163,7 +164,10 @@ export async function migrateJwt(opts: MigrateJwtOptions): Promise<MigrateJwtRes
   }
 
   // 5. apply: vault first (a failure here changes nothing), then config, then delete the files.
-  if (Object.keys(entries).length) await vault.setMany(KNOWHOW_SECRET_GROUP, entries);
+  if (Object.keys(entries).length) {
+    if (!vault.hasGroup(KNOWHOW_SECRET_GROUP)) await ensureLoginGroup({ interactive: true }); // keychain-backed when available
+    await vault.setMany(KNOWHOW_SECRET_GROUP, entries);
+  }
   if (configChanges.length) writeJsonAtomic(configPath, nextConfig);
   const removable = (status: JwtMove["status"]) => status === "import" || status === "unchanged" || status === "empty";
   for (const m of moves) {

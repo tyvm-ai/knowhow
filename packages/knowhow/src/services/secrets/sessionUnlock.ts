@@ -110,8 +110,10 @@ export async function ensureLoginGroup(
       return true;
     }
     if (opts.interactive) {
+      // Prefer the OS keychain when it is available, like the other groups: one prompt now, none later.
+      const keychain = vault.getPassphraseSource("keychain");
       log(`🔐 creating secrets group '${KNOWHOW_SECRET_GROUP}' to keep your login between runs`);
-      await vault.createGroup(KNOWHOW_SECRET_GROUP);
+      await vault.createGroup(KNOWHOW_SECRET_GROUP, undefined, keychain?.store ? { passphraseSource: keychain.name } : {});
       return true;
     }
   } catch (err: any) {

@@ -410,12 +410,28 @@ export class VaultProvider implements CredentialProvider {
   async createGroup(group: string, passphrase?: string, meta: Partial<GroupMeta> = {}) {
     VaultProvider.validateGroup(group);
     if (this.readEnvelope(group)) return false;
+    const prompted = passphrase === undefined;
     const pass = passphrase ?? (await this.getPassphrase(`New passphrase for secrets group '${group}': `, true));
     if (!pass) throw new Error("Empty passphrase");
     const salt = crypto.randomBytes(16);
     const key = deriveKey(pass, salt, KDF_PARAMS);
     this.setGroup(group, meta);
     writeFileAtomic(this.groupFile(group), JSON.stringify(encryptWithKey(key, salt, JSON.stringify({}), KDF_PARAMS)));
+    // A freshly prompted passphrase is remembered by the requested source (e.g. the OS keychain); if that fails the
+    // group must not claim a source that does not hold its passphrase.
+    const source = prompted && meta.passphraseSource ? this.passphraseSources.get(meta.passphraseSource) : undefined;
+    if (prompted && meta.passphraseSource) {
+      try {
+        if (!source?.store) throw new Error("source cannot store passphrases");
+        await source.store(group, pass);
+      } catch {
+        const groups = this.readGroups();
+        if (groups[group]) {
+          delete groups[group].passphraseSource;
+          this.writeGroups(groups);
+        }
+      }
+    }
     if (this.getGroup(group).unlock === "session") {
       this.keys.set(group, key);
       this.session.putKey(group, key);

@@ -165,6 +165,37 @@ describe("unlockDefaultGroups", () => {
       expect(prompts).toBe(1);
     });
 
+    it("interactive creation uses the keychain source when it is registered and remembers the passphrase", async () => {
+      const stored: Record<string, string> = {};
+      const vault = lockedVault();
+      vault.addPassphraseSource({
+        name: "keychain",
+        get: async () => undefined,
+        store: async (g, p) => {
+          stored[g] = p;
+        },
+      });
+      setJwtVaultForTests(vault);
+      expect(await ensureLoginGroup({ interactive: true, log: jest.fn() })).toBe(true);
+      expect(prompts).toBe(1);
+      expect(vault.getGroup("knowhow").passphraseSource).toBe("keychain");
+      expect(stored.knowhow).toBe("pw");
+    });
+
+    it("drops the passphraseSource claim when the source fails to store", async () => {
+      const vault = lockedVault();
+      vault.addPassphraseSource({
+        name: "keychain",
+        get: async () => undefined,
+        store: async () => {
+          throw new Error("keychain locked");
+        },
+      });
+      setJwtVaultForTests(vault);
+      expect(await ensureLoginGroup({ interactive: true, log: jest.fn() })).toBe(true);
+      expect(vault.getGroup("knowhow").passphraseSource).toBeUndefined();
+    });
+
     it("is not created without a TTY or source", async () => {
       expect(await ensureLoginGroup({ interactive: false, log: jest.fn() })).toBe(false);
       expect(prompts).toBe(0);

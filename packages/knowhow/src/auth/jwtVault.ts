@@ -77,5 +77,12 @@ export function readVaultRefSync(ref: string, what = "login token"): string {
 export async function writeVaultRef(ref: string, value: string): Promise<void> {
   const parsed = parseVaultRef(ref);
   if (!parsed) throw new Error(`Not a vault reference: ${ref}`);
-  await getJwtVault().set(`${parsed.group}/${parsed.name}`, value);
+  const vault = getJwtVault();
+  if (parsed.group === KNOWHOW_SECRET_GROUP && !vault.hasGroup(parsed.group)) {
+    // First vault use: create the group with the keychain passphrase source (like the user's other groups).
+    // Lazy require: sessionUnlock imports this module.
+    const { ensureLoginGroup } = require("../services/secrets/sessionUnlock") as typeof import("../services/secrets/sessionUnlock");
+    await ensureLoginGroup({ interactive: !!process.stdin.isTTY && !!process.stderr.isTTY });
+  }
+  await vault.set(`${parsed.group}/${parsed.name}`, value);
 }
