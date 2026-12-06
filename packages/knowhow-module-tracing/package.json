@@ -16,7 +16,8 @@
     "build": "npm run compile",
     "compile": "npm run clean && tsc",
     "clean": "rm -rf ts_build",
-    "prepublishOnly": "npm run compile"
+    "prepublishOnly": "npm run compile",
+    "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
   },
   "keywords": [
     "knowhow",

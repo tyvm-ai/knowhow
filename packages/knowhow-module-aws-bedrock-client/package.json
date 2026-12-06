@@ -14,7 +14,8 @@
   "types": "ts_build/index.d.ts",
   "scripts": {
     "compile": "tsc",
-    "prepublishOnly": "npm run compile"
+    "prepublishOnly": "npm run compile",
+    "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
   },
   "peerDependencies": {
     "@tyvm/knowhow": "*"

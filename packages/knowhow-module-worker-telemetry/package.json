@@ -23,7 +23,7 @@
     "compile": "npm run clean && tsc",
     "clean": "rm -rf ts_build",
     "test": "jest",
-    "prepack": "npm run compile",
+    "prepack": "npm run compile && node ../../scripts/gen-module-shrinkwrap.mjs",
     "prepublishOnly": "npm run compile"
   },
   "keywords": [

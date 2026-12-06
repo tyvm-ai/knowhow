@@ -12,7 +12,7 @@
   "description": "Video downloader plugin for @tyvm/knowhow",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",
-  "scripts": { "compile": "tsc", "prepublishOnly": "npm run compile" },
+  "scripts": { "compile": "tsc", "prepublishOnly": "npm run compile", "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs" },
   "peerDependencies": { "@tyvm/knowhow": "*" },
   "dependencies": { "youtube-dl-exec": "^2.5.5" },
   "devDependencies": {

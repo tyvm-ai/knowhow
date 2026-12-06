@@ -17,7 +17,8 @@
     "compile": "npm run clean && tsc",
     "clean": "rm -rf ts_build",
     "test": "npm run compile && node --test tests/*.test.js",
-    "prepublishOnly": "npm run compile"
+    "prepublishOnly": "npm run compile",
+    "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
   },
   "keywords": ["knowhow", "worldlines", "state-machine", "replay", "evidence"],
   "author": "Tyvm AI",

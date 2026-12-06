@@ -18,7 +18,8 @@
     "copy-assets": "mkdir -p ts_build/static ts_build/python && cp src/static/* ts_build/static/ && cp python/* ts_build/python/",
     "clean": "rm -rf ts_build",
     "test": "jest --runInBand",
-    "prepublishOnly": "npm run compile"
+    "prepublishOnly": "npm run compile",
+    "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
   },
   "keywords": [
     "knowhow",

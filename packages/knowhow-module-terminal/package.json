@@ -18,6 +18,7 @@
     "compile": "npm run clean && tsc",
     "clean": "node -e \"require('fs').rmSync('ts_build', { recursive: true, force: true })\"",
     "prepublishOnly": "npm run compile",
+    "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs",
     "version:nightly": "bash ../knowhow/scripts/publish.sh version:nightly",
     "version:dev": "bash ../knowhow/scripts/publish.sh version:dev",
     "publish:nightly": "bash ../knowhow/scripts/publish.sh nightly",

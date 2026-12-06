@@ -15,7 +15,8 @@
   "scripts": {
     "compile": "tsc",
     "build": "npm run compile",
-    "prepublishOnly": "npm run compile"
+    "prepublishOnly": "npm run compile",
+    "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
   },
   "peerDependencies": {
     "@tyvm/knowhow": "*"

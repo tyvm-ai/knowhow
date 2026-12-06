@@ -16,7 +16,8 @@
     "build": "npm run compile",
     "compile": "rm -rf ts_build && tsc",
     "test": "npm run compile && node --test tests/*.test.mjs",
-    "prepublishOnly": "npm run compile"
+    "prepublishOnly": "npm run compile",
+    "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
   },
   "keywords": ["knowhow", "cando", "p2p", "web-cache", "search", "poe"],
   "author": "Tyvm AI",

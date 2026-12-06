@@ -13,7 +13,7 @@
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",
   "files": ["ts_build", "README.md"],
-  "scripts": { "compile": "tsc", "prepublishOnly": "npm run compile" },
+  "scripts": { "compile": "tsc", "prepublishOnly": "npm run compile", "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs" },
   "peerDependencies": { "@tyvm/knowhow": "*" },
   "devDependencies": {
     "@types/node": "^24.0.0",

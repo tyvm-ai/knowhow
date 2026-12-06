@@ -15,7 +15,8 @@
   "scripts": {
     "compile": "tsc",
     "test": "bash run-tests.sh",
-    "prepublishOnly": "npm run compile"
+    "prepublishOnly": "npm run compile",
+    "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
   },
   "keywords": ["knowhow", "ast", "tree-sitter"],
   "author": "Tyvm AI",
