@@ -46,7 +46,7 @@ This release covers the security rounds 4 and 5 CLI changes. Several of them cha
 - Modules can declare capabilities in `package.json` (`knowhow.capabilities`: `shell`, `network`, `filesOutsideProject`, `secrets`). The lock records them. These are consent and audit, **not a sandbox**: a module still runs in the CLI process with your privileges.
 - A module update that adds a capability is refused until `knowhow modules trust <name>`. Narrowing a capability refreshes the lock without a prompt.
 - `knowhow modules install` uses `npm ci` when the module ships a lockfile, and records a hash of that lockfile. A changed or lost lockfile is refused on load.
-- All first-party `@tyvm/knowhow-module-*` packages that have runtime dependencies ship an `npm-shrinkwrap.json`. It is generated at `npm pack` and `npm publish` time by `scripts/gen-module-shrinkwrap.mjs`, so the published dependency tree is pinned. Packages with no runtime dependencies (cando, keychain, worker-telemetry, worldlines) do not get one.
+- All first-party `@tyvm/knowhow-module-*` packages that have runtime dependencies ship an `npm-shrinkwrap.json`. It is generated at `npm pack` and `npm publish` time by `scripts/gen-module-shrinkwrap.mjs`, so the published dependency tree is pinned. Packages with no runtime dependencies (cando, keychain, worker-telemetry, worldlines) do not get one. `computer-use` can only be packed once its `@tyvm/knowhow-computer-*`, prolog and worldlines dependencies are published.
 
 ### Login tokens and vault
 
