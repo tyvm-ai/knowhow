@@ -11,12 +11,23 @@ use crate::types::*;
 
 pub struct StubBackend {
     platform: String,
+    reason: Option<String>,
 }
 
 impl StubBackend {
     pub fn new(platform: &str) -> Self {
         StubBackend {
             platform: platform.to_string(),
+            reason: None,
+        }
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// A stub that explains *why* it is a stub (shown in capabilities/doctor).
+    pub fn with_reason(platform: &str, reason: String) -> Self {
+        StubBackend {
+            platform: platform.to_string(),
+            reason: Some(reason),
         }
     }
 
@@ -39,10 +50,12 @@ impl Backend for StubBackend {
             windows: false,
             clipboard: Some(false),
             key_state: Some(false),
-            reason: Some(format!(
-                "no native backend for '{}' yet (fall back to CLI adapter)",
-                self.platform
-            )),
+            reason: Some(self.reason.clone().unwrap_or_else(|| {
+                format!(
+                    "no native backend for '{}' yet (fall back to CLI adapter)",
+                    self.platform
+                )
+            })),
         }
     }
 
@@ -51,7 +64,11 @@ impl Backend for StubBackend {
             platform: self.platform.clone(),
             input_ok: false,
             capture_ok: false,
-            fix: Some("Native core backend not implemented for this platform yet.".to_string()),
+            fix: Some(
+                self.reason
+                    .clone()
+                    .unwrap_or_else(|| "Native core backend not implemented for this platform yet.".to_string()),
+            ),
         }
     }
 

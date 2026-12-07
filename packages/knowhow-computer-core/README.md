@@ -16,8 +16,8 @@ vocabulary, Wayland, etc.).
 |---------------|----------------------------------|-------|
 | macOS         | CoreGraphics (`CGEvent` / `CGDisplay`) | ✅ implemented & smoke-tested |
 | Windows       | `SendInput` / BitBlt (`windows` crate) | 🚧 stub (Phase 1 follow-up) |
-| Linux X11     | XTEST / XGetImage (`x11rb`)            | 🚧 stub (Phase 1 follow-up) |
-| Linux Wayland | `uinput` + portal capture              | 🚧 planned (Phase 4) |
+| Linux X11     | XTEST / GetImage / EWMH / selections (`x11rb`, pure Rust) | ✅ implemented; verified end-to-end under Xvfb + openbox (`test/linux/x11/run.sh`, 21 checks) |
+| Linux Wayland | wlroots protocols (`wlr-screencopy`, `wlr-virtual-pointer`, `virtual-keyboard`, `wlr-foreign-toplevel`, `wlr-data-control`), pure Rust (`wayland-client`) | ✅ implemented for wlroots compositors (sway…); verified under headless sway (`test/linux/wayland/run.sh`, 21 checks). GNOME/KDE: not yet (portal design in `.knowhow/tasks/computer-linux-ci/report-wayland.md`) |
 
 Unsupported platforms compile to a `StubBackend` that reports zero capabilities,
 so the TS layer cleanly falls back to the CLI-adapter driver instead of crashing.
@@ -32,7 +32,7 @@ JS/TS  ──►  ComputerCore (#[napi] class, src/lib.rs)
                  │
    ┌─────────────┼──────────────┬──────────────┐
    ▼             ▼              ▼              ▼
- macos.rs   windows.rs*    linux_x11.rs*   linux_wayland.rs*   (* = stub for now)
+ macos.rs   windows.rs     linux_x11.rs    linux_wayland/      (Linux: picked at runtime, see below)
 ```
 
 - `src/types.rs` — shared `#[napi(object)]` types (Point/Size/Region/Display/
@@ -83,6 +83,38 @@ core.pressKey("enter");
 core.hotkey(["control", "c"]);
 ```
 
+## Linux backend selection and X11 notes
+
+On Linux the backend is chosen **at runtime** (`create_linux_backend()` in `src/platform/mod.rs`):
+
+1. `KNOWHOW_COMPUTER_BACKEND=x11 | wayland | stub` forces a backend (`stub` = capabilities all false).
+2. `WAYLAND_DISPLAY` set → Wayland backend (`linux_wayland`); if it can't be created (e.g. GNOME/KDE lack the wlroots protocols) and `DISPLAY` is set, X11/XWayland is used and `capabilities().reason` records why,
+3. otherwise `DISPLAY` set → X11 backend (`linux_x11::X11Backend`),
+4. otherwise a stub whose `capabilities().reason` says `no DISPLAY or WAYLAND_DISPLAY`.
+
+If the X server can't be reached the stub's reason carries the connection error. `backendName()` returns
+`"linux-x11"` for the X11 backend.
+
+**X11 backend** (`src/platform/linux_x11.rs`, no libX11 link dependency, so the `.node` loads on any glibc box):
+
+- input: XTEST. `typeText` types characters that are not in the layout by temporarily binding a spare keycode
+  (xdotool-style); `key()` adds Shift automatically for shifted symbols; scroll uses buttons 4-7.
+- capture: `GetImage` on the root window (any 16/24/30/32 bpp TrueColor visual), displays from RandR monitors.
+- windows: EWMH (`_NET_CLIENT_LIST_STACKING`, `_NET_ACTIVE_WINDOW`, `_NET_WM_NAME`, `_NET_WM_PID`,
+  `_NET_FRAME_EXTENTS`); bounds include the WM frame. Needs an EWMH window manager for `active`; without one it
+  falls back to top-level windows + input focus.
+- clipboard: CLIPBOARD selection owned by a hidden window + background thread (UTF8_STRING/STRING/TARGETS);
+  `clipboardChangeCount` counts our sets and foreign owner changes (XFIXES).
+- `keyState(name, physical)`: X has one server-side key state, so `physical` and logical are the same.
+- `beep`: X bell (frequency/duration ignored).
+
+Limitations: no INCR (large) clipboard transfers, scale factor is always 1 (no HiDPI scaling),
+multi-monitor capture is per-monitor/region on the root window, no `PRIMARY` selection.
+
+Test it (Docker, works on Apple silicon and x86): `test/linux/x11/run.sh`; on a CI runner without Docker:
+`test/linux/x11/run.sh --no-docker`. It builds the addon, starts Xvfb + openbox and runs `test/linux/e2e.js`
+(exit code != 0 on any failure).
+
 ## macOS permissions
 
 The core needs the host process (Terminal / node / packaged app) to hold:
@@ -92,3 +124,24 @@ The core needs the host process (Terminal / node / packaged app) to hold:
 
 `permissionsStatus()` reports which are missing and returns a `fix` string so
 `knowhow computer doctor` can guide the user.
+
+## Releasing computer-core / computer-host
+
+The shipped `.node` addons and host executables are built locally (there is no CI publish), so
+`npm publish` is guarded against stale or missing binaries.
+
+1. **Bump versions**: `package.json` *and* `Cargo.toml` (+ `Cargo.lock`) of the package must match.
+   The guard fails on a mismatch.
+2. **Build every platform** from an Apple Silicon Mac (needs rustup, docker, npx):
+   `scripts/build-computer-native.sh` (or `scripts/build-computer-native.sh linux-x64 win32-x64` for a subset).
+   Each target's sha256 and a hash of the build inputs (`src/`, `Cargo.toml`, `Cargo.lock`, `build.rs`,
+   host `assets/`) are recorded in `native-manifest.json` in each package (committed, shipped in the tarball).
+3. **Check**: `npm run check:computer-native` from the repo root (also runs automatically as
+   `prepublishOnly` in both packages). It lists exactly which targets are missing/stale and the rebuild command.
+4. **Cross-platform CI (manual)**: `gh workflow run computer-native.yml` runs X11, Wayland, Windows (Notepad e2e)
+   and macOS jobs, and builds all platforms' artifacts. To publish CI-built binaries instead of local ones:
+   `scripts/fetch-computer-native-artifacts.sh <run-id>` (the CI checkout must equal your working tree, otherwise
+   the check reports them as stale).
+5. **Publish**: `npm run release:publish` (or `npm publish` in the package dir).
+
+Escape hatch (not recommended, prints a loud warning): `KNOWHOW_SKIP_NATIVE_CHECK=1 npm publish`.

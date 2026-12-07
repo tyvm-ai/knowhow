@@ -1,6 +1,6 @@
 [package]
 name = "knowhow-computer-core"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 license = "MIT"
 description = "Cross-platform computer-use core (mouse/keyboard/screen) for @tyvm/knowhow, built with napi-rs. Owned engine, no third-party input library."
@@ -37,7 +37,13 @@ windows = { version = "0.56", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # X11 backend (Wayland backend added in a later phase).
-x11rb = { version = "0.13", features = ["xtest"] }
+x11rb = { version = "0.13", features = ["xtest", "randr", "xfixes"] }
+# Wayland backend (wlroots protocols; pure-Rust wire implementation, no libwayland link).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+libc = "0.2"
 
 [build-dependencies]
 napi-build = "2"

@@ -3,6 +3,12 @@
 The Windows backend (`src/platform/windows.rs`) is cross-checked from macOS only
 (`cargo check --target x86_64-pc-windows-msvc`). Run this on a real Windows box.
 
+> **Automated:** the `windows` job of `.github/workflows/computer-native.yml`
+> (`gh workflow run computer-native.yml`) builds the core + host on `windows-latest` and runs
+> `node test/smoke.js` and `node test/windows/e2e.js` (Notepad: unicode typing, clipboard round-trip,
+> screenshot/pixel, mouse round-trip, keyState). This checklist covers what CI can't: multi-monitor,
+> DPI scaling, games/DirectInput, elevated windows, `dwExtraInfo` tagging.
+
 ## Setup
 1. Install Rust (MSVC toolchain), Node 18+, VS Build Tools.
 2. `npm install && npm run build` in `packages/knowhow-computer-core`.

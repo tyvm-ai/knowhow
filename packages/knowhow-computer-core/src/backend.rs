@@ -16,6 +16,12 @@ fn unsupported<T>(what: &str) -> Result<T> {
 }
 
 pub trait Backend: Send {
+    /// Specific backend name for real Linux backends ("linux-x11" | "linux-wayland").
+    /// `None` keeps the generic OS-based naming in `ComputerCore::backend_name`.
+    fn name(&self) -> Option<String> {
+        None
+    }
+
     fn capabilities(&self) -> Capabilities;
     fn permissions_status(&self) -> PermissionsStatus;
 

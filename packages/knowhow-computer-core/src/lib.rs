@@ -53,6 +53,9 @@ impl ComputerCore {
     /// Name of the active backend ("macos" | "windows" | "linux" | "stub:*").
     #[napi]
     pub fn backend_name(&self) -> String {
+        if let Some(n) = self.backend.name() {
+            return n;
+        }
         let c = self.backend.capabilities();
         if c.input || c.capture {
             std::env::consts::OS.to_string()
