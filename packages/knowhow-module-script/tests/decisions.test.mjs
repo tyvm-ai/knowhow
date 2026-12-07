@@ -71,11 +71,45 @@ test("script decision built-ins route noul, choice, and score through decide", a
       type: options.questions.answer.type,
     })),
     [
-      { provider: "jev", model: "jev-latest", type: "noul" },
-      { provider: "jev", model: "jev-latest", type: "choice" },
-      { provider: "jev", model: "jev-latest", type: "score" },
+      // model left unset: AIClient.decide picks the provider default (jev-latest)
+      { provider: "jev", model: undefined, type: "noul" },
+      { provider: "jev", model: undefined, type: "choice" },
+      { provider: "jev", model: undefined, type: "score" },
     ]
   );
   assert.equal(recordedCost, 0.003);
   assert.equal(tracedCost, 0.003);
+});
+
+test("decision built-ins accept a provider option (e.g. Gemini Decision 1)", async () => {
+  const calls = [];
+  const clients = {
+    async decide(provider, options) {
+      calls.push({ provider, model: options.model, type: options.questions.answer.type });
+      return {
+        model: "gemini-decision-1",
+        answers: { answer: { type: "noul", noul: 0.4 } },
+        usage: { input_tokens: 5, output_tokens: 0 },
+      };
+    },
+  };
+  const policy = {
+    checkTokenUsage: () => true,
+    recordTokenUsage: () => {},
+    checkCost: () => true,
+    recordCost: () => {},
+  };
+  const tracer = { emitEvent: () => {}, recordCost: () => {} };
+  const context = new SandboxContext({ getFunctionNames: () => [] }, clients, tracer, policy);
+
+  const answer = await context.noul("diff", "Is it risky?", undefined, { provider: "google" });
+  await context.choice("x", "Pick", { a: "A", b: "B" }, { provider: "google", model: "gemini-decision-1" });
+  await context.decide("x", { answer: { type: "score", instructions: "Rate", criteria: ["lo", "hi"] } }, { provider: "google" });
+
+  assert.deepEqual(answer, { type: "noul", noul: 0.4 });
+  assert.deepEqual(calls, [
+    { provider: "google", model: undefined, type: "noul" },
+    { provider: "google", model: "gemini-decision-1", type: "choice" },
+    { provider: "google", model: undefined, type: "score" },
+  ]);
 });

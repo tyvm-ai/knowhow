@@ -235,14 +235,15 @@ export function generateScriptTypeDefs(tools: Tool[]): string {
   lines.push('interface ScoreAnswer { type: "score"; score: number; legend: Record<string, string>; probabilities: Record<string, number>; confidence: number; }');
   lines.push("type DecisionAnswer = NoulAnswer | ChoiceAnswer | ScoreAnswer;");
   lines.push("interface DecisionResponse { model: string; answers: Record<string, DecisionAnswer>; usage: { input_tokens: number; output_tokens: number }; }");
-  lines.push("/** Evaluate named typed questions with a decision model. */");
-  lines.push('declare function decide(state: DecisionContent, questions: Record<string, DecisionQuestion>, options?: { provider?: string; model?: string }): Promise<DecisionResponse>;');
+  lines.push("type DecisionCallOptions = { provider?: string; model?: string };");
+  lines.push("/** Evaluate named typed questions with a decision model. provider defaults to \"jev\"; use { provider: \"google\" } for gemini-decision-1. */");
+  lines.push('declare function decide(state: DecisionContent, questions: Record<string, DecisionQuestion>, options?: DecisionCallOptions): Promise<DecisionResponse>;');
   lines.push("/** Ask a yes/no question and return its probability answer. */");
-  lines.push('declare function noul(state: DecisionContent, instructions: DecisionContent, criteria?: NoulQuestion["criteria"]): Promise<NoulAnswer>;');
+  lines.push('declare function noul(state: DecisionContent, instructions: DecisionContent, criteria?: NoulQuestion["criteria"], options?: DecisionCallOptions): Promise<NoulAnswer>;');
   lines.push("/** Choose one option and return the choice and probability distribution. */");
-  lines.push('declare function choice(state: DecisionContent, instructions: DecisionContent, criteria: ChoiceQuestion["criteria"]): Promise<ChoiceAnswer>;');
+  lines.push('declare function choice(state: DecisionContent, instructions: DecisionContent, criteria: ChoiceQuestion["criteria"], options?: DecisionCallOptions): Promise<ChoiceAnswer>;');
   lines.push("/** Score state against an ordered rubric. */");
-  lines.push('declare function score(state: DecisionContent, instructions: DecisionContent, criteria: ScoreQuestion["criteria"]): Promise<ScoreAnswer>;');
+  lines.push('declare function score(state: DecisionContent, instructions: DecisionContent, criteria: ScoreQuestion["criteria"], options?: DecisionCallOptions): Promise<ScoreAnswer>;');
   lines.push(
     "/** Run another registered agent as a node and get its final answer string. */"
   );

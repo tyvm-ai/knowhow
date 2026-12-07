@@ -201,21 +201,21 @@ async function setupIsolatedContext(
   await exposeAsync("decide", async (state: any, questions: any, options: any) =>
     ipcCall("decision_call", { state, questions, options: options || {} })
   );
-  await exposeAsync("noul", async (state: any, instructions: any, criteria: any) => {
+  await exposeAsync("noul", async (state: any, instructions: any, criteria: any, options: any) => {
     const response = await ipcCall("decision_call", {
-      state, questions: { answer: { type: "noul", instructions, criteria } }, options: {},
+      state, questions: { answer: { type: "noul", instructions, criteria } }, options: options || {},
     });
     return response.answers.answer;
   });
-  await exposeAsync("choice", async (state: any, instructions: any, criteria: any) => {
+  await exposeAsync("choice", async (state: any, instructions: any, criteria: any, options: any) => {
     const response = await ipcCall("decision_call", {
-      state, questions: { answer: { type: "choice", instructions, criteria } }, options: {},
+      state, questions: { answer: { type: "choice", instructions, criteria } }, options: options || {},
     });
     return response.answers.answer;
   });
-  await exposeAsync("score", async (state: any, instructions: any, criteria: any) => {
+  await exposeAsync("score", async (state: any, instructions: any, criteria: any, options: any) => {
     const response = await ipcCall("decision_call", {
-      state, questions: { answer: { type: "score", instructions, criteria } }, options: {},
+      state, questions: { answer: { type: "score", instructions, criteria } }, options: options || {},
     });
     return response.answers.answer;
   });

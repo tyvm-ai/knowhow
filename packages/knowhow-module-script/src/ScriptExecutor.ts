@@ -397,14 +397,14 @@ export class ScriptExecutor {
     await exposeAsync("decide", (state, questions, options) =>
       sandboxContext.decide(state, questions, options || {})
     );
-    await exposeAsync("noul", (state, instructions, criteria) =>
-      sandboxContext.noul(state, instructions, criteria)
+    await exposeAsync("noul", (state, instructions, criteria, options) =>
+      sandboxContext.noul(state, instructions, criteria, options || {})
     );
-    await exposeAsync("choice", (state, instructions, criteria) =>
-      sandboxContext.choice(state, instructions, criteria)
+    await exposeAsync("choice", (state, instructions, criteria, options) =>
+      sandboxContext.choice(state, instructions, criteria, options || {})
     );
-    await exposeAsync("score", (state, instructions, criteria) =>
-      sandboxContext.score(state, instructions, criteria)
+    await exposeAsync("score", (state, instructions, criteria, options) =>
+      sandboxContext.score(state, instructions, criteria, options || {})
     );
     await exposeAsync("agent", (agentName, query) =>
       sandboxContext.agent(agentName as string, query as string)

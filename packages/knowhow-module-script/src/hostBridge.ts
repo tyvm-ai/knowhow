@@ -119,7 +119,7 @@ export function createHostBridge(opts: HostBridgeOptions) {
         return (clients as any).decide(msg.options?.provider ?? "jev", {
           state: msg.state,
           questions: msg.questions,
-          model: msg.options?.model ?? "jev-latest",
+          model: msg.options?.model, // unset → AIClient picks the provider default
         });
       case "set_state":
         return setState(asObject(msg.patch), !!msg.replace);

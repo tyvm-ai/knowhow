@@ -110,7 +110,7 @@ export class SandboxContext {
 
     this.tracer.emitEvent("decision_call_start", {
       provider,
-      model: options.model ?? "jev-latest",
+      model: options.model ?? "(provider default)",
       questionCount: Object.keys(questions).length,
       estimatedTokens,
     });
@@ -120,7 +120,9 @@ export class SandboxContext {
       const response = await this.clients.decide(provider, {
         state,
         questions,
-        model: options.model ?? "jev-latest",
+        // Leave model unset so AIClient picks the provider's default decision
+        // model (jev-latest for jev, gemini-decision-1 for google).
+        model: options.model,
       });
 
       const cost = Number(response.usd_cost) || 0;
@@ -155,33 +157,42 @@ export class SandboxContext {
   async noul(
     state: DecisionContent,
     instructions: DecisionContent,
-    criteria?: NoulQuestion["criteria"]
+    criteria?: NoulQuestion["criteria"],
+    options: { provider?: string; model?: string } = {}
   ) {
-    const response = await this.decide(state, {
-      answer: { type: "noul", instructions, criteria },
-    });
+    const response = await this.decide(
+      state,
+      { answer: { type: "noul", instructions, criteria } },
+      options
+    );
     return response.answers.answer;
   }
 
   async choice(
     state: DecisionContent,
     instructions: DecisionContent,
-    criteria: ChoiceQuestion["criteria"]
+    criteria: ChoiceQuestion["criteria"],
+    options: { provider?: string; model?: string } = {}
   ) {
-    const response = await this.decide(state, {
-      answer: { type: "choice", instructions, criteria },
-    });
+    const response = await this.decide(
+      state,
+      { answer: { type: "choice", instructions, criteria } },
+      options
+    );
     return response.answers.answer;
   }
 
   async score(
     state: DecisionContent,
     instructions: DecisionContent,
-    criteria: ScoreQuestion["criteria"]
+    criteria: ScoreQuestion["criteria"],
+    options: { provider?: string; model?: string } = {}
   ) {
-    const response = await this.decide(state, {
-      answer: { type: "score", instructions, criteria },
-    });
+    const response = await this.decide(
+      state,
+      { answer: { type: "score", instructions, criteria } },
+      options
+    );
     return response.answers.answer;
   }
 
