@@ -88,33 +88,90 @@ interface InstallOptions {
  * correctly even under npm 11 / restrictive org policies that skip scripts by
  * default.
  */
-/** `npm ci` inside <knowhowDir>/node_modules/<name> against the lockfile the package ships (argv only, scripts off unless allowed). */
+/**
+ * The package.json `npm ci` is run against: the dependency sets recorded in the lockfile's own root entry.
+ * First-party shrinkwraps are generated from a runtime-only view (scripts/gen-module-shrinkwrap.mjs drops
+ * devDependencies + peerDependencies) and `npm ci` refuses a lockfile out of sync with package.json - even for
+ * omitted dev deps - so running it against the published package.json fails. Fails closed when the lockfile's
+ * runtime dependencies are not exactly the package's (the lockfile would not cover what the module needs).
+ */
+export function lockfileInstallPackageJson(pkg: any, lock: any): Record<string, unknown> {
+  const root = lock?.packages?.[""];
+  if (!root || typeof root !== "object") throw new Error("lockfile has no root package entry (lockfileVersion < 2?)");
+  for (const field of ["dependencies", "optionalDependencies"] as const) {
+    if (!sameDeps(root[field], pkg?.[field])) throw new Error(`lockfile ${field} do not match package.json`);
+  }
+  const out: Record<string, unknown> = { name: pkg?.name, version: pkg?.version };
+  for (const field of LOCK_ROOT_DEP_FIELDS) if (root[field]) out[field] = root[field];
+  return out;
+}
+
+const LOCK_ROOT_DEP_FIELDS = ["dependencies", "optionalDependencies", "devDependencies", "peerDependencies"] as const;
+
+function sameDeps(a: Record<string, string> = {}, b: Record<string, string> = {}): boolean {
+  const ka = Object.keys(a).sort();
+  const kb = Object.keys(b).sort();
+  return ka.length === kb.length && ka.every((k, i) => k === kb[i] && a[k] === b[k]);
+}
+
+/**
+ * `npm ci` against the lockfile the package ships (argv only, scripts off unless allowed). It runs in a staging dir
+ * next to the module (same filesystem) holding the runtime-only package.json + the lockfile, and the resulting
+ * node_modules then replaces <moduleDir>/node_modules. The module's own package.json and lockfile are untouched, so
+ * the recorded lockfile hash still matches what was published.
+ */
 export function installModuleDependenciesFromLockfile(
   knowhowDir: string,
   name: string,
   options: InstallOptions = {}
 ): "ci" | "no-lockfile" {
   const moduleDir = path.join(knowhowDir, "node_modules", name);
-  if (!MODULE_LOCKFILES.some((f) => fs.existsSync(path.join(moduleDir, f)))) {
+  const lockfile = MODULE_LOCKFILES.find((f) => fs.existsSync(path.join(moduleDir, f)));
+  if (!lockfile) {
     console.warn(
       `⚠️  ${name} ships no npm-shrinkwrap.json / package-lock.json: its transitive dependencies are not pinned (resolved by npm just now).`
     );
     return "no-lockfile";
   }
+  const ciArgs = [
+    "ci",
+    "--omit=dev",
+    "--omit=peer",
+    ...(options.allowScripts ? ["--foreground-scripts", "--ignore-scripts=false"] : ["--ignore-scripts"]),
+  ];
+  let lock: any;
   try {
-    runNpm(
-      [
-        "ci",
-        "--omit=dev",
-        "--omit=peer",
-        ...(options.allowScripts ? ["--foreground-scripts", "--ignore-scripts=false"] : ["--ignore-scripts"]),
-      ],
-      { cwd: moduleDir, stdio: "inherit" }
-    );
+    lock = JSON.parse(fs.readFileSync(path.join(moduleDir, lockfile), "utf8"));
+  } catch (e: any) {
+    throw new Error(`${name}'s ${lockfile} is not valid JSON (${e?.message ?? e}); the module was NOT locked and will not load.`);
+  }
+  if (!lock?.packages?.[""]) {
+    // lockfileVersion 1 (no root entry): npm ci against the package as published, in place.
+    try {
+      runNpm(ciArgs, { cwd: moduleDir, stdio: "inherit" });
+    } catch (e: any) {
+      throw new Error(
+        `npm ci against ${name}'s own lockfile failed (${e?.message ?? e}); the module was NOT locked and will not load.`
+      );
+    }
+    return "ci";
+  }
+  const stage = fs.mkdtempSync(path.join(path.dirname(moduleDir), `.kh-ci-${path.basename(moduleDir)}-`));
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(moduleDir, "package.json"), "utf8"));
+    fs.writeFileSync(path.join(stage, "package.json"), JSON.stringify(lockfileInstallPackageJson(pkg, lock), null, 2));
+    fs.copyFileSync(path.join(moduleDir, lockfile), path.join(stage, lockfile));
+    runNpm(ciArgs, { cwd: stage, stdio: "inherit" });
+    const target = path.join(moduleDir, "node_modules");
+    fs.rmSync(target, { recursive: true, force: true });
+    const staged = path.join(stage, "node_modules");
+    if (fs.existsSync(staged)) fs.renameSync(staged, target);
   } catch (e: any) {
     throw new Error(
       `npm ci against ${name}'s own lockfile failed (${e?.message ?? e}); the module was NOT locked and will not load.`
     );
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
   }
   return "ci";
 }

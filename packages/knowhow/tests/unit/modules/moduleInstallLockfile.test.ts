@@ -75,6 +75,41 @@ describe("module transitive dependencies (sf4)", () => {
     expect(() => installModuleDependenciesFromLockfile(kh, "failci")).toThrow(/NOT locked/);
   });
 
+  const v3 = (deps: Record<string, string> = {}, extra: object = {}) =>
+    JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "x", version: "1.0.0", dependencies: deps, ...extra } } });
+
+  it("v3 lockfile: npm ci in a staging dir against the lockfile's root deps (not the published dev/peer deps)", () => {
+    const dir = fakeInstalled(
+      kh,
+      "staged",
+      { dependencies: { a: "^1.0.0" }, devDependencies: { typescript: "^5" }, peerDependencies: { "@tyvm/knowhow": "*" } },
+      v3({ a: "^1.0.0" })
+    );
+    let stagedPkg: any;
+    execFileSync.mockImplementation((_cmd: string, _args: string[], opts: any) => {
+      stagedPkg = JSON.parse(fs.readFileSync(path.join(opts.cwd, "package.json"), "utf8"));
+      expect(fs.existsSync(path.join(opts.cwd, "package-lock.json"))).toBe(true);
+      fs.mkdirSync(path.join(opts.cwd, "node_modules", "a"), { recursive: true });
+      return Buffer.from("");
+    });
+    expect(installModuleDependenciesFromLockfile(kh, "staged")).toBe("ci");
+    const [, args, opts] = execFileSync.mock.calls[0];
+    expect(args).toEqual(["ci", "--omit=dev", "--omit=peer", "--ignore-scripts"]);
+    expect(opts.cwd).toMatch(/\.kh-ci-staged-/);
+    expect(opts.shell).toBeFalsy();
+    expect(stagedPkg).toEqual({ name: "staged", version: "1.0.0", dependencies: { a: "^1.0.0" } });
+    expect(fs.existsSync(path.join(dir, "node_modules", "a"))).toBe(true);
+    // module's own files untouched, stage cleaned up
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).devDependencies).toBeDefined();
+    expect(fs.readdirSync(path.dirname(dir)).filter((f) => f.startsWith(".kh-ci-"))).toEqual([]);
+  });
+
+  it("v3 lockfile whose runtime deps differ from package.json: throws NOT locked, no npm ci", () => {
+    fakeInstalled(kh, "mismatch", { dependencies: { a: "^2.0.0" } }, v3({ a: "^1.0.0" }));
+    expect(() => installModuleDependenciesFromLockfile(kh, "mismatch")).toThrow(/NOT locked/);
+    expect(execFileSync).not.toHaveBeenCalled();
+  });
+
   it("install refuses to lock a package that grew capabilities, and keeps the old approval", () => {
     fakeInstalled(kh, "growing", { knowhow: { capabilities: {} } });
     recordModuleLock(kh, "growing");
