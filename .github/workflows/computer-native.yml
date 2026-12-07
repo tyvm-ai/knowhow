@@ -95,6 +95,86 @@ jobs:
             ${{ env.CORE }}/test/linux/**/*.log
             /tmp/knowhow-e2e*/**
 
+  linux-host-gui:
+    # knowhow-computer-host on Linux: GTK3 GUI helper, tray, global hotkeys + kill switch (X11 / sway / headless).
+    # workflow_dispatch / workflow_call only, like the other Linux jobs.
+    name: linux-host-gui (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Host X11 e2e (Xvfb + openbox, GTK helper, XRecord kill switch)
+        run: ${{ env.HOST }}/test/linux/x11/run.sh --no-docker
+      - name: Host headless start e2e (no DISPLAY, no GTK -> no tray, host still up)
+        if: always()
+        run: ${{ env.HOST }}/test/linux/headless/run.sh --no-docker
+      - name: Host Wayland e2e (headless sway + mock GlobalShortcuts portal)
+        if: always() && matrix.os == 'ubuntu-latest'
+        run: ${{ env.HOST }}/test/linux/wayland/run.sh --no-docker
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### linux-host-gui (${{ matrix.os }})"
+            echo "- result: \`${{ job.status }}\`"
+            echo "- scripts: \`$HOST/test/linux/{x11,headless,wayland}/run.sh --no-docker\`"
+            echo "- uname: \`$(uname -srm)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload logs / screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-host-gui-${{ matrix.os }}
+          if-no-files-found: ignore
+          path: |
+            ${{ env.HOST }}/test/linux/**/artifacts/**
+            ${{ env.HOST }}/test/linux/**/*.png
+            ${{ env.HOST }}/test/linux/**/*.log
+            /tmp/khhost-shots*/**
+
+  linux-portal:
+    # xdg-desktop-portal backend on a headless GNOME session (mocked logind). The consent dialog is
+    # clicked by test/linux/portal/consent.py (pointer-driven, test-only). Experimental: GNOME dialog
+    # layout / package versions may drift, so a failure here does not fail the workflow.
+    name: linux-portal (ubuntu-24.04, headless GNOME)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Run portal e2e (headless GNOME, no docker)
+        run: ${{ env.CORE }}/test/linux/portal/run.sh --no-docker
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### linux-portal (ubuntu-24.04)"
+            echo "- result: \`${{ job.status }}\`"
+            echo "- script: \`$CORE/test/linux/portal/run.sh --no-docker\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload logs / screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-portal
+          if-no-files-found: ignore
+          path: |
+            ${{ env.CORE }}/test/linux/**/artifacts/**
+            ${{ env.CORE }}/test/linux/**/*.png
+            ${{ env.CORE }}/test/linux/**/*.log
+            /tmp/knowhow-e2e*/**
+            /tmp/*.log
+
   windows:
     name: windows (windows-latest)
     runs-on: windows-latest
