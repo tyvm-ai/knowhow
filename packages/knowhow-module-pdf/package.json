@@ -1,6 +1,6 @@
 {
   "name": "@tyvm/knowhow-module-pdf",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "knowhow": {
     "capabilities": {
       "shell": false,

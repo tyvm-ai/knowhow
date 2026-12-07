@@ -1,12 +1,12 @@
 {
   "name": "@tyvm/knowhow-module-terminal",
-  "version": "0.0.20",
+  "version": "0.0.21",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@tyvm/knowhow-module-terminal",
-      "version": "0.0.20",
+      "version": "0.0.21",
       "dependencies": {
         "@tyvm/knowhow-tunnel": "*",
         "node-pty": "^1.1.0",

@@ -1,6 +1,6 @@
 {
   "name": "@tyvm/knowhow-module-keychain",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "knowhow": {
     "capabilities": {
       "shell": true,
@@ -12,9 +12,18 @@
   "description": "OS keychain (macOS Keychain, libsecret, Windows Credential Locker), 1Password and Bitwarden secret references + vault passphrase source for @tyvm/knowhow. No runtime dependencies: shells out to the platform CLIs.",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",
-  "files": ["ts_build", "README.md"],
-  "scripts": { "compile": "tsc", "prepublishOnly": "npm run compile", "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs" },
-  "peerDependencies": { "@tyvm/knowhow": "*" },
+  "files": [
+    "ts_build",
+    "README.md"
+  ],
+  "scripts": {
+    "compile": "tsc",
+    "prepublishOnly": "npm run compile",
+    "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
+  },
+  "peerDependencies": {
+    "@tyvm/knowhow": "*"
+  },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.0.0"
