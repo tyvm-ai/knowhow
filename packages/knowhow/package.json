@@ -1,6 +1,6 @@
 {
   "name": "@tyvm/knowhow",
-  "version": "0.0.178",
+  "version": "0.0.179",
   "description": "ai cli with plugins and agents",
   "main": "ts_build/src/index.js",
   "bin": {
