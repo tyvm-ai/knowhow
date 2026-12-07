@@ -24,7 +24,7 @@ import {
 } from "./regions";
 import { storedBounds, isRegionShape, toShape } from "./regionShape";
 import * as hostOps from "./host/hostOps";
-import { ensureHost, hostBinaryPath, probeHost } from "./host/hostLauncher";
+import { ensureHost, hostBinaryPath, hostWarnings, probeHost, settledHostStatus } from "./host/hostLauncher";
 import { ExtensionsService } from "@tyvm/knowhow/ts_build/src/services/ExtensionsService";
 
 /**
@@ -39,6 +39,29 @@ export interface ComputerCliOptions {
   agentModel?: string;
   agentProvider?: string;
   agentName?: string;
+}
+
+/** Linux-specific `computer doctor` guidance (backend, permissions, packages). */
+function printLinuxDoctorHints(caps: { capture?: boolean; input?: boolean; reason?: string; [k: string]: any }) {
+  const session = process.env.WAYLAND_DISPLAY ? "Wayland" : process.env.DISPLAY ? "X11" : "headless";
+  const desktop = process.env.XDG_CURRENT_DESKTOP || "unknown";
+  console.log(`\nLinux session: ${session} (desktop: ${desktop})`);
+  if (caps.reason) console.log(`Backend notes: ${caps.reason}`);
+  if (!caps.capture || !caps.input) {
+    console.log("\n⚠️  Some capabilities are unavailable:");
+    if (session === "headless") console.log("  No DISPLAY / WAYLAND_DISPLAY: run inside a desktop session.");
+    console.log("  GNOME/KDE Wayland use the RemoteDesktop/ScreenCast portal: accept the consent dialog");
+    console.log("  (needs xdg-desktop-portal + xdg-desktop-portal-gnome / -kde). Hyprland/sway/niri/river/");
+    console.log("  labwc/Wayfire use wlroots protocols directly (no consent). Force a backend with");
+    console.log("  KNOWHOW_COMPUTER_BACKEND=x11|wayland|portal.");
+  }
+  console.log("\nLinux runtime packages (GUI windows/dialogs + tray icon):");
+  console.log("  Debian/Ubuntu: sudo apt install libgtk-3-0 libayatana-appindicator3-1 zenity");
+  console.log("  Fedora:        sudo dnf install gtk3 libayatana-appindicator-gtk3 zenity");
+  console.log("  Arch/Omarchy:  sudo pacman -S gtk3 libayatana-appindicator zenity xdg-desktop-portal-hyprland");
+  console.log("  Global hotkeys/kill switch: GlobalShortcuts portal (KDE 5.27+, GNOME 48+, Hyprland), else");
+  console.log("  join the input group: sudo usermod -aG input $USER (then log out/in).");
+  console.log("  Details: README → Linux (packages/knowhow-module-computer-use/README.md).");
 }
 
 export function registerComputerCli(
@@ -80,7 +103,9 @@ export function registerComputerCli(
         const missingCapture = !caps.capture;
         const missingInput = !caps.input;
 
-        if (missingCapture || missingInput) {
+        if (process.platform === "linux") {
+          printLinuxDoctorHints(caps);
+        } else if (missingCapture || missingInput) {
           console.log("\n⚠️  Missing permissions detected.");
           console.log(`Node binary: ${process.execPath}`);
           console.log(`\nℹ️  knowhow now runs directly as a child of your terminal (no double-wrapping).`);
@@ -132,7 +157,10 @@ export function registerComputerCli(
         console.log(`  kill switch: ${st.killSwitch}`);
         console.log(`  armed:   ${st.killSwitchArmed ? "yes" : "NO"}`);
         if (st.halted) console.log("  TRIPPED: kill switch stopped everything; starts are blocked until `computer rearm`");
-        if (st.hookError) console.log(`  hookError: ${st.hookError}`);
+        const settled = await settledHostStatus(st, 5000);
+        const warnings = hostWarnings(settled);
+        for (const w of warnings) console.log(`  ${w}`);
+        if (!warnings.length && settled.platform === "linux") console.log("  GUI/tray: OK");
       }
     });
 
@@ -810,6 +838,8 @@ export function registerComputerCli(
         return;
       }
       console.log(`Started "${name}" under host (worker ${res.worker.id}, pid ${res.worker.pid}).`);
+      const st = await probeHost();
+      if (st) for (const w of hostWarnings(await settledHostStatus(st, 3000))) console.log(w);
       console.log(`Log: ${res.worker.logPath}`);
       const attach = opts.attach ?? !!process.stdout.isTTY;
       if (attach) await attachToWorker(res.worker.id, res.worker.logPath);
@@ -984,7 +1014,7 @@ export function registerComputerCli(
     .action(guard(async (opts) => {
       const st = await ensureHost({ args: opts.tray === false ? ["--no-tray"] : [] });
       console.log(`Host running (pid ${st.pid}); kill switch ${st.killSwitch}, armed=${st.killSwitchArmed}${st.halted ? " — TRIPPED: run `computer rearm` to allow starts" : ""}`);
-      if (st.hookError) console.log(`hookError: ${st.hookError}`);
+      for (const w of hostWarnings(await settledHostStatus(st))) console.log(w);
     }));
   hostCmd
     .command("stop")

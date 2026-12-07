@@ -517,6 +517,88 @@ Grant the host process **Accessibility** (input) and **Screen Recording**
 (capture) under System Settings → Privacy & Security. `knowhow computer doctor`
 reports capability status.
 
+## Linux
+
+The backend is picked at runtime from the session (details:
+[knowhow-computer-core README](../knowhow-computer-core/README.md#linux-backend-selection-and-x11-notes)):
+X11 → XTEST/X11; wlroots-style Wayland (Hyprland, sway, niri, river, labwc, Wayfire, …) → the
+native Wayland backend (no consent prompts); GNOME / KDE Wayland → the xdg-desktop-portal
+RemoteDesktop + Screenshot backend (one-time consent dialog). `knowhow computer doctor`
+prints the session, the backend notes and anything missing.
+
+### Compatibility
+
+| Feature | X11 (any WM) | Hyprland / Omarchy, sway, niri, river, labwc, Wayfire | GNOME Wayland (portal) | KDE Plasma Wayland (portal) | COSMIC |
+|---|---|---|---|---|---|
+| mouse / keyboard / scroll | ✅ | ✅ | ✅ (consent once) | ✅ (consent once, untested) | ⚠️ XWayland only¹ |
+| screenshots / displays | ✅ | ✅ | ✅ (~100 ms per shot) | ✅ (untested) | ⚠️ XWayland only¹ |
+| clipboard (text) | ✅ | ✅ | ✅ portal ≥ 1.19 | ✅ if the portal backend implements Clipboard | ⚠️ |
+| `listWindows` / `activeWindow` | ✅ with bounds | ✅ titles/app/active, **no bounds** (zeroed) | ❌ no protocol | ❌ TODO (KWin scripting) | ⚠️ XWayland windows only |
+| `keyState` | ✅ | only keys held by knowhow | ❌ | ❌ | ⚠️ |
+| native GUI windows / dialogs | ✅ GTK3 | ✅ GTK3 | ✅ GTK3 | ✅ GTK3 | ✅ GTK3 |
+| tray icon | ✅ AppIndicator | ✅ needs a bar with a tray (waybar `tray`) | ⚠️ needs the AppIndicator shell extension | ✅ | ✅ |
+| global hotkeys / kill switch | ✅ XRecord | GlobalShortcuts portal² → evdev³ | GlobalShortcuts portal (GNOME 48+) → evdev³ | GlobalShortcuts portal (5.27+) → evdev³ | evdev³ |
+
+¹ COSMIC lacks the wlroots screencopy / virtual-pointer / foreign-toplevel protocols, so the
+portal backend (if its portal offers RemoteDesktop) or XWayland is used; untested. ² Hyprland: see below.
+³ evdev reads `/dev/input` directly and needs the `input` group (see below).
+
+### Runtime packages
+
+The `.node` addon and the host binary have no GTK link dependency (they run on headless boxes).
+The native GUI (forms, dialogs, tooltips) and the tray icon run in a GTK3 helper process
+(`knowhow-computer-gui`); approval dialogs fall back to `zenity` / `kdialog`.
+
+```bash
+# Debian / Ubuntu
+sudo apt install libgtk-3-0 libayatana-appindicator3-1 zenity
+# Fedora
+sudo dnf install gtk3 libayatana-appindicator-gtk3 zenity
+# Arch / Omarchy
+sudo pacman -S gtk3 libayatana-appindicator zenity
+# Wayland portals (usually already installed by the desktop):
+#   GNOME: xdg-desktop-portal xdg-desktop-portal-gnome   KDE: xdg-desktop-portal xdg-desktop-portal-kde
+#   Hyprland: xdg-desktop-portal-hyprland (global shortcuts)
+```
+
+When something is missing the host keeps running without that feature, and
+`knowhow computer host start`, `computer run-automation` and `computer doctor` print a ⚠️ line
+with the install command (from the host status fields `guiError`, `trayError`, `hookError`;
+`computer host status` shows them raw).
+
+### Notes
+
+* **GNOME tray**: install and enable the "AppIndicator and KStatusNotifierItem Support" extension
+  (`gnome-shell-extension-appindicator`), otherwise there is no tray icon (everything else works).
+* **Hotkeys without a portal** (older GNOME, COSMIC, sway, …): add yourself to the `input`
+  group, then log out and back in: `sudo usermod -aG input $USER`. This lets the host read
+  keyboard events from `/dev/input` (it never writes to it).
+* **Portal consent** (GNOME/KDE): the first input/capture call shows a "Remote Desktop" dialog.
+  The approval is saved as a restore token in `~/.config/knowhow/computer-portal.json`; delete
+  that file to be asked again. `KNOWHOW_PORTAL_CONSENT_TIMEOUT_MS` (default 120000) sets how long we wait.
+* **Overrides**: `KNOWHOW_COMPUTER_BACKEND=x11|wayland|portal|stub` (input/capture backend),
+  `KNOWHOW_HOOK_BACKEND=x11|portal|evdev` (hotkey hook), `KNOWHOW_COMPUTER_GUI_BIN=/path/to/knowhow-computer-gui`.
+* **No clipboard fallback**: if the backend has no clipboard, `capabilities().clipboard` is false;
+  we do not emulate it with key presses.
+
+### Hyprland / Omarchy
+
+Omarchy (Arch + Hyprland) uses the native Wayland backend: Hyprland implements every protocol it
+needs (`wlr-screencopy` v3, `wlr-virtual-pointer` v2, `virtual-keyboard` v1,
+`wlr-foreign-toplevel-management` v3, `wlr-data-control` v2, `xdg-output` v3). **It has not been
+tested on a real Hyprland session yet.** Expect:
+
+* `listWindows` returns titles, app ids and the active window, but `bounds` are zero (the protocol
+  has no geometry). Use `hyprctl clients -j` if you need positions.
+* Fractional scaling (`monitor = …, 1.25`) is the most likely source of off-by-scale coordinates;
+  the backend works in xdg-output logical pixels. Report it if clicks land in the wrong place.
+* Hotkeys and the kill switch use the GlobalShortcuts portal (`xdg-desktop-portal-hyprland`).
+  Hyprland ignores the requested key combination: bind it yourself in `hyprland.conf`, e.g.
+  `bind = CTRL ALT, Escape, global, <appid>:kill` (the kill switch id is `kill`, hotkeys use
+  their own id). `hyprctl globalshortcuts` lists the registered ids with their app-id prefix.
+  Or skip the portal with `KNOWHOW_HOOK_BACKEND=evdev` plus the `input` group.
+* The tray icon needs waybar's `tray` module (Omarchy's waybar config includes one).
+
 
 
 ### Grid and sprite vision

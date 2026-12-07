@@ -87,6 +87,30 @@ export async function ensureHost(opts: EnsureHostOptions = {}): Promise<HostStat
   throw new Error(`knowhow-computer-host did not start within ${opts.waitMs ?? 3000}ms (endpoint ${hostEndpoint()})`);
 }
 
+/**
+ * Wait (bounded) until the host has finished starting its GUI/tray helper, so
+ * `guiError` / `trayError` are populated. Returns the latest status.
+ */
+export async function settledHostStatus(st: HostStatus, waitMs = 16000): Promise<HostStatus> {
+  const deadline = Date.now() + waitMs;
+  let cur = st;
+  while (cur.guiPending && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200));
+    cur = (await probeHost()) ?? cur;
+  }
+  return cur;
+}
+
+/** Warning lines for missing system dependencies / disabled host features. */
+export function hostWarnings(st: HostStatus): string[] {
+  const out: string[] = [];
+  if (st.hookError) out.push(`⚠️  Global hotkeys / kill switch unavailable: ${st.hookError}`);
+  if (st.guiError) out.push(`⚠️  Native GUI disabled: ${st.guiError}`);
+  if (st.trayError) out.push(`⚠️  ${st.trayError}`);
+  if (st.guiPending) out.push("ℹ️  GUI/tray helper still starting; run `knowhow computer doctor` again for its status.");
+  return out;
+}
+
 /** Parse `singleInstance: replace|ignore|allow` from an `@automation` header. Default: replace. */
 export function parseSingleInstance(script: string): SingleInstance {
   const block = script.match(/^\s*\/\*\*?([\s\S]*?)\*\//);

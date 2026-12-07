@@ -13,6 +13,12 @@ export interface HostStatus {
   killSwitch: string;
   killSwitchArmed: boolean;
   hookError?: string;
+  /** Native GUI (windows/dialogs) unavailable, with an install hint (Linux: GTK3 / helper missing). */
+  guiError?: string;
+  /** Tray icon unavailable, with an install hint (Linux: libayatana-appindicator / no tray host). */
+  trayError?: string;
+  /** GUI/tray helper still starting; guiError/trayError are not known yet. */
+  guiPending?: boolean;
   platform: string;
   /** Kill switch tripped: new starts are blocked until `rearm`. */
   halted: boolean;
