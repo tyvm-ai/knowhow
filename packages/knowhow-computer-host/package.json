@@ -1,6 +1,6 @@
 {
   "name": "@tyvm/knowhow-computer-host",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Resident host for knowhow computer-use automations: kill switch, global hotkeys, worker supervisor, IPC and tray.",
   "license": "MIT",
   "main": "index.js",
@@ -10,11 +10,14 @@
   "files": [
     "index.js",
     "bin/",
+    "native-manifest.json",
     "PROTOCOL.md",
     "README.md"
   ],
   "scripts": {
     "build": "cargo build --release",
-    "test": "cargo test"
+    "test": "cargo test",
+    "prepublishOnly": "node ../../scripts/check-computer-native.mjs host",
+    "check:native": "node ../../scripts/check-computer-native.mjs host"
   }
 }

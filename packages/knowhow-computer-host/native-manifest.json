@@ -1,0 +1,54 @@
+{
+  "package": "@tyvm/knowhow-computer-host",
+  "version": "0.0.2",
+  "cargoVersion": "0.0.2",
+  "inputs": [
+    "src",
+    "Cargo.toml",
+    "Cargo.lock",
+    "build.rs",
+    "assets"
+  ],
+  "targets": {
+    "darwin-arm64": {
+      "artifact": "bin/darwin-arm64/knowhow-computer-host",
+      "sha256": "1693a611b99b6ba1d6cceb806164580c2d1164016edb0e791f15876ca5a72cce",
+      "sourceHash": "f454ce079957c4af75a987b50be87b3ab24abe6902eae14578b9c1df7fdb6eef",
+      "builtAt": "2026-12-07T04:01:51.828Z",
+      "gitHead": "33a3ec859a854a98db5cef8e48df03734f4e4cc8",
+      "gitDirty": true
+    },
+    "linux-x64": {
+      "artifact": "bin/linux-x64/knowhow-computer-host",
+      "sha256": "58c2e620f98e9630cdcb06e13e21267fe73d184204d8bf4202933cd3aef18392",
+      "sourceHash": "f454ce079957c4af75a987b50be87b3ab24abe6902eae14578b9c1df7fdb6eef",
+      "builtAt": "2026-12-07T04:03:29.199Z",
+      "gitHead": "33a3ec859a854a98db5cef8e48df03734f4e4cc8",
+      "gitDirty": true
+    },
+    "linux-arm64": {
+      "artifact": "bin/linux-arm64/knowhow-computer-host",
+      "sha256": "2f4f8477593fcc42fa10431ff1fc4f8977e0676590202d53a233cc9afdb2fef5",
+      "sourceHash": "f454ce079957c4af75a987b50be87b3ab24abe6902eae14578b9c1df7fdb6eef",
+      "builtAt": "2026-12-07T04:03:56.149Z",
+      "gitHead": "33a3ec859a854a98db5cef8e48df03734f4e4cc8",
+      "gitDirty": true
+    },
+    "darwin-x64": {
+      "artifact": "bin/darwin-x64/knowhow-computer-host",
+      "sha256": "6f1511ff1c3686cb980a5bf4da79ee2b6ccd335a6a6e7944a4abae89f30169d2",
+      "sourceHash": "f454ce079957c4af75a987b50be87b3ab24abe6902eae14578b9c1df7fdb6eef",
+      "builtAt": "2026-12-07T04:02:18.883Z",
+      "gitHead": "33a3ec859a854a98db5cef8e48df03734f4e4cc8",
+      "gitDirty": true
+    },
+    "win32-x64": {
+      "artifact": "bin/win32-x64/knowhow-computer-host.exe",
+      "sha256": "fa24342e97eb4dc1e8736a325de2d780819b811dacb0a6970bce1bdcb33161eb",
+      "sourceHash": "f454ce079957c4af75a987b50be87b3ab24abe6902eae14578b9c1df7fdb6eef",
+      "builtAt": "2026-12-07T04:05:47.613Z",
+      "gitHead": "33a3ec859a854a98db5cef8e48df03734f4e4cc8",
+      "gitDirty": true
+    }
+  }
+}

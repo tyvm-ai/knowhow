@@ -178,6 +178,13 @@ async function processPackage(p) {
     console.error(
       `${C.red}  Publish failed. Dependents will NOT be repinned to ${p.pkg.version}.${C.reset}`
     );
+    if (p.pkg.name.startsWith("@tyvm/knowhow-computer-")) {
+      console.error(
+        `${C.yellow}  Hint: computer-core/host run scripts/check-computer-native.mjs as prepublishOnly. ` +
+          `If it reported stale/missing artifacts, run scripts/build-computer-native.sh <targets> ` +
+          `(or scripts/fetch-computer-native-artifacts.sh <run-id>), then retry.${C.reset}`
+      );
+    }
     return;
   }
   summary.published.push(`${p.pkg.name}@${p.pkg.version}`);

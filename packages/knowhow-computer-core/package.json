@@ -1,6 +1,6 @@
 {
   "name": "@tyvm/knowhow-computer-core",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Knowhow-owned cross-platform computer-use engine (mouse/keyboard/screen) built with napi-rs. Primary driver for @tyvm/knowhow-module-computer-use.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -17,7 +17,13 @@
       ]
     }
   },
-  "keywords": ["knowhow", "computer-use", "automation", "napi", "rust"],
+  "keywords": [
+    "knowhow",
+    "computer-use",
+    "automation",
+    "napi",
+    "rust"
+  ],
   "author": "Tyvm AI",
   "license": "MIT",
   "engines": {
@@ -26,10 +32,17 @@
   "scripts": {
     "build": "napi build --platform --release",
     "build:debug": "napi build --platform",
-    "test": "node ./test/smoke.js"
+    "test": "node ./test/smoke.js",
+    "prepublishOnly": "node ../../scripts/check-computer-native.mjs core",
+    "check:native": "node ../../scripts/check-computer-native.mjs core"
   },
   "devDependencies": {
     "@napi-rs/cli": "^2.18.0"
   },
-  "files": ["index.js", "index.d.ts", "*.node"]
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "*.node",
+    "native-manifest.json"
+  ]
 }

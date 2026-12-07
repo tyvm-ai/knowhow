@@ -868,7 +868,7 @@ dependencies = [
 
 [[package]]
 name = "knowhow-computer-host"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "block2",
  "core-foundation 0.9.4",
