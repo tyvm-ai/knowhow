@@ -29,7 +29,7 @@ pub enum Position {
     Xy { x: f64, y: f64 },
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowSpec {
     #[serde(default)]
@@ -59,7 +59,7 @@ impl WindowSpec {
 }
 
 /// One layout node: common props + the per-type payload.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
     pub id: Option<String>,
@@ -75,7 +75,7 @@ pub struct Node {
     pub kind: Kind,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase", rename_all_fields = "camelCase")]
 pub enum Kind {
     Row {

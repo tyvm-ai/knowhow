@@ -12,42 +12,54 @@
   "targets": {
     "darwin-arm64": {
       "artifact": "bin/darwin-arm64/knowhow-computer-host",
-      "sha256": "1693a611b99b6ba1d6cceb806164580c2d1164016edb0e791f15876ca5a72cce",
-      "sourceHash": "f454ce079957c4af75a987b50be87b3ab24abe6902eae14578b9c1df7fdb6eef",
-      "builtAt": "2026-12-07T04:01:51.828Z",
-      "gitHead": "33a3ec859a854a98db5cef8e48df03734f4e4cc8",
+      "sha256": "d94182784ed8d00c265906e60ab0e5091b46211037153a3776a86a1e1847fd0e",
+      "sourceHash": "faab5255118f1215ae72adabf297051a96dbed352a7d57eb25e019f3a783c84b",
+      "builtAt": "2026-12-07T06:42:13.299Z",
+      "gitHead": "343c4b5fff3e79f4c035c369d281fb243ca140d2",
       "gitDirty": true
     },
     "linux-x64": {
       "artifact": "bin/linux-x64/knowhow-computer-host",
-      "sha256": "58c2e620f98e9630cdcb06e13e21267fe73d184204d8bf4202933cd3aef18392",
-      "sourceHash": "f454ce079957c4af75a987b50be87b3ab24abe6902eae14578b9c1df7fdb6eef",
-      "builtAt": "2026-12-07T04:03:29.199Z",
-      "gitHead": "33a3ec859a854a98db5cef8e48df03734f4e4cc8",
-      "gitDirty": true
+      "sha256": "6e1e26dff241b11219ae7615bd7675d71a245f10e740950b24bee954b9d8bdc5",
+      "sourceHash": "faab5255118f1215ae72adabf297051a96dbed352a7d57eb25e019f3a783c84b",
+      "builtAt": "2026-12-07T06:46:28.567Z",
+      "gitHead": "343c4b5fff3e79f4c035c369d281fb243ca140d2",
+      "gitDirty": true,
+      "extra": [
+        {
+          "artifact": "bin/linux-x64/knowhow-computer-gui",
+          "sha256": "87a96248d9993a19a9123ba3cee6c0207edb3b62156c89148e01ef85088813da"
+        }
+      ]
     },
     "linux-arm64": {
       "artifact": "bin/linux-arm64/knowhow-computer-host",
-      "sha256": "2f4f8477593fcc42fa10431ff1fc4f8977e0676590202d53a233cc9afdb2fef5",
-      "sourceHash": "f454ce079957c4af75a987b50be87b3ab24abe6902eae14578b9c1df7fdb6eef",
-      "builtAt": "2026-12-07T04:03:56.149Z",
-      "gitHead": "33a3ec859a854a98db5cef8e48df03734f4e4cc8",
-      "gitDirty": true
+      "sha256": "f9feebe3f7b25e3addd0603752197c76b57da9e3d2cbac6a96ab59ecff380c8f",
+      "sourceHash": "faab5255118f1215ae72adabf297051a96dbed352a7d57eb25e019f3a783c84b",
+      "builtAt": "2026-12-07T06:48:00.516Z",
+      "gitHead": "343c4b5fff3e79f4c035c369d281fb243ca140d2",
+      "gitDirty": true,
+      "extra": [
+        {
+          "artifact": "bin/linux-arm64/knowhow-computer-gui",
+          "sha256": "84ea8bfa2ef8d825b0c2695c09c8abc0b1e2191ab4be8774796f1280b04fda03"
+        }
+      ]
     },
     "darwin-x64": {
       "artifact": "bin/darwin-x64/knowhow-computer-host",
-      "sha256": "6f1511ff1c3686cb980a5bf4da79ee2b6ccd335a6a6e7944a4abae89f30169d2",
-      "sourceHash": "f454ce079957c4af75a987b50be87b3ab24abe6902eae14578b9c1df7fdb6eef",
-      "builtAt": "2026-12-07T04:02:18.883Z",
-      "gitHead": "33a3ec859a854a98db5cef8e48df03734f4e4cc8",
+      "sha256": "d3cb11e410b2362d257f0e4e93418da9d537af77adaa78bafc0c21cabd6b387f",
+      "sourceHash": "faab5255118f1215ae72adabf297051a96dbed352a7d57eb25e019f3a783c84b",
+      "builtAt": "2026-12-07T06:42:39.330Z",
+      "gitHead": "343c4b5fff3e79f4c035c369d281fb243ca140d2",
       "gitDirty": true
     },
     "win32-x64": {
       "artifact": "bin/win32-x64/knowhow-computer-host.exe",
-      "sha256": "fa24342e97eb4dc1e8736a325de2d780819b811dacb0a6970bce1bdcb33161eb",
-      "sourceHash": "f454ce079957c4af75a987b50be87b3ab24abe6902eae14578b9c1df7fdb6eef",
-      "builtAt": "2026-12-07T04:05:47.613Z",
-      "gitHead": "33a3ec859a854a98db5cef8e48df03734f4e4cc8",
+      "sha256": "39bb606a81637e37e28b4b37222dfaa83a5e841bcc04621e161886c30de7b357",
+      "sourceHash": "faab5255118f1215ae72adabf297051a96dbed352a7d57eb25e019f3a783c84b",
+      "builtAt": "2026-12-07T06:49:57.738Z",
+      "gitHead": "343c4b5fff3e79f4c035c369d281fb243ca140d2",
       "gitDirty": true
     }
   }

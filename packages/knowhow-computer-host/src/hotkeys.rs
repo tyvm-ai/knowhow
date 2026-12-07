@@ -123,6 +123,10 @@ impl Tracker {
         }
     }
 
+    pub fn kill_chord(&self) -> Chord {
+        self.kill
+    }
+
     pub fn set_kill(&mut self, kill: Chord) {
         self.kill = kill;
     }

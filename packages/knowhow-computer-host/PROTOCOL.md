@@ -45,7 +45,7 @@ matches nothing (except `all`).
 
 | request | result |
 |---|---|
-| `{type:"status"}` | `{version, pid, killSwitch, killSwitchArmed, hookError?, platform, halted, runnerConfigured}` |
+| `{type:"status"}` | `{version, pid, killSwitch, killSwitchArmed, hookError?, guiError?, trayError?, guiPending?, platform, halted, runnerConfigured}` (`guiError`/`trayError`: Linux GUI helper / tray unavailable, with install hint; `guiPending`: helper still starting) |
 | `{type:"list"}` | `{workers:[WorkerInfo]}` |
 | `{type:"start", automationPath, name?, args?:{params?:{..}, maxDurationMs?, dryRun?}, cwd?, singleInstance?:"replace"\|"ignore"\|"allow"}` | `{worker: WorkerInfo, started: bool}` (`started:false` ⇒ `ignore` refused; `worker` is the existing one). Default `replace`: the old worker with that name is stopped first. **Only approved automations start** (see below). `argv`/`env` are rejected: the host builds the command line itself. Fails while the kill switch is tripped. May block while a native approval dialog is open. |
 | `{type:"approve", automationPath}` | `{approved:true, path, kind:"always"}`; shows the native dialog if the path is new (an "Allow once" answer is refused here), errors if denied |
@@ -217,8 +217,8 @@ connection are executed in order.
 ```
 
 Errors: invalid spec / duplicate control id / `windowId` already exists /
-`unknown window 'x'` / `native GUI not supported on this platform` (Linux and
-until a platform adapter exists). A parse error (e.g. unknown control `type`)
+`unknown window 'x'` / `native GUI not supported on this platform` (Linux without
+a usable display / the GTK helper: see "Linux" below, or any platform without an adapter). A parse error (e.g. unknown control `type`)
 is answered with the request's `reqId` too.
 
 Host → worker:
@@ -240,3 +240,59 @@ connection closes, its process exits (stop / restart / crash), the kill switch
 fires, or the host quits. UI calls run on the host's main thread (tao event
 loop; it also runs with `--no-tray` on macOS/Windows, without the tray icon).
 `knowhow-computer-host --gui-demo` shows a demo form and prints events.
+
+## Linux
+
+Windows, tooltips, dialogs, the tray icon, global hotkeys and the kill switch
+all work on Linux. The pieces and their limits:
+
+### GUI helper process (`knowhow-computer-gui`)
+
+The host binary itself never links GTK (it must start on headless servers). The
+GTK3 backend (`src/gui/linux/`, absolute layout from `gui/layout.rs` on a
+`gtk::Fixed`) and the tray icon (`tray-icon`, StatusNotifier/AppIndicator) live
+in a second binary, `knowhow-computer-gui`, found next to the host
+(`bin/<plat>/`) or at `KNOWHOW_COMPUTER_GUI_BIN`. The host spawns
+it at startup when `DISPLAY` or `WAYLAND_DISPLAY` is set and talks NDJSON on its
+stdio (`src/gui/helper_proto.rs`):
+
+* host -> helper (`ToHelper`, tag `t`): `req {id, owner, req}` (a GUI request,
+  `op` = create/patch/show/hide/focus/setTitle/destroy/dialog/tooltip),
+  `cleanup {owner, windows}`, `tray {menu, dot, tooltip}`,
+  `approval {id, title, message, threeWay, timeoutSecs}`, `quit`.
+* helper -> host (`FromHelper`): `ready {tray, backend}` or `failed {error}` (first
+  line), `reply {id, ok|err}`, `event {owner, windowId, controlId, event, ...}`
+  (same payloads as `guiEvent`), `menu {id}` (tray click), `approvalReply`.
+* The helper exits on stdin EOF, so it never outlives the host.
+
+Fallbacks, all logged on the host's stderr (`knowhow-computer-host: GUI/tray
+disabled: <reason>`) and none fatal: no `DISPLAY`/`WAYLAND_DISPLAY`; helper binary
+missing; helper cannot load GTK / open the display (`failed`). GUI requests then
+fail with `native GUI not supported on this platform` and approval dialogs fall
+back to `zenity` / `kdialog` (or deny). If only the tray cannot be created
+(no StatusNotifier host, `--no-tray`) the helper reports `ready {tray:false}`:
+windows and dialogs still work, there is just no icon.
+
+### Hotkeys and the kill switch
+
+Key codes are physical positions (evdev `KEY_*`), layout independent. Backend
+(`KNOWHOW_HOOK_BACKEND=x11|portal|evdev` forces one):
+
+| session | backend | works | limits |
+|---|---|---|---|
+| X11 | XRecord (system-wide) + XTest for the release-everything on kill | every chord, kill switch | observe-only: `consume:true` is not honoured, the key still reaches the focused app |
+| Wayland (GNOME, KDE, any compositor with `org.freedesktop.portal.GlobalShortcuts`) | portal GlobalShortcuts, kill chord bound as `CTRL+ALT+Escape` and hotkeys as `owner/id` | chords the compositor accepts; bound chords are consumed by the compositor | the user may be prompted to approve the binding once; the compositor may rewrite/reject a chord (GNOME reserves some); rebinding after `registerHotkey` takes up to ~1 s |
+| Wayland without the portal | evdev `/dev/input/event*` | every chord, kill switch | needs read access (user in group `input` or root); observe-only; hot-plugged keyboards are picked up within 3 s |
+| Wayland (sway/wlroots) with neither | XRecord on XWayland | only keys typed into XWayland clients | a warning is printed; the kill switch is NOT global for native Wayland windows |
+| none of the above | `status.killSwitchArmed=false`, `hookError` is actionable (what to install / which group) | | host prints "kill switch NOT armed" |
+
+The key-release injection done by the kill switch uses XTest and so only
+reaches X11 / XWayland; on a pure Wayland session the host cannot synthesise input
+(workers still get `stop`, and `heldKeys` reported by workers are not released).
+
+### Wayland windows
+
+Native Wayland windows cannot position themselves: `position` (`center`, `cursor`,
+`{x,y}`) and the `at` of `tooltip` are requests that the compositor may ignore
+(`center` is applied by GTK; `always_on_top` likewise depends on the compositor).
+Under XWayland / X11 they are honoured.

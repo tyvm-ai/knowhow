@@ -357,6 +357,16 @@ impl NativePrompter {
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
+            #[cfg(target_os = "linux")]
+            if let Some(c) = crate::gui::helper_client::current() {
+                if let Some(d) = c.approval(title, message, true, self.timeout) {
+                    return match d.as_str() {
+                        "once" => Decision::Once,
+                        "always" => Decision::Always,
+                        _ => Decision::Deny,
+                    };
+                }
+            }
             if on_path("zenity") {
                 let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
                 let mut c = Command::new("zenity");
@@ -429,6 +439,12 @@ impl NativePrompter {
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
+            #[cfg(target_os = "linux")]
+            if let Some(c) = crate::gui::helper_client::current() {
+                if let Some(d) = c.approval(title, message, false, self.timeout) {
+                    return d == "yes";
+                }
+            }
             if on_path("zenity") {
                 let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
                 let mut c = Command::new("zenity");

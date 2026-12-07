@@ -10,5 +10,6 @@ pub mod ipc;
 pub mod proto;
 pub mod security;
 pub mod supervisor;
+pub mod tray_common;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub mod tray;

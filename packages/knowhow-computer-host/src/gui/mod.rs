@@ -12,6 +12,11 @@
 
 pub mod backends;
 pub mod demo;
+pub mod helper_proto;
+#[cfg(target_os = "linux")]
+pub mod helper_client;
+#[cfg(all(target_os = "linux", feature = "gtk-helper"))]
+pub mod linux;
 pub mod layout;
 pub mod manager;
 #[cfg(target_os = "macos")]

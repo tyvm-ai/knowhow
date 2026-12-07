@@ -250,6 +250,17 @@ pub struct StatusInfo {
     pub kill_switch_armed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hook_error: Option<String>,
+    /// Native GUI (windows/dialogs) could not start, with a fix hint (Linux:
+    /// GTK3 / GUI helper missing). Absent when the GUI is fine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gui_error: Option<String>,
+    /// Tray icon unavailable, with a fix hint (Linux: libayatana-appindicator
+    /// missing or no tray host). Absent when the tray is fine or disabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tray_error: Option<String>,
+    /// The GUI/tray helper is still starting (`guiError`/`trayError` not known yet).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gui_pending: bool,
     pub platform: String,
     /// Kill switch tripped: new starts are blocked until `rearm`.
     pub halted: bool,
@@ -385,6 +396,9 @@ mod tests {
             kill_switch: "ctrl+alt+esc".into(),
             kill_switch_armed: true,
             hook_error: None,
+            gui_error: None,
+            tray_error: Some("tray unavailable".into()),
+            gui_pending: false,
             platform: "macos".into(),
             halted: false,
             runner_configured: true,
@@ -392,5 +406,8 @@ mod tests {
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["killSwitchArmed"], true);
         assert!(v.get("hookError").is_none());
+        assert!(v.get("guiError").is_none());
+        assert_eq!(v["trayError"], "tray unavailable");
+        assert!(v.get("guiPending").is_none());
     }
 }

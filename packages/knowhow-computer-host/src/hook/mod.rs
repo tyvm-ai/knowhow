@@ -21,9 +21,20 @@ mod windows;
 #[cfg(target_os = "windows")]
 use self::windows as os;
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+mod linux_evdev;
+#[cfg(target_os = "linux")]
+mod linux_portal;
+#[cfg(target_os = "linux")]
+mod linux_x11;
+#[cfg(target_os = "linux")]
+use linux as os;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod stub;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 use stub as os;
 
 pub use os::{classify, release_input};
@@ -45,6 +56,17 @@ pub struct HookCtx {
 }
 
 impl HookCtx {
+    /// Another handle onto the same shared state (Linux tries several backends).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn share(&self) -> HookCtx {
+        HookCtx {
+            tracker: self.tracker.clone(),
+            table: self.table.clone(),
+            tx: self.tx.clone(),
+            print_keys: self.print_keys,
+        }
+    }
+
     /// Called from the OS hook callback. Returns true to consume the event.
     /// Never blocks: lock contention means "pass through".
     pub fn handle(&self, ev: KeyEvent) -> bool {

@@ -24,7 +24,9 @@ TARGETS=("$@")
 
 # Extra apt packages for the linux docker builds (pkg-config + libxkbcommon for a Wayland keymap
 # if the backend links it; harmless otherwise).
-LINUX_APT_PACKAGES="${LINUX_APT_PACKAGES:-pkg-config libxkbcommon-dev}"
+# libgtk-3-dev / libayatana-appindicator3-dev: the GTK3 GUI + tray helper `knowhow-computer-gui`
+# (the host binary itself does NOT link them, so it still starts on headless machines).
+LINUX_APT_PACKAGES="${LINUX_APT_PACKAGES:-pkg-config libxkbcommon-dev libgtk-3-dev libayatana-appindicator3-dev libxdo-dev}"
 
 mac() { # $1=platform $2=rust triple
   rustup target add "$2" >/dev/null
@@ -44,7 +46,10 @@ linux() { # $1=platform $2=docker platform $3=napi suffix
       cd /src/knowhow-computer-core && cargo build --release
       cp /tmp/t/release/libknowhow_computer_core.so knowhow-computer-core.$3.node
       cd /src/knowhow-computer-host && cargo build --release
-      mkdir -p bin/$1 && cp /tmp/t/release/knowhow-computer-host bin/$1/"
+      mkdir -p bin/$1 && cp /tmp/t/release/knowhow-computer-host bin/$1/
+      # GTK helper: a separate invocation so the host binary above stays free of libgtk.
+      cargo build --release --features gtk-helper --bin knowhow-computer-gui
+      cp /tmp/t/release/knowhow-computer-gui bin/$1/"
 }
 
 windows() {

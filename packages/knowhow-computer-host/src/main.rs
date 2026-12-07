@@ -133,6 +133,10 @@ fn main() {
         host.set_prompter(Arc::new(knowhow_computer_host::approval::DenyPrompter));
     }
     host.start_hook(false);
+    // Linux: the GUI helper starts in run_main_loop; until then status reports
+    // `guiPending` so clients can wait for `guiError`/`trayError`.
+    #[cfg(target_os = "linux")]
+    host.gui_pending.store(true, std::sync::atomic::Ordering::SeqCst);
 
     {
         let h = host.clone();
@@ -189,7 +193,22 @@ fn run_main_loop(host: Arc<Host>, rt: &tokio::runtime::Runtime, no_tray: bool) {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn run_main_loop(host: Arc<Host>, rt: &tokio::runtime::Runtime, _no_tray: bool) {
+fn run_main_loop(host: Arc<Host>, rt: &tokio::runtime::Runtime, no_tray: bool) {
+    // Linux: the GTK GUI + tray live in the `knowhow-computer-gui` helper
+    // process. Headless / no GTK / no helper => stay GUI-less (guiRequest
+    // answers "no UI backend"), the rest of the host works unchanged.
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::atomic::Ordering;
+        if let Err(e) = knowhow_computer_host::gui::helper_client::setup(&host, rt.handle(), no_tray) {
+            let msg = knowhow_computer_host::gui::helper_client::with_hint(&e);
+            eprintln!("knowhow-computer-host: GUI/tray disabled: {msg}");
+            *host.gui_error.lock().unwrap() = Some(msg);
+        }
+        host.gui_pending.store(false, Ordering::SeqCst);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = no_tray;
     wait_shutdown(host, rt);
 }
 
@@ -213,7 +232,8 @@ fn gui_demo(host: Arc<Host>, rt: &tokio::runtime::Runtime) {
     let h = host.clone();
     rt.spawn(async move {
         // give the UI loop a moment to start
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let wait = if cfg!(target_os = "linux") { 3000 } else { 200 }; // linux: helper spawn
+        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
         let req = GuiRequest::Create { window_id: "demo".into(), spec: Box::new(spec), show: true };
         let h2 = h.clone();
         h.gui.handle(

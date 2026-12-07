@@ -9,6 +9,16 @@ description = "Resident host for knowhow computer-use automations: kill switch, 
 name = "knowhow-computer-host"
 path = "src/main.rs"
 
+# Linux GUI helper: the only binary that links GTK (built with `--features gtk-helper`),
+# so the host itself still starts on machines without libgtk (see README "Linux").
+[[bin]]
+name = "knowhow-computer-gui"
+path = "src/bin/gui_helper.rs"
+required-features = ["gtk-helper"]
+
+[features]
+gtk-helper = ["dep:gtk", "dep:gdk", "dep:glib", "dep:cairo-rs", "dep:pango", "dep:tray-icon"]
+
 [lib]
 name = "knowhow_computer_host"
 path = "src/lib.rs"
@@ -22,6 +32,18 @@ log = "0.4"
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tao = "0.37"
 tray-icon = "0.26"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Pure-Rust X11 (no libX11): global hotkeys / kill switch. Same version as ../knowhow-computer-core.
+x11rb = { version = "0.13", features = ["xtest", "record"] }
+# xdg-desktop-portal GlobalShortcuts (Wayland hotkeys), blocking API. Same major as the core.
+zbus = { version = "4", default-features = false, features = ["async-io"] }
+gtk = { version = "0.18", features = ["v3_24"], optional = true }
+gdk = { version = "0.18", features = ["v3_24"], optional = true }
+glib = { version = "0.18", optional = true }
+cairo-rs = { version = "0.18", optional = true }
+pango = { version = "0.18", optional = true }
+tray-icon = { version = "0.26", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

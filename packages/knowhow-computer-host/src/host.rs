@@ -53,6 +53,12 @@ pub struct Host {
     pub sup: Arc<Supervisor>,
     pub armed: AtomicBool,
     pub hook_error: Mutex<Option<String>>,
+    /// Why the native GUI is unavailable (reported in `status` as `guiError`).
+    pub gui_error: Mutex<Option<String>>,
+    /// Why the tray icon is unavailable (reported in `status` as `trayError`).
+    pub tray_error: Mutex<Option<String>>,
+    /// GUI/tray helper startup in progress (status `guiPending`).
+    pub gui_pending: AtomicBool,
     pub halted: AtomicBool,
     /// Keys each worker reported as held (IPC `heldKeys`).
     pub held_reported: Mutex<HashMap<String, Vec<String>>>,
@@ -84,6 +90,9 @@ impl Host {
             sup: Supervisor::new(),
             armed: AtomicBool::new(false),
             hook_error: Mutex::new(None),
+            gui_error: Mutex::new(None),
+            tray_error: Mutex::new(None),
+            gui_pending: AtomicBool::new(false),
             halted: AtomicBool::new(false),
             held_reported: Mutex::new(HashMap::new()),
             tray_items: Mutex::new(HashMap::new()),
@@ -195,6 +204,9 @@ impl Host {
             kill_switch: self.kill_switch.clone(),
             kill_switch_armed: self.armed.load(Ordering::SeqCst),
             hook_error: self.hook_error.lock().unwrap().clone(),
+            gui_error: self.gui_error.lock().unwrap().clone(),
+            tray_error: self.tray_error.lock().unwrap().clone(),
+            gui_pending: self.gui_pending.load(Ordering::SeqCst),
             platform: std::env::consts::OS.to_string(),
             halted: self.halted.load(Ordering::SeqCst),
             runner_configured: self.runner.read().unwrap().is_some(),

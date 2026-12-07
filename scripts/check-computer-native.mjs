@@ -74,6 +74,20 @@ function check(pkgKey) {
       problems.push(`[${t}] ${rel} does not match the recorded sha256 (replaced/modified after the build)`);
       rebuild.add(t);
     }
+    for (const x of p.extraArtifacts ? p.extraArtifacts(t) : []) {
+      const xf = join(p.dir, x);
+      const rec = (entry.extra || []).find((e) => e.artifact === x);
+      if (!existsSync(xf)) {
+        problems.push(`[${t}] artifact missing: ${x}`);
+        rebuild.add(t);
+      } else if (!rec) {
+        problems.push(`[${t}] ${x} exists but is not recorded in ${MANIFEST_NAME}`);
+        rebuild.add(t);
+      } else if (rec.sha256 !== sha256File(xf)) {
+        problems.push(`[${t}] ${x} does not match the recorded sha256 (replaced/modified after the build)`);
+        rebuild.add(t);
+      }
+    }
     if (entry.sourceHash !== hash) {
       problems.push(`[${t}] ${rel} is STALE: sources changed since it was built (built ${entry.builtAt}, git ${String(entry.gitHead).slice(0, 8)}${entry.gitDirty ? "+dirty" : ""})`);
       rebuild.add(t);

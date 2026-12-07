@@ -33,6 +33,9 @@ export const PACKAGES = {
     inputs: ["src", "Cargo.toml", "Cargo.lock", "build.rs", "assets"],
     artifact: (t) =>
       `bin/${t}/knowhow-computer-host${t.startsWith("win32") ? ".exe" : ""}`,
+    // Additional per-target files recorded + verified together with the main artifact.
+    // Linux: the GTK3 GUI/tray helper process (kept separate so the host itself has no libgtk dependency).
+    extraArtifacts: (t) => (t.startsWith("linux") ? [`bin/${t}/knowhow-computer-gui`] : []),
   },
 };
 
@@ -142,6 +145,12 @@ export function writeManifestEntries(pkgKey, targets) {
       gitHead: git("rev-parse HEAD"),
       gitDirty: dirty,
     };
+    const extras = (p.extraArtifacts ? p.extraArtifacts(t) : []).map((x) => {
+      const f = join(p.dir, x);
+      if (!existsSync(f)) throw new Error(`cannot record ${pkgKey}/${t}: ${x} does not exist`);
+      return { artifact: x, sha256: sha256File(f) };
+    });
+    if (extras.length) manifest.targets[t].extra = extras;
   }
   writeFileSync(manifestPath(pkgKey), JSON.stringify(manifest, null, 2) + "\n");
   return manifest;

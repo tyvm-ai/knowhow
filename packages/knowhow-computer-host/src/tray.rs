@@ -3,6 +3,7 @@
 
 use crate::gui::GuiCommand;
 use crate::host::{Host, UiEvent};
+use crate::tray_common::{make_icon_rgba, perform, Action, COLOR_HALTED, COLOR_PAUSED, SIZE};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tao::event::{Event, StartCause};
@@ -17,107 +18,10 @@ enum UserEvent {
     Gui(GuiCommand),
 }
 
-#[derive(Clone, Debug)]
-enum Action {
-    Pause(String),
-    Resume(String),
-    Suspend(String),
-    Restart(String),
-    Stop(String),
-    ShowLog(String),
-    Custom(String, String),
-    PauseAll,
-    ResumeAll,
-    StopAll,
-    Rearm,
-    Quit,
-}
 
-// 44px = 22pt menu-bar height at 2x; the OS downsamples elsewhere (Windows/Linux trays).
-const SIZE: u32 = 44;
-
-/// Knowhow "KH" outline badge (same geometry as knowhow-web `brand/knowhow-icon.svg`, 64x64 grid):
-/// white rounded tile, dark ring, dark KH strokes, plus an optional status dot (bottom-right).
-/// Rendered with 4x4 supersampling so it stays crisp on both light and dark menu bars.
 fn make_icon(dot: Option<[u8; 3]>) -> Icon {
-    const INK: [f32; 3] = [15.0, 23.0, 42.0]; // #0f172a
-    const PAPER: [f32; 3] = [255.0, 255.0, 255.0];
-    // KH strokes (64-grid): K stem, K upper arm, K lower arm, H left, H right, H bar.
-    const KH: [(f32, f32, f32, f32); 6] = [
-        (15.0, 18.0, 15.0, 46.0),
-        (29.0, 18.0, 16.5, 32.0),
-        (16.5, 32.0, 29.0, 46.0),
-        (35.0, 18.0, 35.0, 46.0),
-        (49.0, 18.0, 49.0, 46.0),
-        (35.0, 32.0, 49.0, 32.0),
-    ];
-    const RING_HALF: f32 = 2.5; // ring stroke 5 units (thicker than the web 3 for tray legibility)
-    const GLYPH_HALF: f32 = 3.25; // glyph stroke 6.5 units
-    const DOT: (f32, f32, f32) = (52.0, 52.0, 10.0); // cx, cy, r
-    const DOT_BORDER: f32 = 3.5;
-
-    fn seg(x: f32, y: f32, (ax, ay, bx, by): (f32, f32, f32, f32)) -> f32 {
-        let (dx, dy) = (bx - ax, by - ay);
-        let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-        ((x - (ax + t * dx)).powi(2) + (y - (ay + t * dy)).powi(2)).sqrt()
-    }
-    /// Signed distance to the rounded square x,y in [2.75, 61.25], radius 14.
-    fn rrect(x: f32, y: f32) -> f32 {
-        let (c, half, r) = (32.0, 29.25, 14.0);
-        let qx = (x - c).abs() - (half - r);
-        let qy = (y - c).abs() - (half - r);
-        (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
-    }
-
-    const SS: u32 = 4;
-    let scale = 64.0 / SIZE as f32;
-    let mut px = vec![0u8; (SIZE * SIZE * 4) as usize];
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let (mut acc, mut alpha) = ([0.0f32; 3], 0.0f32);
-            for sy in 0..SS {
-                for sx in 0..SS {
-                    let gx = (x as f32 + (sx as f32 + 0.5) / SS as f32) * scale;
-                    let gy = (y as f32 + (sy as f32 + 0.5) / SS as f32) * scale;
-                    let d = rrect(gx, gy);
-                    let mut col: Option<[f32; 3]> = None;
-                    if d <= RING_HALF {
-                        col = Some(if d.abs() <= RING_HALF || KH.iter().any(|&s| seg(gx, gy, s) <= GLYPH_HALF) {
-                            INK
-                        } else {
-                            PAPER
-                        });
-                    }
-                    if let Some(rgb) = dot {
-                        let dd = ((gx - DOT.0).powi(2) + (gy - DOT.1).powi(2)).sqrt();
-                        if dd <= DOT.2 {
-                            col = Some([rgb[0] as f32, rgb[1] as f32, rgb[2] as f32]);
-                        } else if dd <= DOT.2 + DOT_BORDER {
-                            col = Some(PAPER);
-                        }
-                    }
-                    if let Some(c) = col {
-                        for k in 0..3 {
-                            acc[k] += c[k];
-                        }
-                        alpha += 1.0;
-                    }
-                }
-            }
-            if alpha > 0.0 {
-                let i = ((y * SIZE + x) * 4) as usize;
-                for k in 0..3 {
-                    px[i + k] = (acc[k] / alpha).round() as u8;
-                }
-                px[i + 3] = (alpha / (SS * SS) as f32 * 255.0).round() as u8;
-            }
-        }
-    }
-    Icon::from_rgba(px, SIZE, SIZE).expect("valid icon buffer")
+    Icon::from_rgba(make_icon_rgba(dot), SIZE, SIZE).expect("valid icon buffer")
 }
-
-const COLOR_PAUSED: [u8; 3] = [0xf5, 0x9e, 0x0b];
-const COLOR_HALTED: [u8; 3] = [0xef, 0x44, 0x44];
 
 fn item(menu: &Submenu, text: &str, enabled: bool, action: Option<Action>, map: &mut HashMap<MenuId, Action>) {
     let it = MenuItem::new(text, enabled, None);
@@ -203,74 +107,6 @@ fn build_menu(host: &Host) -> (Menu, HashMap<MenuId, Action>) {
 }
 
 
-
-fn live_ids(host: &Host) -> Vec<String> {
-    host.sup.select(None, None, true).iter().map(|p| p.id()).collect()
-}
-
-fn pause_one(host: &Host, id: &str, paused: bool) {
-    if let Some(p) = host.sup.find_by_id(id) {
-        match host.sup.set_paused(&p, paused) {
-            Ok(()) => host.set_suspended(id, paused),
-            Err(e) => eprintln!("knowhow-computer-host: {e}"),
-        }
-    }
-}
-
-fn open_path(path: &str) {
-    #[cfg(target_os = "macos")]
-    let prog = "open";
-    #[cfg(target_os = "windows")]
-    let prog = "explorer";
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let prog = "xdg-open";
-    let _ = std::process::Command::new(prog).arg(path).spawn();
-}
-
-async fn perform(host: Arc<Host>, action: Action) {
-    match action {
-        Action::Pause(id) => pause_one(&host, &id, true),
-        Action::Resume(id) => pause_one(&host, &id, false),
-        Action::Suspend(id) => {
-            let now = host.is_suspended(&id);
-            host.set_suspended(&id, !now);
-        }
-        Action::Restart(id) => {
-            if let Err(e) = host.restart(None, Some(&id)).await {
-                eprintln!("knowhow-computer-host: restart failed: {e}");
-            }
-        }
-        Action::Stop(id) => {
-            let sel = host.sup.select(None, Some(&id), false);
-            host.sup.stop_many(sel).await;
-        }
-        Action::ShowLog(path) => open_path(&path),
-        Action::Custom(wid, item_id) => {
-            host.sup.send(&wid, &crate::proto::ev_tray_menu(&item_id));
-        }
-        Action::PauseAll => {
-            for id in live_ids(&host) {
-                pause_one(&host, &id, true);
-            }
-        }
-        Action::ResumeAll => {
-            for id in live_ids(&host) {
-                pause_one(&host, &id, false);
-            }
-        }
-        Action::StopAll => host.sup.stop_all().await,
-        Action::Rearm => {
-            if let Err(e) = host.rearm().await {
-                eprintln!("knowhow-computer-host: re-arm failed: {e}");
-            }
-        }
-        Action::Quit => {
-            host.sup.stop_all().await;
-            host.emit(UiEvent::Quit);
-            host.shutdown.notify_one();
-        }
-    }
-}
 
 fn refresh(tray: &TrayIcon, host: &Host, halted: bool, actions: &mut HashMap<MenuId, Action>) {
     let (menu, map) = build_menu(host);

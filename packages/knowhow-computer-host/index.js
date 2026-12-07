@@ -37,7 +37,31 @@ function hostBinaryPath() {
   return null;
 }
 
-module.exports = { hostBinaryPath, candidates };
+/**
+ * Linux only: the GTK3 GUI/tray helper (`knowhow-computer-gui`) that the host spawns
+ * for windows/dialogs/tray. It sits next to the host binary; the host finds it itself
+ * (override with KNOWHOW_COMPUTER_GUI_BIN). Returns null if absent (host runs headless).
+ */
+function guiHelperPath() {
+  if (process.platform !== "linux") return null;
+  const plat = `${process.platform}-${process.arch}`;
+  const list = [
+    process.env.KNOWHOW_COMPUTER_GUI_BIN,
+    path.join(__dirname, "target", "release", "knowhow-computer-gui"),
+    path.join(__dirname, "bin", plat, "knowhow-computer-gui"),
+    path.join(__dirname, "target", "debug", "knowhow-computer-gui"),
+  ].filter(Boolean);
+  for (const p of list) {
+    try {
+      if (fs.statSync(p).isFile()) return p;
+    } catch (_) {
+      /* keep looking */
+    }
+  }
+  return null;
+}
+
+module.exports = { hostBinaryPath, guiHelperPath, candidates };
 
 if (require.main === module) {
   const bin = hostBinaryPath();
