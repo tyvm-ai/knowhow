@@ -17,7 +17,8 @@ vocabulary, Wayland, etc.).
 | macOS         | CoreGraphics (`CGEvent` / `CGDisplay`) | ✅ implemented & smoke-tested |
 | Windows       | `SendInput` / BitBlt (`windows` crate) | 🚧 stub (Phase 1 follow-up) |
 | Linux X11     | XTEST / GetImage / EWMH / selections (`x11rb`, pure Rust) | ✅ implemented; verified end-to-end under Xvfb + openbox (`test/linux/x11/run.sh`, 21 checks) |
-| Linux Wayland | wlroots protocols (`wlr-screencopy`, `wlr-virtual-pointer`, `virtual-keyboard`, `wlr-foreign-toplevel`, `wlr-data-control`), pure Rust (`wayland-client`) | ✅ implemented for wlroots compositors (sway…); verified under headless sway (`test/linux/wayland/run.sh`, 21 checks). GNOME/KDE: not yet (portal design in `.knowhow/tasks/computer-linux-ci/report-wayland.md`) |
+| Linux Wayland | wlroots protocols (`wlr-screencopy`, `wlr-virtual-pointer`, `virtual-keyboard`, `wlr-foreign-toplevel`, `wlr-data-control`), pure Rust (`wayland-client`) | ✅ implemented for wlroots compositors (sway…); verified under headless sway (`test/linux/wayland/run.sh`, 21 checks). GNOME/KDE: see the portal backend below |
+| Linux portal  | `xdg-desktop-portal` RemoteDesktop + Clipboard + Screenshot over D-Bus (`zbus`, pure Rust, no libpipewire) | ✅ implemented for GNOME/KDE Wayland; verified under headless GNOME Shell (`test/linux/portal/run.sh`); KDE untested |
 
 Unsupported platforms compile to a `StubBackend` that reports zero capabilities,
 so the TS layer cleanly falls back to the CLI-adapter driver instead of crashing.
@@ -87,8 +88,10 @@ core.hotkey(["control", "c"]);
 
 On Linux the backend is chosen **at runtime** (`create_linux_backend()` in `src/platform/mod.rs`):
 
-1. `KNOWHOW_COMPUTER_BACKEND=x11 | wayland | stub` forces a backend (`stub` = capabilities all false).
-2. `WAYLAND_DISPLAY` set → Wayland backend (`linux_wayland`); if it can't be created (e.g. GNOME/KDE lack the wlroots protocols) and `DISPLAY` is set, X11/XWayland is used and `capabilities().reason` records why,
+1. `KNOWHOW_COMPUTER_BACKEND=x11 | wayland | portal | stub` forces a backend (`stub` = capabilities all false).
+2. `WAYLAND_DISPLAY` set → wlroots Wayland backend (`linux_wayland`: screencopy v3, virtual-pointer v2,
+   virtual-keyboard v1, foreign-toplevel v3, data-control v2, xdg-output v3 — all implemented by Hyprland
+   (Omarchy), sway, niri, river, labwc, Wayfire; only sway is CI-tested); if its protocols are missing (GNOME/KDE) → the **portal** backend if `org.freedesktop.portal.Desktop` is on the session bus and exposes RemoteDesktop; if that fails too and `DISPLAY` is set, X11/XWayland is used and `capabilities().reason` records why,
 3. otherwise `DISPLAY` set → X11 backend (`linux_x11::X11Backend`),
 4. otherwise a stub whose `capabilities().reason` says `no DISPLAY or WAYLAND_DISPLAY`.
 
@@ -114,6 +117,41 @@ multi-monitor capture is per-monitor/region on the root window, no `PRIMARY` sel
 Test it (Docker, works on Apple silicon and x86): `test/linux/x11/run.sh`; on a CI runner without Docker:
 `test/linux/x11/run.sh --no-docker`. It builds the addon, starts Xvfb + openbox and runs `test/linux/e2e.js`
 (exit code != 0 on any failure).
+
+**Portal backend** (`src/platform/linux_portal.rs`, `backendName()` = `"linux-portal"`) for GNOME / KDE Wayland:
+
+- `try_new()` only probes the session bus (cheap, never shows a dialog). The portal session is created lazily on
+  the first input/capture/clipboard call; that is when the user sees the "Remote Desktop" consent dialog.
+  Wait time: `KNOWHOW_PORTAL_CONSENT_TIMEOUT_MS` (default 120000). On timeout the error says it is waiting for the
+  user to approve remote desktop in the portal dialog.
+- Consent is remembered: the `restore_token` (persist mode 2) is stored in
+  `$XDG_CONFIG_HOME/knowhow/computer-portal.json` (fallback `~/.config/knowhow/computer-portal.json`) and reused, so
+  later runs don't prompt. Delete the file to re-prompt. `permissionsStatus()` reports ok when a session is live or the
+  token file exists.
+- input: RemoteDesktop `NotifyPointerMotionAbsolute` / `Button` / `Axis*`, `NotifyKeyboardKeysym` (shared keysym
+  tables with X11). `mousePosition()` returns the last position we set (portals cannot read the pointer).
+  Keysyms outside the compositor's active keymap (e.g. non-Latin text) are NOT typed reliably on GNOME.
+- capture: the **Screenshot portal** (PNG file decoded with the `image` crate), not a PipeWire ScreenCast stream.
+  Trade-off: no libpipewire dependency (the `.node` still loads anywhere) and simple, but each capture is slower
+  (a file round trip, ~100s of ms) and GNOME asks once to "Allow Applications to Take Screenshots" (remembered in the
+  permission store). A PipeWire ScreenCast path (faster, frame streaming) was not implemented.
+- clipboard: `org.freedesktop.portal.Clipboard` (needs portal >= 1.19 and a backend that implements it; otherwise
+  `capabilities().clipboard` is false with a reason). `clipboardChangeCount` counts selection owner changes.
+- `beep`: BEL to `/dev/tty`.
+
+| Feature | GNOME | KDE |
+|---|---|---|
+| mouse, keyboard, scroll, screenshot, displays | ✅ | ✅ (untested) |
+| clipboard | ✅ (portal >= 1.19) | ✅ if the portal backend implements Clipboard |
+| `listWindows` / `activeWindow` | ❌ unsupported (no protocol; `capabilities().windows` false) | ❌ TODO: could be done via KWin scripting (`org.kde.KWin /Scripting`) |
+| `keyState` | ❌ unsupported | ❌ unsupported |
+
+Test it: `test/linux/portal/run.sh` (Docker) or `--no-docker` on an Ubuntu 24.04 runner. It starts a headless
+GNOME Shell (mocked logind, `--unsafe-mode`), pre-seeds the Screenshot permission in the permission store and runs
+`consent.py`, which drives the GNOME consent dialog with the pointer through Mutter's RemoteDesktop API (no
+keyboard, no `NotifyPointer` from the app under test), then runs `test/linux/e2e.js` (unsupported features are
+skipped according to `capabilities()`). Set `KNOWHOW_PORTAL_CONSENT=manual` to click Allow yourself. The portal
+dialog times out after ~25 s, so consent must be answered promptly.
 
 ## macOS permissions
 

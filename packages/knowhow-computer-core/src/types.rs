@@ -133,7 +133,7 @@ pub struct Capabilities {
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct PermissionsStatus {
-    /// e.g. "macos" | "windows" | "linux-x11" | "linux-wayland"
+    /// e.g. "macos" | "windows" | "linux-x11" | "linux-wayland" | "linux-portal"
     pub platform: String,
     /// Can we synthesize input (mouse/keyboard) right now?
     pub input_ok: bool,

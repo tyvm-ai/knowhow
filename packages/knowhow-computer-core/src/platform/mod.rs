@@ -18,6 +18,9 @@ pub mod linux_x11;
 #[cfg(target_os = "linux")]
 pub mod linux_wayland;
 
+#[cfg(target_os = "linux")]
+pub mod linux_portal;
+
 #[cfg(target_os = "macos")]
 pub mod macos_accessibility;
 #[cfg(target_os = "macos")]
@@ -46,12 +49,20 @@ pub fn create_backend() -> Box<dyn Backend> {
     Box::new(stub::StubBackend::new("unknown"))
 }
 
-/// Linux backend selection: `KNOWHOW_COMPUTER_BACKEND` (x11|wayland|stub) override,
-/// then Wayland (if WAYLAND_DISPLAY), then X11 (if DISPLAY), else a stub with a reason.
+/// Linux backend selection: `KNOWHOW_COMPUTER_BACKEND` (x11|wayland|portal|stub) override, else
+/// with WAYLAND_DISPLAY: wlroots Wayland protocols, then the xdg-desktop-portal backend (GNOME/KDE;
+/// probe only, no consent dialog), then X11/XWayland (if DISPLAY) with a reason note; without it
+/// X11 (if DISPLAY); else a stub with a reason.
 #[cfg(target_os = "linux")]
 fn create_linux_backend() -> Box<dyn Backend> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let forced = env("KNOWHOW_COMPUTER_BACKEND").map(|v| v.to_ascii_lowercase());
+    let portal = || -> Box<dyn Backend> {
+        match linux_portal::PortalBackend::try_new() {
+            Ok(b) => Box::new(b),
+            Err(e) => Box::new(stub::StubBackend::with_reason("linux", format!("Portal backend unavailable: {e}"))),
+        }
+    };
     let x11 = |note: Option<String>| -> Box<dyn Backend> {
         match linux_x11::X11Backend::try_new() {
             Ok(b) => Box::new(b.with_note(note)),
@@ -66,6 +77,7 @@ fn create_linux_backend() -> Box<dyn Backend> {
             ))
         }
         Some("x11") => return x11(None),
+        Some("portal") => return portal(),
         Some("wayland") => {
             return match linux_wayland::WaylandBackend::try_new() {
                 Ok(b) => Box::new(b),
@@ -81,7 +93,12 @@ fn create_linux_backend() -> Box<dyn Backend> {
         match linux_wayland::WaylandBackend::try_new() {
             Ok(b) => return Box::new(b),
             Err(e) => {
-                let why = format!("Wayland backend unavailable ({e})");
+                let mut why = format!("Wayland backend unavailable ({e})");
+                // GNOME/KDE: no wlroots protocols, but the portal can do input + capture.
+                match linux_portal::PortalBackend::try_new() {
+                    Ok(b) => return Box::new(b),
+                    Err(pe) => why = format!("{why}; portal backend unavailable ({pe})"),
+                }
                 if env("DISPLAY").is_some() {
                     // XWayland / X11 fallback, degradation surfaced in capabilities().reason
                     return x11(Some(format!("{why}; using X11/XWayland fallback")));

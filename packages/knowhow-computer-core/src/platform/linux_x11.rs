@@ -340,7 +340,7 @@ const KS_ALT_R: u32 = 0xffea;
 const KS_SUPER_L: u32 = 0xffeb;
 const KS_SUPER_R: u32 = 0xffec;
 
-fn char_keysym(c: char) -> u32 {
+pub(crate) fn char_keysym(c: char) -> u32 {
     let cp = c as u32;
     match cp {
         0x0a | 0x0d => 0xff0d, // Return
@@ -351,7 +351,7 @@ fn char_keysym(c: char) -> u32 {
 }
 
 /// Keysyms that may represent `key`, in preference order.
-fn key_keysyms(key: Key) -> Vec<u32> {
+pub(crate) fn key_keysyms(key: Key) -> Vec<u32> {
     match key {
         Key::Char(c) => vec![char_keysym(c)],
         Key::Control => vec![KS_CONTROL_L, 0xffe4],
@@ -597,7 +597,7 @@ impl X11Backend {
 // ───────────────────────── capture helpers ─────────────────────────
 
 /// Box-filter downscale of tightly-packed RGBA (scale in (0,1)).
-fn downscale(src: &[u8], w: u32, h: u32, nw: u32, nh: u32) -> Vec<u8> {
+pub(crate) fn downscale(src: &[u8], w: u32, h: u32, nw: u32, nh: u32) -> Vec<u8> {
     let mut out = vec![0u8; (nw as usize) * (nh as usize) * 4];
     for dy in 0..nh {
         let y0 = (dy as u64 * h as u64 / nh as u64) as u32;

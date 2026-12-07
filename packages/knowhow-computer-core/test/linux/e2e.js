@@ -19,10 +19,23 @@ const { ComputerCore } = require("../../index.js");
 const core = new ComputerCore();
 const backend = core.backendName();
 const WL = backend === "linux-wayland";
+// xdg-desktop-portal backend (GNOME/KDE Wayland): no window list / key state through the portal, so
+// steps that need them are SKIPPED based on capabilities() rather than failed. Windows are started
+// the same way as on Wayland (foot); the compositor gives a new window focus.
+const PORTAL = backend === "linux-portal";
+const CAPS = core.capabilities();
+const HAS_WINDOWS = !!CAPS.windows;
+const HAS_KEYSTATE = CAPS.keyState === true;
+const HAS_CLIPBOARD = CAPS.clipboard === true;
+const WLISH = WL || PORTAL; // launches foot instead of xterm
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const children = [];
 const TMP = fs.mkdtempSync("/tmp/khe2e-");
+
+function skip(name, why) {
+  results.push({ name, ok: true, skipped: true, why, ms: 0 });
+}
 
 async function step(name, fn) {
   const t0 = Date.now();
@@ -71,11 +84,12 @@ function launch(cmd, args) {
 }
 
 function xterm(title, geometry, extra = []) {
-  if (WL) {
+  if (WLISH) {
     // foot terminal; sway.conf places/sizes windows by title. `extra` is [-bg, color, ...] (xterm style).
     const bg = extra[0] === "-bg" ? extra[1].replace("#", "") : null;
     const colors = bg ? ["-o", `colors.background=${bg}`, "-o", `colors.foreground=${bg}`, "-o", `cursor.color=${bg} ${bg}`] : [];
-    return launch("foot", ["-T", title, "-o", "colors.alpha=1", ...colors, "-e", "sh"]);
+    launched.add(title);
+    return launch("foot", [...(PORTAL && !HAS_WINDOWS ? ["--fullscreen"] : []), "-T", title, "-o", "colors.alpha=1", ...colors, "-e", "sh"]);
   }
   return launch("xterm", ["-T", title, "-geometry", geometry, "-u8", ...extra, "-e", "sh"]);
 }
@@ -96,7 +110,13 @@ function swayBounds(title) {
   return { x: n.rect.x, y: n.rect.y, width: n.rect.width, height: n.rect.height };
 }
 
+// Portal without a window list: test windows are launched fullscreen, so a synthetic "window" covering the screen stands in.
+const launched = new Set();
 const findWin = (title) => {
+  if (PORTAL && !HAS_WINDOWS) {
+    const sz = core.screenSize();
+    return launched.has(title) ? { id: title, title, active: true, bounds: { x: 0, y: 0, width: sz.width, height: sz.height } } : undefined;
+  }
   const w = core.listWindows().find((w) => w.title === title);
   if (w && WL) {
     const b = swayBounds(title);
@@ -124,16 +144,24 @@ function cleanup() {
 
 (async () => {
   // ── basics ──
-  await step(`backendName is ${WL ? "linux-wayland" : "linux-x11"}`, async () => {
-    assert(backend === (WL ? "linux-wayland" : "linux-x11"), `backendName() = ${backend}`);
+  const EXPECT = PORTAL ? "linux-portal" : WL ? "linux-wayland" : "linux-x11";
+  await step(`backendName is ${EXPECT}`, async () => {
+    assert(backend === EXPECT, `backendName() = ${backend}`);
   });
 
   await step("capabilities + permissions", async () => {
     const c = core.capabilities();
-    assert(c.input && c.capture && c.windows, `capabilities: ${JSON.stringify(c)}`);
-    assert(c.clipboard === true && c.keyState === true, `capabilities: ${JSON.stringify(c)}`);
+    if (PORTAL) {
+      // honest reporting: unsupported things must carry a reason
+      assert(c.input && c.capture, `capabilities: ${JSON.stringify(c)}`);
+      if (!c.windows || c.keyState !== true || c.clipboard !== true) assert(c.reason, `unsupported features need a reason: ${JSON.stringify(c)}`);
+    } else {
+      assert(c.input && c.capture && c.windows, `capabilities: ${JSON.stringify(c)}`);
+      assert(c.clipboard === true && c.keyState === true, `capabilities: ${JSON.stringify(c)}`);
+    }
     const p = core.permissionsStatus();
-    assert(p.platform === (WL ? "linux-wayland" : "linux-x11") && p.inputOk && p.captureOk, `permissions: ${JSON.stringify(p)}`);
+    // the portal session is lazy: inputOk/captureOk only become true after the first use
+    assert(p.platform === EXPECT && (PORTAL || (p.inputOk && p.captureOk)), `permissions: ${JSON.stringify(p)}`);
   });
 
   await step("displays + screenSize", async () => {
@@ -187,7 +215,9 @@ function cleanup() {
     const sz = core.screenSize();
     assert(b.width > 100 && b.height > 50, `bounds too small: ${JSON.stringify(b)}`);
     assert(b.x >= 0 && b.y >= 0 && b.x + b.width <= sz.width + 1 && b.y + b.height <= sz.height + 1, `bounds off screen: ${JSON.stringify(b)}`);
-    if (!WL) {
+    if (PORTAL && !HAS_WINDOWS) {
+      await sleep(1500); // let the fullscreen window map + repaint
+    } else if (!WL) {
       assert(redWin.pid > 0, "pid missing");
       assert(/xterm/i.test(redWin.app), `app = ${redWin.app}`);
       assert(/xterm/i.test(redWin.exe || ""), `exe = ${redWin.exe}`);
@@ -230,6 +260,19 @@ function cleanup() {
 
   // ── focus: click changes the active window ──
   let typeWin;
+  if (PORTAL && !HAS_WINDOWS) {
+    skip("click changes activeWindow", "capabilities().windows is false");
+    await step("focus the typing terminal (fullscreen foot)", async () => {
+      children[0].kill("SIGKILL");
+      launched.delete("khred");
+      xterm("khtype", "60x12+700+300");
+      typeWin = findWin("khtype");
+      await sleep(2000);
+      core.moveMouse(100, 100);
+      core.click("left");
+      await sleep(300);
+    });
+  } else
   await step("click changes activeWindow", async () => {
     xterm("khtype", "60x12+700+300");
     typeWin = await waitFor(() => findWin("khtype"), 10000, "khtype xterm in listWindows");
@@ -275,7 +318,11 @@ function cleanup() {
   });
 
   await step("typeText: case, symbols, unicode", async () => {
-    const text = "Hello, World! ~`@#$%^&*()_+-={}[]|:;'<>?/ héllo wörld → ✓ 日本 😀";
+    // Mutter's RemoteDesktop NotifyKeyboardKeysym can only produce keysyms present in the active
+    // keymap, so the portal backend is exercised with ASCII only (documented limitation).
+    const text = PORTAL
+      ? "Hello, World! ~`@#$%^&*()_+-={}[]|:;'<>?/ hello world"
+      : "Hello, World! ~`@#$%^&*()_+-={}[]|:;'<>?/ héllo wörld → ✓ 日本 😀";
     // single quotes can't live inside '...', so read the text from a here-doc-free printf of its code points
     const cps = [...text].map((c) => c.codePointAt(0).toString(16));
     fs.writeFileSync(`${TMP}/expected.txt`, text);
@@ -319,7 +366,8 @@ function cleanup() {
     assert(read("keys.txt") === "A!Bc \t\n", `keys.txt = ${JSON.stringify(read("keys.txt"))}`);
   });
 
-  await step("keyState tracks held keys", async () => {
+  if (!HAS_KEYSTATE) skip("keyState tracks held keys", "capabilities().keyState is not true");
+  else await step("keyState tracks held keys", async () => {
     for (const k of ["shift", "control", "alt", "meta"]) {
       assert(core.keyState(k) === false, `${k} should start released`);
       core.key(k, true);
@@ -345,7 +393,8 @@ function cleanup() {
   });
 
   // ── clipboard ──
-  await step("clipboard set/get round-trip (+ change count)", async () => {
+  if (!HAS_CLIPBOARD) skip("clipboard set/get round-trip (+ change count)", "capabilities().clipboard is not true");
+  else await step("clipboard set/get round-trip (+ change count)", async () => {
     const c0 = core.clipboardChangeCount();
     const text = `kh clip ✓ é 日本 ${Date.now()}`;
     core.clipboardSetText(text);
@@ -355,7 +404,7 @@ function cleanup() {
     assert(core.clipboardGetText() === "second", "second set");
   });
 
-  if (WL && hasCmd("wl-copy")) {
+  if ((WL || (PORTAL && HAS_CLIPBOARD)) && hasCmd("wl-copy")) {
     await step("clipboard is visible to other Wayland clients (wl-paste)", async () => {
       const text = `from-core ✓ ${Date.now()}\nline2`;
       core.clipboardSetText(text);
@@ -393,7 +442,8 @@ function cleanup() {
     });
   }
 
-  await step("clipboard text round-trips through typeText", async () => {
+  if (!HAS_CLIPBOARD) skip("clipboard text round-trips through typeText", "capabilities().clipboard is not true");
+  else await step("clipboard text round-trips through typeText", async () => {
     core.clipboardSetText("pasted-ok");
     // the keyState step typed a bare "a" into the shell line; clear it (Ctrl+U)
     core.hotkey(["control", "u"]);
@@ -406,7 +456,8 @@ function cleanup() {
     core.beep();
   });
 
-  await step("listWindows: ordering, ids, bounds", async () => {
+  if (!HAS_WINDOWS) skip("listWindows: ordering, ids, bounds", "capabilities().windows is false");
+  else await step("listWindows: ordering, ids, bounds", async () => {
     const wins = core.listWindows();
     const t = wins.find((w) => w.title === "khtype");
     const r = wins.find((w) => w.title === "khred");
@@ -425,13 +476,14 @@ function cleanup() {
   const w = Math.max(...results.map((r) => r.name.length));
   console.log(`\nLinux e2e results (backend: ${backend}, DISPLAY=${process.env.DISPLAY || ""} WAYLAND_DISPLAY=${process.env.WAYLAND_DISPLAY || ""})`);
   for (const r of results) {
-    console.log(`${r.ok ? "PASS" : "FAIL"}  ${r.name.padEnd(w)}  ${String(r.ms).padStart(5)}ms${r.ok ? "" : "  " + r.err}`);
+    console.log(`${r.skipped ? "SKIP" : r.ok ? "PASS" : "FAIL"}  ${r.name.padEnd(w)}  ${String(r.ms).padStart(5)}ms${r.skipped ? "  " + r.why : r.ok ? "" : "  " + r.err}`);
   }
   const failed = results.filter((r) => !r.ok).length;
-  console.log(`\n${results.length - failed}/${results.length} passed`);
+  const skipped = results.filter((r) => r.skipped).length;
+  console.log(`\n${results.length - failed - skipped}/${results.length - skipped} passed${skipped ? ` (${skipped} skipped: unsupported per capabilities())` : ""}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
     const md = [`### Linux e2e (${backend})`, "", "| step | result | ms | detail |", "|---|---|---|---|"]
-      .concat(results.map((r) => `| ${r.name} | ${r.ok ? "PASS" : "FAIL"} | ${r.ms} | ${r.ok ? "" : String(r.err).replace(/\|/g, "\\|").replace(/\n/g, " ")} |`))
+      .concat(results.map((r) => `| ${r.name} | ${r.skipped ? "SKIP" : r.ok ? "PASS" : "FAIL"} | ${r.ms} | ${r.skipped ? r.why : r.ok ? "" : String(r.err).replace(/\|/g, "\\|").replace(/\n/g, " ")} |`))
       .join("\n");
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + "\n");
   }
