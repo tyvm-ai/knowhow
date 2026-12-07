@@ -1,0 +1,230 @@
+name: computer-native
+
+# Manual cross-platform verification (and optional CI builds) for
+# @tyvm/knowhow-computer-core and @tyvm/knowhow-computer-host.
+#   gh workflow run computer-native.yml            # all jobs
+#   gh workflow run computer-native.yml -f build_artifacts=false
+# Reusable from a release workflow via `uses: ./.github/workflows/computer-native.yml`.
+on:
+  workflow_dispatch:
+    inputs:
+      build_artifacts:
+        description: "Also build every platform's .node/host binaries + manifest and upload them"
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      build_artifacts:
+        description: "Also build every platform's .node/host binaries + manifest and upload them"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CORE: packages/knowhow-computer-core
+  HOST: packages/knowhow-computer-host
+
+jobs:
+  linux-x11:
+    name: linux-x11 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Run X11 e2e (Xvfb + WM, no docker)
+        run: ${{ env.CORE }}/test/linux/x11/run.sh --no-docker
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### linux-x11 (${{ matrix.os }})"
+            echo "- result: \`${{ job.status }}\`"
+            echo "- script: \`$CORE/test/linux/x11/run.sh --no-docker\`"
+            echo "- uname: \`$(uname -srm)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload logs / screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x11-${{ matrix.os }}
+          if-no-files-found: ignore
+          path: |
+            ${{ env.CORE }}/test/linux/**/artifacts/**
+            ${{ env.CORE }}/test/linux/**/*.png
+            ${{ env.CORE }}/test/linux/**/*.log
+            /tmp/knowhow-e2e*/**
+
+  linux-wayland:
+    name: linux-wayland (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Run Wayland e2e (headless sway, no docker)
+        run: ${{ env.CORE }}/test/linux/wayland/run.sh --no-docker
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### linux-wayland (ubuntu-latest)"
+            echo "- result: \`${{ job.status }}\`"
+            echo "- script: \`$CORE/test/linux/wayland/run.sh --no-docker\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload logs / screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-wayland
+          if-no-files-found: ignore
+          path: |
+            ${{ env.CORE }}/test/linux/**/artifacts/**
+            ${{ env.CORE }}/test/linux/**/*.png
+            ${{ env.CORE }}/test/linux/**/*.log
+            /tmp/knowhow-e2e*/**
+
+  windows:
+    name: windows (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build core (napi)
+        working-directory: ${{ env.CORE }}
+        run: |
+          npm install --no-audit --no-fund --no-package-lock
+          npx napi build --platform --release
+      - name: Smoke test
+        working-directory: ${{ env.CORE }}
+        run: node test/smoke.js
+      - name: Windows e2e (notepad, clipboard, screenshot, mouse, keyState)
+        working-directory: ${{ env.CORE }}
+        run: node test/windows/e2e.js
+      - name: Build host
+        working-directory: ${{ env.HOST }}
+        run: cargo build --release
+      - name: Host tests
+        working-directory: ${{ env.HOST }}
+        run: cargo test
+      - name: Host --help
+        working-directory: ${{ env.HOST }}
+        run: ./target/release/knowhow-computer-host.exe --help
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### windows (windows-latest)"
+            echo "- result: \`${{ job.status }}\`"
+            echo "- steps: napi build, smoke, windows/e2e (table above in the e2e step summary), host build + cargo test + --help"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  macos:
+    name: macos (macos-14)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build core (napi)
+        working-directory: ${{ env.CORE }}
+        run: |
+          npm install --no-audit --no-fund --no-package-lock
+          npx napi build --platform --release
+      - name: Smoke test (capture/input may be permission-denied on runners)
+        working-directory: ${{ env.CORE }}
+        run: node test/smoke.js
+      - name: Host tests
+        working-directory: ${{ env.HOST }}
+        run: cargo test
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### macos (macos-14)"
+            echo "- result: \`${{ job.status }}\`"
+            echo "- steps: napi build, smoke (permission-tolerant), host cargo test"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Optional: produce every platform's binaries + a manifest fragment so CI-built
+  # artifacts can be published instead of local ones.
+  # Fetch with: scripts/fetch-computer-native-artifacts.sh <run-id>
+  build-artifacts:
+    name: build ${{ matrix.target }}
+    if: ${{ inputs.build_artifacts }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # linux builds run inside rust:1-bookworm (glibc 2.36), same as scripts/build-computer-native.sh
+          - { target: linux-x64, os: ubuntu-latest }
+          - { target: linux-arm64, os: ubuntu-24.04-arm }
+          - { target: darwin-arm64, os: macos-14 }
+          - { target: darwin-x64, os: macos-14 }
+          - { target: win32-x64, os: windows-latest }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Start from an empty manifest (this job only records its own target)
+        shell: bash
+        run: rm -f "$CORE/native-manifest.json" "$HOST/native-manifest.json"
+      - name: Build linux (docker rust:1-bookworm)
+        if: ${{ startsWith(matrix.target, 'linux-') }}
+        run: scripts/build-computer-native.sh ${{ matrix.target }}
+      - name: Build darwin (native cargo)
+        if: ${{ startsWith(matrix.target, 'darwin-') }}
+        run: |
+          npm install --no-audit --no-fund --no-package-lock --prefix "$CORE"
+          export PATH="$PWD/$CORE/node_modules/.bin:$PATH"
+          scripts/build-computer-native.sh ${{ matrix.target }}
+      - name: Build win32 (native MSVC)
+        if: ${{ matrix.target == 'win32-x64' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd "$CORE" && npm install --no-audit --no-fund --no-package-lock && npx napi build --platform --release)
+          (cd "$HOST" && cargo build --release)
+          mkdir -p "$HOST/bin/win32-x64"
+          cp "$HOST/target/release/knowhow-computer-host.exe" "$HOST/bin/win32-x64/"
+          node scripts/check-computer-native.mjs record core win32-x64
+          node scripts/check-computer-native.mjs record host win32-x64
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### build ${{ matrix.target }} (${{ matrix.os }}): \`${{ job.status }}\`"
+            echo '```json'
+            cat "$CORE/native-manifest.json" 2>/dev/null || echo "(no core manifest)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: computer-native-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            ${{ env.CORE }}/*.node
+            ${{ env.CORE }}/native-manifest.json
+            ${{ env.HOST }}/bin/${{ matrix.target }}/*
+            ${{ env.HOST }}/native-manifest.json
