@@ -236,6 +236,25 @@ export type Assistant = {
   instructions: string;
   model?: string;
   provider?: keyof typeof Providers;
+  /**
+   * Agent runtime. Default "knowhow" (Knowhow's own loop). "claude-code" runs
+   * the Claude Code CLI (`claude -p`) with the user's own login instead.
+   */
+  runtime?: "knowhow" | "claude-code";
+  /** claude-code: "subscription" (default, uses `claude auth login`) | "api-key" | "inherit" */
+  auth?: "subscription" | "api-key" | "inherit";
+  /** claude-code: --permission-mode (default bypassPermissions) */
+  permissionMode?: string;
+  /** claude-code: expose Knowhow MCP servers via `knowhow mcp serve` (default true) */
+  knowhowMcp?:
+    | boolean
+    | { tools?: string[]; servers?: string[]; includeKnowhowTools?: boolean };
+  /** claude-code: extra raw Claude Code `mcpServers` entries */
+  mcpServers?: Record<string, any>;
+  /** claude-code: ignore the user's own ~/.claude MCP servers */
+  strictMcpConfig?: boolean;
+  /** claude-code: extra CLI args */
+  extraArgs?: string[];
 };
 
 export type McpConfig = {

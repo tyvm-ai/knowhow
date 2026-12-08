@@ -5,6 +5,7 @@ import { ToolsService } from "./Tools";
 import { ConfigAgent } from "../agents/configurable/ConfigAgent";
 import { TraceAll } from "../util/Trace";
 import { AgentContext } from "../agents/base/base";
+import { createExternalAgent } from "../agents/external";
 import { applyDefaultMessageProcessors } from "../processors/defaultProcessors";
 import {
   BaseInteractiveAgentHandle,
@@ -110,7 +111,12 @@ export class AgentService {
     const agents = config.agents || [];
 
     for (const agent of agents) {
-      this.registerAgent(new ConfigAgent(agent, context));
+      const external = createExternalAgent(agent);
+      if (external) {
+        this.registerAgent(external);
+      } else {
+        this.registerAgent(new ConfigAgent(agent, context));
+      }
     }
   }
 

@@ -5,6 +5,7 @@ import { includedTools } from "../agents/tools/list";
 import * as allTools from "../agents/tools";
 import { LazyToolsService, services, MinimalToolsService, TracingService } from "../services";
 import { agents } from "../agents";
+import { defaultClaudeCodeAgent } from "../agents/external";
 import { ModulesService } from "../services/modules";
 import { getConfig, getConfigSync } from "../config";
 import { authenticateWithKey } from "../auth/keyAuth";
@@ -72,6 +73,9 @@ export async function setupServices() {
   Agents.registerAgent(Patcher);
   Agents.registerAgent(Developer);
   Agents.registerAgent(Setup);
+  // External runtime: Claude Code CLI with the user's own login (see agents/external).
+  // Config agents with the same name (agents[].runtime = "claude-code") override it.
+  Agents.registerAgent(defaultClaudeCodeAgent());
   Agents.loadAgentsFromConfig(agentContext);
 
   Tools.defineTools(includedTools, allTools);

@@ -146,6 +146,38 @@ export const logger = {
   },
 
   /**
+   * Route all console + logger output to stderr and divert stray
+   * process.stdout.write calls there too. For commands whose stdout is a
+   * protocol channel (e.g. `knowhow mcp serve` speaking MCP over stdio).
+   * Returns a writer bound to the real stdout for the protocol itself.
+   */
+  redirectStdoutToStderr(): { write: (chunk: any, ...rest: any[]) => boolean } {
+    const g = globalThis as any;
+    if (g.__knowhowRealStdoutWrite) {
+      return { write: g.__knowhowRealStdoutWrite };
+    }
+    const realWrite = process.stdout.write.bind(process.stdout);
+    g.__knowhowRealStdoutWrite = realWrite;
+    const toErr = console.error.bind(console);
+    _originalConsole.log = toErr;
+    _originalConsole.info = toErr;
+    _originalConsole.warn = toErr;
+    if (!consoleOverloadInstalled) {
+      console.log = toErr;
+      console.info = toErr;
+      console.warn = toErr;
+    }
+    (process.stdout as any).write = (chunk: any, ...rest: any[]) =>
+      (process.stderr.write as any)(chunk, ...rest);
+    return { write: realWrite };
+  },
+
+  /** The real stdout writer if redirectStdoutToStderr() is active. */
+  realStdoutWrite(): ((chunk: any, ...rest: any[]) => boolean) | undefined {
+    return (globalThis as any).__knowhowRealStdoutWrite;
+  },
+
+  /**
    * Install console overload. After this call, console.log/warn/error/info
    * all route through our closure (respecting silence mode).
    * Safe to call multiple times — only installs once.

@@ -90,6 +90,13 @@ process.on("unhandledRejection", (reason: unknown) => {
 async function main() {
   const program = new Command();
 
+  // `knowhow mcp serve` speaks MCP on stdout: every log line must go to stderr,
+  // starting before any module/config loading can print.
+  const earlyArgs = process.argv.slice(2);
+  if (earlyArgs[0] === "mcp" && earlyArgs[1] === "serve") {
+    logger.redirectStdoutToStderr();
+  }
+
   // Install console overload early so ALL output (including third-party modules)
   // goes through our logger closure — respects silence() for clean-stdout commands.
   logger.installConsoleOverload();

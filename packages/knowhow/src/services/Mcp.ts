@@ -235,7 +235,20 @@ export class McpService {
     }
 
     this.config = mcpServers;
-    this.transports = await Promise.all(mcpServers.map((mcp) => this.createTransport(mcp)));
+    // Per-server: one misconfigured server (bad token file, ...) must not take
+    // down every other MCP. A failed transport stays undefined, so connect()
+    // fails for that server only and it is reported as not connected.
+    this.transports = await Promise.all(
+      mcpServers.map((mcp) =>
+        this.createTransport(mcp).catch((error) => {
+          console.error(
+            `Failed to prepare MCP server '${mcp.name}':`,
+            error?.message || error
+          );
+          return undefined as unknown as Transport;
+        })
+      )
+    );
     this.clients = this.transports.map(() => new Client(knowhowMcpClient, knowhowConfig));
 
     return this.clients;

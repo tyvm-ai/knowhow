@@ -252,6 +252,91 @@ async function callServerTool(name: string, tool: string, rawArgs: string | unde
 // Main command registrar
 // ──────────────────────────────────────────────────────────────────────────────
 
+// ──────────────────────────────────────────────────────────────────────────────
+// mcp serve: stdio MCP bridge for external agent runtimes (Claude Code, ...)
+// ──────────────────────────────────────────────────────────────────────────────
+
+async function serveMcp(opts: {
+  tools?: string;
+  servers?: string;
+  knowhowTools?: boolean;
+  list?: boolean;
+}) {
+  // stdout is the MCP channel: make sure nothing else is printed there
+  // (cli.ts already does this before loading anything; this is a safety net).
+  const { logger } = await import("../logger");
+  const out = logger.redirectStdoutToStderr();
+
+  const { setupServices } = await import("./services");
+  const { McpServerService } = await import("../services/McpServer");
+  const { selectBridgeTools, splitList } = await import("../services/mcpServeSelection");
+  const { PassThrough } = await import("stream");
+  const { version } = require("../../package.json");
+
+  const { services } = await import("../services");
+  const { Tools } = await setupServices();
+  const { Mcp } = services();
+
+  // Servers named explicitly with --servers are an explicit opt-in: connect
+  // them on demand even if the auto-connect policy skipped them (same as the
+  // connectMcpServer tool).
+  let requested = splitList(opts.servers);
+  const allServers = requested.includes("*");
+  if (allServers) requested = Mcp.config.map((c) => c.name).filter(Boolean);
+  let added = false;
+  for (const name of requested) {
+    const idx = Mcp.getClientIndex(name);
+    if (idx < 0) {
+      console.error(`[knowhow mcp serve] unknown MCP server '${name}' (not in knowhow.json mcps)`);
+      continue;
+    }
+    if (Mcp.connected[idx]) continue;
+    const r = await Mcp.connectSingle(name);
+    if (r.success) added = true;
+    else console.error(`[knowhow mcp serve] could not connect '${name}': ${r.error}`);
+  }
+  if (added) await Mcp.addTools(Tools);
+
+  const servers = Mcp.config
+    .map((c, i) => ({ prefix: Mcp.getToolPrefix(i), name: c.name, connected: !!Mcp.connected[i] }))
+    .filter((s) => s.name);
+  const selected = selectBridgeTools(Tools.getCatalogTools(), servers, {
+    tools: splitList(opts.tools),
+    servers: allServers ? [] : requested,
+    includeKnowhowTools: !!opts.knowhowTools,
+  });
+
+  for (const s of servers) {
+    console.error(`[knowhow mcp serve] ${s.connected ? "✓" : "✗"} ${s.name}`);
+  }
+  console.error(`[knowhow mcp serve] serving ${selected.length} tools`);
+  if (opts.list) {
+    for (const s of selected) console.error(`  ${s.publicName}  (${s.tool.function.name})`);
+    return;
+  }
+
+  const rename = new Map(selected.map((s) => [s.tool.function.name, s.publicName]));
+  const server = new McpServerService(Tools)
+    .createServer("knowhow", version)
+    .withTools(selected.map((s) => s.tool), {
+      rename: (n) => rename.get(n) || n,
+      allowNoProps: true,
+    });
+
+  // Writable that bypasses the diverted process.stdout.
+  const stdout = new PassThrough();
+  stdout.on("data", (chunk) => out.write(chunk));
+  await server.runStdioServer(process.stdin, stdout);
+
+  // Stay alive until the client closes stdin (bin/knowhow exits after main()).
+  await new Promise<void>((resolve) => {
+    process.stdin.on("end", resolve);
+    process.stdin.on("close", resolve);
+  });
+  await Mcp.closeAll().catch(() => undefined);
+  process.exit(0);
+}
+
 export function addMcpCommands(program: Command): void {
   const mcp = program
     .command("mcp")
@@ -339,6 +424,28 @@ export function addMcpCommands(program: Command): void {
       } else {
         await getLocalMcp(name);
       }
+    });
+
+  // ── mcp serve ──────────────────────────────────────────────────────────────
+  mcp
+    .command("serve")
+    .description(
+      "Serve Knowhow's MCP servers (and optionally its own tools) as ONE stdio MCP server. " +
+        "Used to give Claude Code / other agent CLIs your knowhow.json MCPs: " +
+        `claude --mcp-config '{"mcpServers":{"knowhow":{"command":"knowhow","args":["mcp","serve"]}}}'`
+    )
+    .option("--tools <globs>", "Comma-separated globs on tool names (e.g. 'browser_*,grafana*')")
+    .option("--servers <names>", "Comma-separated MCP server names from knowhow.json to expose ('*' = all). Named servers are connected even if auto-connect skipped them")
+    .option("--knowhow-tools", "Also expose Knowhow's built-in tools (kh_*, agentCall, ...)")
+    .option("--list", "Print the tools that would be served (to stderr) and exit")
+    .action(async (opts: any) => {
+      try {
+        await serveMcp(opts);
+      } catch (err: any) {
+        console.error(`✗ knowhow mcp serve: ${err?.stack || err?.message || err}`);
+        process.exit(1);
+      }
+      if (opts.list) process.exit(0);
     });
 
   // ── mcp tools ──────────────────────────────────────────────────────────────

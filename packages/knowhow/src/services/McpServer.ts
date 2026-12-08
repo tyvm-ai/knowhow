@@ -6,6 +6,7 @@ import { Tool, ToolProp } from "../clients/types";
 import { ToolsService } from "./Tools";
 import { MCPWebSocketTransport } from "./McpWebsocketTransport";
 import { WebSocket } from "ws";
+import type { Readable, Writable } from "stream";
 import { TraceAll } from "../util/Trace";
 
 export type McpServerConfig = { name: string; version: string };
@@ -60,35 +61,49 @@ export class McpServerService {
     return z.object(schema);
   }
 
-  withTools(tools: Tool[]) {
+  /**
+   * Register tools on the MCP server. `opts.rename` exposes a tool under a
+   * different public name (the call still goes to the original function);
+   * `opts.allowNoProps` registers parameterless tools with an empty schema
+   * instead of skipping them.
+   */
+  withTools(
+    tools: Tool[],
+    opts: { rename?: (name: string) => string; allowNoProps?: boolean } = {}
+  ) {
     for (const tool of tools) {
-      const props = tool.function.parameters.properties;
-      const required = tool.function.parameters.required;
+      const props =
+        tool.function.parameters?.properties ||
+        (opts.allowNoProps ? {} : undefined);
+      const required = tool.function.parameters?.required;
+      const publicName = opts.rename
+        ? opts.rename(tool.function.name)
+        : tool.function.name;
 
       if (!props) {
         console.warn(`Tool ${tool.function.name} has no properties`);
         continue;
       }
 
-      if (this.registeredTools.has(tool.function.name)) {
-        console.log(`Tool ${tool.function.name} already registered`);
+      if (this.registeredTools.has(publicName)) {
+        console.log(`Tool ${publicName} already registered`);
         continue;
       }
 
-      console.log(`Registering tool ${tool.function.name}`);
-      this.registeredTools.add(tool.function.name);
+      console.log(`Registering tool ${publicName}`);
+      this.registeredTools.add(publicName);
 
       const shape = this.toZodSchema(props, required).shape;
 
       this.server.tool(
-        tool.function.name,
+        publicName,
         tool.function.description,
         shape,
         async (args, extra) => {
           const fn = this.toolsService.getFunction(tool.function.name);
 
           let response = "" as string | any;
-          if (tool.function.parameters.positional) {
+          if (tool.function.parameters?.positional) {
             response = await fn(...Object.values(args));
           } else {
             response = await fn(args);
@@ -141,8 +156,12 @@ export class McpServerService {
     }
   }
 
-  async runStdioServer() {
-    const transport = new StdioServerTransport();
+  /**
+   * Serve over stdio. Pass explicit streams when process.stdout has been
+   * diverted (e.g. logs redirected to stderr in `knowhow mcp serve`).
+   */
+  async runStdioServer(stdin?: Readable, stdout?: Writable) {
+    const transport = new StdioServerTransport(stdin, stdout);
     await this.server.connect(transport);
     console.error(`MCP Server running on stdio`);
   }
