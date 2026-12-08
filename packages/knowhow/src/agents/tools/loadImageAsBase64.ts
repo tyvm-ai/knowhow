@@ -1,6 +1,10 @@
 import fs from "fs";
 import path from "path";
 import { Tool } from "../../clients/types";
+import {
+  describeImageRepair,
+  inspectImageBuffer,
+} from "../../utils/imageValidation";
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
@@ -15,26 +19,6 @@ const MIME_TYPES: Record<string, string> = {
   avif: "image/avif",
   ico: "image/x-icon",
 };
-
-function detectMimeType(buffer: Buffer, fallback: string): string {
-  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-    return "image/jpeg";
-  }
-  if (buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
-    return "image/png";
-  }
-  if (buffer.length >= 4 && buffer.subarray(0, 4).toString("ascii") === "GIF8") {
-    return "image/gif";
-  }
-  if (
-    buffer.length >= 12 &&
-    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
-    buffer.subarray(8, 12).toString("ascii") === "WEBP"
-  ) {
-    return "image/webp";
-  }
-  return fallback;
-}
 
 /** Load a reasonably sized image from the worker filesystem for UI/AI preview. */
 export async function loadImageAsBase64(
@@ -54,14 +38,25 @@ export async function loadImageAsBase64(
     throw new Error(`Unsupported image format: ${extension || "unknown"}`);
   }
 
-  const image = await fs.promises.readFile(filePath);
-  const mimeType = detectMimeType(image, extensionMimeType);
+  const raw = await fs.promises.readFile(filePath);
+  // Trust the bytes, not the extension. A file with text in front of the image
+  // (e.g. adb's "[Warning] Multiple displays..." captured by `exec-out
+  // screencap`) is repaired; anything else that isn't an image is an error the
+  // model can read, instead of a payload every AI provider rejects with a 400.
+  const inspection = inspectImageBuffer(raw, {
+    allowSvg: extensionMimeType === "image/svg+xml",
+  });
+  if (inspection.ok === false) {
+    throw new Error(`Not a valid image file: ${filePath}: ${inspection.reason}`);
+  }
+  const note = describeImageRepair(inspection, filePath);
   return JSON.stringify({
     type: "image_url",
     image_url: {
-      url: `data:${mimeType};base64,${image.toString("base64")}`,
+      url: `data:${inspection.mime};base64,${inspection.buffer.toString("base64")}`,
       detail,
     },
+    ...(note ? { note } : {}),
   });
 }
 

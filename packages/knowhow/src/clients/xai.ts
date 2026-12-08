@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { normalizeProviderError } from "./errors";
 import {
   XaiTextPricing, XaiImagePricing, XaiVideoPricing,
   XaiModels, XaiImage2TierPricing, XaiVideo15Models,
@@ -96,7 +97,8 @@ export class GenericXAIClient implements GenericClient {
     });
 
     const reasoningEffort = this.resolveLegacyReasoningEffort(options.reasoning_effort);
-    const response = await this.client.chat.completions.create({
+    const response = await this.client.chat.completions
+      .create({
       model: options.model,
       messages: xaiMessages,
       max_tokens: options.max_tokens,
@@ -111,7 +113,10 @@ export class GenericXAIClient implements GenericClient {
     }, {
       // Routes the conversation to the same server so its prompt cache hits.
       ...(options.cache_key && { headers: { "x-grok-conv-id": options.cache_key } }),
-    });
+    })
+      .catch((error) => {
+        throw normalizeProviderError("xai", error);
+      });
 
     // Prefer xAI's billed cost (usage.cost_in_usd_ticks); fall back to the price table.
     const usdCost =
@@ -297,7 +302,13 @@ export class GenericXAIClient implements GenericClient {
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`XAI Responses API error: ${response.status} ${errorText}`);
+      throw normalizeProviderError(
+        "xai",
+        Object.assign(
+          new Error(`XAI Responses API error: ${response.status} ${errorText}`),
+          { status: response.status, body: safeParseJson(errorText) }
+        )
+      );
     }
 
     const data = await response.json();
@@ -913,5 +924,13 @@ export class GenericXAIClient implements GenericClient {
         ? (pricing.long_context_threshold ?? 200_000)
         : contextLimit;
     return { contextLimit, threshold };
+  }
+}
+
+function safeParseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
   }
 }

@@ -1,3 +1,4 @@
+import { normalizeProviderError } from "./errors";
 import {
   GenericClient,
   CompletionOptions,
@@ -78,9 +79,11 @@ export class KnowhowGenericClient implements GenericClient {
   async createChatCompletion(
     options: CompletionOptions
   ): Promise<CompletionResponse> {
-    const response = await this.client.createChatCompletion(
-      await this.prepareToolChanges(options)
-    );
+    const response = await this.client
+      .createChatCompletion(await this.prepareToolChanges(options))
+      .catch((error) => {
+        throw normalizeProviderError("knowhow", error);
+      });
     const data = response.data as any;
     // The proxy uses a JSON keep-alive (whitespace heartbeats, then one JSON
     // body), so failures can arrive as a 200 with an error object or with a
@@ -94,10 +97,18 @@ export class KnowhowGenericClient implements GenericClient {
       );
     }
     if (data.error) {
-      throw new Error(
-        `Knowhow proxy error: ${
-          data.error.details || data.error.message || JSON.stringify(data.error)
-        }`
+      throw normalizeProviderError(
+        "knowhow",
+        Object.assign(
+          new Error(
+            `Knowhow proxy error: ${
+              data.error.details ||
+              data.error.message ||
+              JSON.stringify(data.error)
+            }`
+          ),
+          { status: data.error.status ?? data.error.code }
+        )
       );
     }
     return data;

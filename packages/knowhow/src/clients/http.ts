@@ -4,6 +4,7 @@ import http, {
   RefreshableHeaders,
 } from "../utils/http";
 import { emitResponseMetadata } from "./responseMetadata";
+import { normalizeProviderError } from "./errors";
 import { sanitizeJwt } from "../auth/jwtStore";
 
 import {
@@ -352,7 +353,7 @@ export class HttpClient implements GenericClient {
             headers: error.response.headers,
           });
         }
-        throw error;
+        throw normalizeProviderError("http", error);
       }
       emitResponseMetadata(options, {
         statusCode: response.status,
@@ -431,7 +432,12 @@ export class HttpClient implements GenericClient {
 
     if (!response.ok) {
       const text = await response.text().catch(() => "");
-      throw new Error(`HTTP ${response.status}: ${text}`);
+      throw normalizeProviderError(
+        "http",
+        Object.assign(new Error(`HTTP ${response.status}: ${text}`), {
+          status: response.status,
+        })
+      );
     }
 
     if (!response.body) {
@@ -612,7 +618,7 @@ export class HttpClient implements GenericClient {
             headers: error.response.headers,
           });
         }
-        throw error;
+        throw normalizeProviderError("http", error);
       }
       emitResponseMetadata(options, {
         statusCode: response.status,

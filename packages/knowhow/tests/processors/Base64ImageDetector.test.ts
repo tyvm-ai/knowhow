@@ -1107,3 +1107,98 @@ describe("Base64ImageDetector media type correction", () => {
     expect((msgs[0].content as any[])[0].image_url.url).toBe(url);
   });
 });
+
+describe("Base64ImageDetector corrupted image repair", () => {
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+    "base64"
+  );
+  const ADB = Buffer.from(
+    "[Warning] Multiple displays were found, but no display id was specified! Defaulting to the first display found.\n"
+  );
+  const prefixed = Buffer.concat([ADB, PNG]);
+  const textPng = Buffer.from("this is just text pretending to be a png file, nothing more to see here");
+
+  const run = (messages: any[]) => {
+    const p = new Base64ImageProcessor().createProcessor();
+    p(messages, messages);
+    return messages;
+  };
+  const toolMsg = (parts: any) => ({
+    role: "tool",
+    tool_call_id: "1",
+    content: JSON.stringify(parts),
+  });
+
+  it("repairs a PNG with leading text in a tool result and adds a note", () => {
+    const [msg] = run([
+      toolMsg({ type: "image_url", image_url: { url: `data:image/png;base64,${prefixed.toString("base64")}` } }),
+    ]);
+    const parts = msg.content as any[];
+    const img = parts.find((p) => p.type === "image_url");
+    expect(img.image_url.url).toBe(`data:image/png;base64,${PNG.toString("base64")}`);
+    expect(parts.some((p) => p.type === "text" && /adb/i.test(p.text))).toBe(true);
+  });
+
+  it("replaces an unrecoverable tool image with placeholder text (no raw base64 left)", () => {
+    const b64 = textPng.toString("base64");
+    const [msg] = run([
+      toolMsg([
+        { type: "text", text: "screenshot" },
+        { type: "image_url", image_url: { url: `data:image/png;base64,${b64}` } },
+      ]),
+    ]);
+    expect(Array.isArray(msg.content)).toBe(true);
+    const parts = msg.content as any[];
+    expect(parts.every((p) => p.type === "text")).toBe(true);
+    expect(parts.some((p) => p.text.startsWith("[Image removed:"))).toBe(true);
+    expect(JSON.stringify(msg.content)).not.toContain(b64);
+  });
+
+  it("replaces an unrecoverable user image with placeholder text", () => {
+    const [msg] = run([
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "look" },
+          { type: "image_url", image_url: { url: `data:image/png;base64,${textPng.toString("base64")}` } },
+        ],
+      },
+    ]);
+    const parts = msg.content as any[];
+    expect(parts.find((p) => p.type === "image_url")).toBeUndefined();
+    expect(parts.some((p) => p.type === "text" && p.text.startsWith("[Image removed:"))).toBe(true);
+  });
+
+  it("leaves http image URLs untouched", () => {
+    const part = { type: "image_url", image_url: { url: "https://example.com/x.png" } };
+    expect(new Base64ImageProcessor().sanitizeImagePart(part)).toEqual([part]);
+  });
+
+  describe("registered loadImageAsBase64", () => {
+    const prefixedPath = "/tmp/knowhow-test-prefixed.png";
+    const textPath = "/tmp/knowhow-test-text.png";
+    let toolsService: ToolsService;
+    beforeEach(() => {
+      toolsService = new ToolsService();
+      new Base64ImageProcessor().registerTool(toolsService);
+      fs.writeFileSync(prefixedPath, prefixed);
+      fs.writeFileSync(textPath, textPng);
+    });
+    afterEach(() => {
+      for (const f of [prefixedPath, textPath]) if (fs.existsSync(f)) fs.unlinkSync(f);
+    });
+
+    it("strips leading junk and adds a note", async () => {
+      const parsed = JSON.parse(await toolsService.getFunction("loadImageAsBase64")(prefixedPath));
+      expect(parsed.image_url.url).toBe(`data:image/png;base64,${PNG.toString("base64")}`);
+      expect(parsed.note).toMatch(/non-image data/);
+    });
+
+    it("rejects a text file named .png", async () => {
+      await expect(toolsService.getFunction("loadImageAsBase64")(textPath)).rejects.toThrow(
+        /Not a valid image/
+      );
+    });
+  });
+});

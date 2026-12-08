@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { normalizeProviderError } from "./errors";
 import { getConfigSync } from "../config";
 import { emitResponseMetadata } from "./responseMetadata";
 import { OpenAiTextPricing, getModelInfo } from "./pricing";
@@ -325,7 +326,7 @@ export class GenericOpenAiClient implements GenericClient {
         .withResponse();
     } catch (error) {
       this.emitErrorMetadata(options, error);
-      throw error;
+      throw normalizeProviderError("openai", error);
     }
     const { data: response, response: nativeResponse, request_id } = result;
     emitResponseMetadata(options, {
@@ -414,7 +415,7 @@ export class GenericOpenAiClient implements GenericClient {
         .withResponse();
     } catch (error) {
       this.emitErrorMetadata(options, error);
-      throw error;
+      throw normalizeProviderError("openai", error);
     }
     const { data: stream, response: nativeResponse, request_id } = result;
     emitResponseMetadata(options, {
@@ -714,7 +715,7 @@ export class GenericOpenAiClient implements GenericClient {
         );
         return this.createChatResponse(flat);
       }
-      throw error;
+      throw normalizeProviderError("openai", error);
     }
     const { data: response, response: nativeResponse, request_id } = result;
     emitResponseMetadata(options, {
@@ -974,7 +975,7 @@ export class GenericOpenAiClient implements GenericClient {
         .withResponse();
     } catch (error) {
       this.emitErrorMetadata(options, error);
-      throw error;
+      throw normalizeProviderError("openai", error);
     }
     const {
       data: openAiEmbedding,
@@ -1026,7 +1027,7 @@ export class GenericOpenAiClient implements GenericClient {
         .withResponse();
     } catch (error) {
       this.emitErrorMetadata(options, error);
-      throw error;
+      throw normalizeProviderError("openai", error);
     }
     const { data: response, response: nativeResponse, request_id } = result;
     emitResponseMetadata(options, {
@@ -1083,7 +1084,7 @@ export class GenericOpenAiClient implements GenericClient {
         .withResponse();
     } catch (error) {
       this.emitErrorMetadata(options, error);
-      throw error;
+      throw normalizeProviderError("openai", error);
     }
     const { data: response, response: nativeResponse, request_id } = result;
     emitResponseMetadata(options, {

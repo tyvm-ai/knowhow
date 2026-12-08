@@ -1,4 +1,5 @@
 import { isGoogleCustomVoiceId } from "./customVoices";
+import { normalizeProviderError } from "./errors";
 import {
   GoogleGenAI,
   Part,
@@ -676,7 +677,7 @@ export class GenericGeminiClient implements GenericClient {
         "Error calling Google GenAI generateContent:",
         error.message
       );
-      throw error;
+      throw normalizeProviderError("google", error);
     }
   }
 

@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { normalizeProviderError } from "./errors";
 import { wait } from "../utils";
 import { emitResponseMetadata } from "./responseMetadata";
 import { flattenToolChanges } from "./toolChanges";
@@ -906,7 +907,7 @@ export class GenericAnthropicClient implements GenericClient {
         return this.createChatCompletion(options);
       } else {
         console.error("Error in createChatCompletion", err);
-        throw err;
+        throw normalizeProviderError("anthropic", err);
       }
     }
   }

@@ -3,6 +3,13 @@ import * as path from "path";
 import { Message } from "../clients/types";
 import { MessageProcessorFunction } from "../services/MessageProcessor";
 import { ToolsService } from "../services";
+import {
+  describeImageRepair,
+  inspectImageBuffer,
+  inspectImageDataUrl,
+  invalidImagePlaceholder,
+  IMAGE_REMOVED_PREFIX,
+} from "../utils/imageValidation";
 
 interface ImageContent {
   type: "image_url";
@@ -90,6 +97,33 @@ export class Base64ImageProcessor {
 
   constructor(toolsService?: ToolsService) {
     this.registerTool(toolsService);
+  }
+
+  /**
+   * Validate an image_url part before it reaches a provider. Data URLs whose
+   * bytes are not a real PNG/JPEG/GIF/WebP are repaired when the image can be
+   * recovered (e.g. text in front of the PNG, wrong mime label) and otherwise
+   * replaced with a text part explaining why, so one bad image can't make every
+   * later request fail with a 400. Non-data URLs (http/https) pass through.
+   */
+  sanitizeImagePart(part: any): any[] {
+    if (!part || part.type !== "image_url" || typeof part.image_url?.url !== "string") {
+      return [part];
+    }
+    const note = typeof part.note === "string" ? part.note : undefined;
+    const { note: _ignored, ...cleanPart } = part;
+    const result = inspectImageDataUrl(part.image_url.url);
+    if (result.ok === "not-data-url") {
+      return note ? [cleanPart, { type: "text", text: note }] : [cleanPart];
+    }
+    if (result.ok === false) {
+      return [{ type: "text", text: invalidImagePlaceholder(result.reason) }];
+    }
+    const image = result.changed
+      ? { ...cleanPart, image_url: { ...cleanPart.image_url, url: result.url } }
+      : cleanPart;
+    const notes = [note, result.note].filter(Boolean) as string[];
+    return [image, ...notes.map((text) => ({ type: "text", text }))];
   }
 
   private isBase64Image(text: string): {
@@ -186,13 +220,7 @@ export class Base64ImageProcessor {
           (item as any).type === "image_url" &&
           typeof (item as any).image_url?.url === "string"
         ) {
-          const img = item as ImageContent;
-          const fixed = correctImageDataUrl(img.image_url.url);
-          newContent.push(
-            fixed === img.image_url.url
-              ? img
-              : { ...img, image_url: { ...img.image_url, url: fixed } }
-          );
+          newContent.push(...this.sanitizeImagePart(item));
         } else {
           newContent.push(item as TextContent | ImageContent);
         }
@@ -373,21 +401,15 @@ export class Base64ImageProcessor {
           ? p.mimeType
           : "image/png";
         const url = p.data.startsWith("data:")
-          ? correctImageDataUrl(p.data)
+          ? p.data
           : `data:${mimeType};base64,${p.data}`;
         return {
           type: "image_url",
           image_url: { url, detail: this.imageDetail },
         };
       }
-      if (p && p.type === "image_url" && typeof p.image_url?.url === "string") {
-        const fixed = correctImageDataUrl(p.image_url.url);
-        if (fixed !== p.image_url.url) {
-          return { ...p, image_url: { ...p.image_url, url: fixed } };
-        }
-      }
       return p;
-    });
+    }).flatMap((p) => this.sanitizeImagePart(p));
   }
 
   private processToolMessageContent(message: Message): void {
@@ -427,7 +449,15 @@ export class Base64ImageProcessor {
         // Only rewrite content containing valid provider-ready images. If an
         // image URL was compressed or is malformed, preserve the JSON as text so
         // the agent can inspect/expand it instead of failing the next API call.
-        if (!hasInvalidImagePart && candidates.some(isImagePart)) {
+        // A removed (unrecoverable) image also rewrites the content so the raw
+        // base64 never reaches the model as text.
+        const hasRemovedImage = candidates.some(
+          (p: any) => isTextPart(p) && p.text.startsWith(IMAGE_REMOVED_PREFIX)
+        );
+        if (
+          !hasInvalidImagePart &&
+          (candidates.some(isImagePart) || hasRemovedImage)
+        ) {
           message.content = candidates.filter(
             (p) => isImagePart(p) || isTextPart(p)
           );
@@ -582,36 +612,20 @@ export class Base64ImageProcessor {
         );
       }
 
-      // Read the file as base64
-      const imageBuffer = fs.readFileSync(filePath);
-
-      // Detect actual MIME type from magic bytes (overrides extension-based detection)
-      // This handles cases where a file is saved with the wrong extension (e.g. JPEG saved as .png)
-      let detectedMimeType = mimeType;
-      if (imageBuffer.length >= 4) {
-        // JPEG: starts with FF D8 FF
-        if (imageBuffer[0] === 0xff && imageBuffer[1] === 0xd8 && imageBuffer[2] === 0xff) {
-          detectedMimeType = "image/jpeg";
-        }
-        // PNG: starts with 89 50 4E 47 0D 0A 1A 0A
-        else if (imageBuffer[0] === 0x89 && imageBuffer[1] === 0x50 && imageBuffer[2] === 0x4e && imageBuffer[3] === 0x47) {
-          detectedMimeType = "image/png";
-        }
-        // GIF: starts with 47 49 46 38 (GIF8)
-        else if (imageBuffer[0] === 0x47 && imageBuffer[1] === 0x49 && imageBuffer[2] === 0x46 && imageBuffer[3] === 0x38) {
-          detectedMimeType = "image/gif";
-        }
-        // WebP: starts with 52 49 46 46 (RIFF) ... 57 45 42 50 (WEBP) at offset 8
-        else if (imageBuffer.length >= 12 && imageBuffer[0] === 0x52 && imageBuffer[1] === 0x49 && imageBuffer[2] === 0x46 && imageBuffer[3] === 0x46 &&
-                 imageBuffer[8] === 0x57 && imageBuffer[9] === 0x45 && imageBuffer[10] === 0x42 && imageBuffer[11] === 0x50) {
-          detectedMimeType = "image/webp";
-        }
+      // Read the file and trust its bytes over the extension. Leading junk
+      // (e.g. adb's multi-display warning captured by `exec-out screencap`)
+      // is stripped; non-images fail here instead of 400ing the provider.
+      const inspection = inspectImageBuffer(fs.readFileSync(filePath));
+      if (inspection.ok === false) {
+        throw new Error(`Not a valid image file: ${inspection.reason}`);
       }
-
-      const base64Data = imageBuffer.toString("base64");
-
-      // Create data URL using the actual detected MIME type
-      const dataUrl = `data:${detectedMimeType};base64,${base64Data}`;
+      if (!this.supportedFormats.includes(inspection.kind)) {
+        throw new Error(
+          `Image data is ${inspection.kind}, which is not in supported formats: ${this.supportedFormats.join(", ")}`
+        );
+      }
+      const note = describeImageRepair(inspection, filePath);
+      const dataUrl = `data:${inspection.mime};base64,${inspection.buffer.toString("base64")}`;
 
       // Return in a format that indicates this is an image
       // The Base64ImageDetector will convert this to proper image content
@@ -621,6 +635,7 @@ export class Base64ImageProcessor {
           url: dataUrl,
           detail: detail || this.imageDetail,
         },
+        ...(note ? { note } : {}),
       });
     } catch (error) {
       throw new Error(`Failed to load image: ${error.message}`);

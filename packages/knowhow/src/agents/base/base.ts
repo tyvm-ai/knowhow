@@ -52,6 +52,11 @@ import {
 import type { ResolvedModelInfo } from "../../clients/pricing/modelInfo";
 import { Marked } from "../../utils";
 import { TraceAll } from "../../util/Trace";
+import {
+  invalidImagePlaceholder,
+  stripImagesFromMessages,
+} from "../../utils/imageValidation";
+import { isProviderError } from "../../clients/errors";
 
 /**
  * True when a completion failed only because the model spent its whole output
@@ -545,6 +550,7 @@ export abstract class BaseAgent implements IAgent {
     this.threadRequestCount = 0;
     this.status = this.eventTypes.inProgress;
     this.turnCount = 0;
+    this.imageErrorRecoveries = 0;
     this.lastAssistantContent = null;
     this.startTimeMs = Date.now();
     this.currentTaskId = taskId || this.startTimeMs.toString();
@@ -1026,6 +1032,41 @@ export abstract class BaseAgent implements IAgent {
     );
 
     return response;
+  }
+
+  /** Consecutive image-error recoveries; reset after a successful completion. */
+  protected imageErrorRecoveries = 0;
+
+  /**
+   * Recover from a provider rejecting an image in the request. Clients
+   * normalize each provider's wording (Anthropic "Could not process image",
+   * OpenAI "unsupported image", Gemini "Unable to process input image", xAI
+   * "does not contain a valid ... image") into a ProviderError with
+   * kind "invalid_image" (see clients/errors.ts), so no string matching here.
+   * Retrying unchanged would fail forever because the image is persisted in
+   * the thread, so replace it with a text note the model can act on:
+   *   attempt 1: the newest message that contains images (the usual culprit)
+   *   attempt 2: every image in the thread
+   * Returns the repaired messages to retry with, or undefined if the error is
+   * not an image error or recovery is exhausted. Subclasses may override.
+   */
+  handleImageError(error: unknown, messages: Message[]): Message[] | undefined {
+    if (!isProviderError(error, "invalid_image") || !messages?.length) {
+      return undefined;
+    }
+    if (this.imageErrorRecoveries >= 2) return undefined;
+    const newestOnly = this.imageErrorRecoveries === 0;
+    const placeholder = invalidImagePlaceholder(
+      `the ${error.provider || this.getProvider() || "AI"} provider rejected it (${error.providerMessage})`
+    );
+    const result = stripImagesFromMessages(messages, placeholder, { newestOnly });
+    if (!result.changed) return undefined;
+    this.imageErrorRecoveries++;
+    this.log(
+      `Provider rejected an image; replaced images in ${result.changed} message(s) with a note and retrying`,
+      "warn"
+    );
+    return result.messages;
   }
 
   startNewThread(messages: Message[]) {
@@ -1543,6 +1584,7 @@ export abstract class BaseAgent implements IAgent {
       }
 
       this.log("agent response cost: " + response?.usd_cost);
+      this.imageErrorRecoveries = 0;
 
       // Typically, there's only one choice in the array, but you could have many
       // If you set `n` to more than 1, you will get multiple choices
@@ -1806,6 +1848,14 @@ export abstract class BaseAgent implements IAgent {
       this.updateCurrentThread(messages);
       return this.call(userInput, messages);
     } catch (e) {
+      // An image the provider can't read is persisted in the thread, so a
+      // plain retry fails identically. Swap it for a note and keep going.
+      const threadMessages = this.threads[this.currentThread] || _messages;
+      const repaired = this.handleImageError(e, threadMessages);
+      if (repaired) {
+        this.updateCurrentThread(repaired);
+        return this.call(userInput, repaired, retryCount);
+      }
       if (e.toString().includes("429")) {
         this.setNotHealthy();
         return this.call(userInput, _messages, retryCount);
