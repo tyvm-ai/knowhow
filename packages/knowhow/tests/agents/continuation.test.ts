@@ -1,6 +1,9 @@
 import {
   shouldNagForRequiredTool,
   buildRequiredToolNag,
+  isFinalAnswerReuse,
+  resolveFinalAnswerReuse,
+  messageText,
 } from "../../src/agents/base/continuation";
 
 describe("shouldNagForRequiredTool", () => {
@@ -43,5 +46,64 @@ describe("shouldNagForRequiredTool", () => {
     const text = buildRequiredToolNag(["finalAnswer"], "Task spend: $1");
     expect(text).toContain('["finalAnswer"]');
     expect(text).toContain("Task spend: $1");
+    expect(text).not.toContain("Shortcut");
+  });
+});
+
+describe("finalAnswer reuse sentinel", () => {
+  const call = (args: any, name = "finalAnswer") => ({
+    id: "1",
+    type: "function",
+    function: { name, arguments: args },
+  });
+
+  it("recognises sentinel variants", () => {
+    for (const s of ["final_answer", "finalAnswer", '"final_answer"', "Final Answer", " final_answer. "]) {
+      expect(isFinalAnswerReuse(s)).toBe(true);
+    }
+    expect(isFinalAnswerReuse("final answer is 42")).toBe(false);
+    expect(isFinalAnswerReuse(undefined)).toBe(false);
+  });
+
+  it("substitutes previous content for the sentinel (JSON string args)", () => {
+    const out = resolveFinalAnswerReuse(
+      call(JSON.stringify({ answer: "final_answer" })),
+      "The answer is 42"
+    );
+    expect(JSON.parse(out.function.arguments)).toEqual({ answer: "The answer is 42" });
+  });
+
+  it("handles object and positional args", () => {
+    expect(
+      resolveFinalAnswerReuse(call({ answer: "final_answer" }), "X").function.arguments
+    ).toEqual({ answer: "X" });
+    expect(
+      JSON.parse(resolveFinalAnswerReuse(call('["final_answer"]'), "X").function.arguments)
+    ).toEqual({ answer: "X" });
+    expect(
+      JSON.parse(resolveFinalAnswerReuse(call("final_answer"), "X").function.arguments)
+    ).toEqual({ answer: "X" });
+  });
+
+  it("leaves real answers, other tools and missing content alone", () => {
+    const real = call(JSON.stringify({ answer: "real" }));
+    expect(resolveFinalAnswerReuse(real, "X")).toBe(real);
+    const other = call(JSON.stringify({ answer: "final_answer" }), "execCommand");
+    expect(resolveFinalAnswerReuse(other, "X")).toBe(other);
+    const sentinel = call(JSON.stringify({ answer: "final_answer" }));
+    expect(resolveFinalAnswerReuse(sentinel, null)).toBe(sentinel);
+  });
+
+  it("nag includes shortcut + preview only when there is prior content", () => {
+    const text = buildRequiredToolNag(["finalAnswer"], "s", "Here is the answer");
+    expect(text).toContain('"final_answer"');
+    expect(text).toContain("<PreviousMessage>Here is the answer</PreviousMessage>");
+    expect(buildRequiredToolNag(["replyToParent"], "s", "Here")).not.toContain("Shortcut");
+  });
+
+  it("extracts text from string and part content", () => {
+    expect(messageText({ content: " hi " })).toBe("hi");
+    expect(messageText({ content: [{ type: "text", text: "a" }, { type: "image_url" } as any, { type: "text", text: "b" }] as any })).toBe("ab");
+    expect(messageText(undefined)).toBe("");
   });
 });

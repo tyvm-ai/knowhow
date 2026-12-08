@@ -19,7 +19,12 @@ import {
   stripToolChangeMessages,
 } from "../../clients/toolChanges";
 import { IAgent } from "../interface";
-import { shouldNagForRequiredTool, buildRequiredToolNag } from "./continuation";
+import {
+  shouldNagForRequiredTool,
+  buildRequiredToolNag,
+  resolveFinalAnswerReuse,
+  messageText,
+} from "./continuation";
 import { ToolsService } from "../../services/Tools";
 import {
   mcpToolName,
@@ -141,6 +146,12 @@ export abstract class BaseAgent implements IAgent {
   protected currentModelPreferenceIndex = 0;
   protected easyFinalAnswer = false;
   protected requiredToolNames = ["finalAnswer"];
+  /**
+   * Text of the most recent assistant message with content. finalAnswer
+   * called with the "final_answer" sentinel returns this instead, so the model
+   * need not repeat an answer it already wrote.
+   */
+  protected lastAssistantContent: string | null = null;
   protected maxTurns: number | null = null;
   protected maxSpend: number | null = null;
   protected maxRunTimeMs: number | null = null;
@@ -534,6 +545,7 @@ export abstract class BaseAgent implements IAgent {
     this.threadRequestCount = 0;
     this.status = this.eventTypes.inProgress;
     this.turnCount = 0;
+    this.lastAssistantContent = null;
     this.startTimeMs = Date.now();
     this.currentTaskId = taskId || this.startTimeMs.toString();
 
@@ -1554,7 +1566,20 @@ export abstract class BaseAgent implements IAgent {
 
         this.logMessages([lastMessage]);
 
+        const lastMessageText = messageText(lastMessage);
+        if (!lastMessage.tool_calls?.length && lastMessageText) {
+          // Plain-text turn: candidate answer for finalAnswer("final_answer").
+          this.lastAssistantContent = lastMessageText;
+        }
+
         if (lastMessage.tool_calls) {
+          // Content alongside the tool call takes precedence; otherwise reuse
+          // the most recent plain-text turn.
+          const reuseContent = lastMessageText || this.lastAssistantContent;
+          // Only the turn immediately after a message may reuse it, so a
+          // stale message from before later tool work is never returned.
+          this.lastAssistantContent = lastMessageText || null;
+
           // About to call a tool, process the messages
           // We could add all the tool calls, and do this once
           messages = await this.messageProcessor.processMessages(
@@ -1588,7 +1613,9 @@ export abstract class BaseAgent implements IAgent {
               await this.unpaused();
             }
 
-            const toolMessages = await this.processToolMessages(toolCall);
+            const toolMessages = await this.processToolMessages(
+              resolveFinalAnswerReuse(toolCall, reuseContent)
+            );
             // Add the tool responses to the thread
             messages.push(...(toolMessages as Message[]));
 
@@ -1768,7 +1795,11 @@ export abstract class BaseAgent implements IAgent {
 
         messages.push({
           role: "user",
-          content: buildRequiredToolNag(this.requiredToolNames, statusMessage),
+          content: buildRequiredToolNag(
+            this.requiredToolNames,
+            statusMessage,
+            this.lastAssistantContent
+          ),
         });
       }
 
