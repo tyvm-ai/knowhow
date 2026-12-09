@@ -110,7 +110,12 @@ export abstract class ExternalCliAgent implements IAgent {
   protected abstract stopTransport(): void;
   /** Whether interruptTurn() can currently reach the runtime. */
   protected abstract isTransportLive(): boolean;
-  /** Called when a run completes (after stopTransport); clean temp files etc. */
+  /**
+   * Called when a run completes successfully. Default: stop the transport
+   * (runtimes that can resume a session by id restart on the next call).
+   */
+  protected releaseTransport(): void { this.stopTransport(); }
+  /** Called when a run completes (after releaseTransport); clean temp files etc. */
   protected onRunComplete(): void {}
   /** Called from newTask() to reset subclass state. */
   protected onNewTask(): void {}
@@ -304,7 +309,7 @@ export abstract class ExternalCliAgent implements IAgent {
     this.fail = null;
     if (this.runTimer) clearTimeout(this.runTimer);
     this.runTimer = null;
-    this.stopTransport();
+    this.releaseTransport();
     this.baseCostUsd = this.totalCostUsd;
     this.onRunComplete();
     if (this.status !== EVENT_TYPES.kill) this.status = EVENT_TYPES.done;

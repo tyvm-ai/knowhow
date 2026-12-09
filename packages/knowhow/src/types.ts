@@ -240,11 +240,24 @@ export type Assistant = {
   /**
    * Agent runtime. Default "knowhow" (Knowhow's own loop). "claude-code" runs
    * the Claude Code CLI (`claude -p`) with the user's own login instead.
+   * ACP runtimes run an Agent Client Protocol agent: "codex" (codex-acp),
+   * "claude-code-acp" (claude-agent-acp), "gemini" (gemini --acp), or "acp"
+   * with your own `command`/`args`.
    */
-  runtime?: "knowhow" | "claude-code";
+  runtime?: "knowhow" | "claude-code" | "acp" | "codex" | "claude-code-acp" | "gemini";
+  /** acp runtimes: executable of the ACP agent (overrides the preset) */
+  command?: string;
+  /** acp runtimes: args for `command` */
+  args?: string[];
+  /** acp runtimes: extra env for the agent process */
+  env?: Record<string, string>;
+  /** acp runtimes: session mode to select (session/set_mode), e.g. "full-access" */
+  mode?: string;
+  /** acp runtimes: ACP authenticate methodId to call (default: rely on the CLI's own login) */
+  authMethod?: string;
   /** claude-code: "subscription" (default, uses `claude auth login`) | "api-key" | "inherit" */
   auth?: "subscription" | "api-key" | "inherit";
-  /** claude-code: --permission-mode (default bypassPermissions) */
+  /** claude-code: --permission-mode (default bypassPermissions); acp: "allow" (default) | "allow_always" | "reject" for permission requests */
   permissionMode?: string;
   /** claude-code: expose Knowhow MCP servers via `knowhow mcp serve` (default true) */
   knowhowMcp?:
