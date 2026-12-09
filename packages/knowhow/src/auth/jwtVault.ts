@@ -23,7 +23,7 @@ export class VaultLockedError extends Error {
   }
 }
 
-function secretKeyPart(value: string): string {
+export function secretKeyPart(value: string): string {
   return value.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 }
 
@@ -102,12 +102,45 @@ export function readVaultRefSync(ref: string, what = "login token"): string {
 export async function writeVaultRef(ref: string, value: string): Promise<void> {
   const parsed = parseVaultRef(ref);
   if (!parsed) throw new Error(`Not a vault reference: ${ref}`);
+  await writeVaultEntries(parsed.group, { [parsed.name]: value });
+}
+
+/**
+ * Set (string) or delete (undefined) several entries of one group in a single read-modify-write.
+ * Creates the `knowhow` group on first use, like writeVaultRef.
+ */
+export async function writeVaultEntries(group: string, entries: Record<string, string | undefined>): Promise<void> {
   const vault = getJwtVault();
-  if (parsed.group === KNOWHOW_SECRET_GROUP && !vault.hasGroup(parsed.group)) {
+  if (group === KNOWHOW_SECRET_GROUP && !vault.hasGroup(group)) {
     // First vault use: create the group with the keychain passphrase source (like the user's other groups).
     // Lazy require: sessionUnlock imports this module.
     const { ensureLoginGroup } = require("../services/secrets/sessionUnlock") as typeof import("../services/secrets/sessionUnlock");
     await ensureLoginGroup({ interactive: !!process.stdin.isTTY && !!process.stderr.isTTY });
   }
-  await vault.set(`${parsed.group}/${parsed.name}`, value);
+  const values = await vault.readGroup(group);
+  let changed = false;
+  for (const [name, value] of Object.entries(entries)) {
+    if (value === undefined) {
+      if (name in values) {
+        delete values[name];
+        changed = true;
+      }
+    } else if (values[name] !== value) {
+      values[name] = value;
+      changed = true;
+    }
+  }
+  if (changed || !vault.hasGroup(group)) await vault.writeGroup(group, values);
+}
+
+/** Read entries of one group (unlocking via the passphrase source / prompt if needed). {} when the group is missing. */
+export async function readVaultGroup(group: string, what = "secret"): Promise<Record<string, string>> {
+  const vault = getJwtVault();
+  if (!vault.hasGroup(group)) return {};
+  try {
+    return await vault.readGroup(group);
+  } catch (err: any) {
+    if (/No TTY|passphrase/i.test(String(err?.message))) throw new VaultLockedError(group, what);
+    throw err;
+  }
 }

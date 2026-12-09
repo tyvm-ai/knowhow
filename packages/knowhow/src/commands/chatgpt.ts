@@ -23,7 +23,8 @@ function printStatus() {
     console.log(`Access token expires: ${new Date(s.expiresAt).toLocaleString()} (auto-refreshed)`);
   }
   console.log(`Manage usage: ${CHATGPT_MANAGE_USAGE_URL}`);
-  console.log(`Auth file: ${s.authFile}`);
+  console.log(`Registration: ${s.authFile}`);
+  if (s.tokenRefs.length) console.log(`Tokens: ${s.tokenRefs.join(", ")}`);
 }
 
 export async function runChatGptLogin(options: {

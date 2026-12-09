@@ -89,7 +89,7 @@ turn on the same session, and cost. Codex and Gemini are covered only by protoco
       - The first sign-in uses `dynamic_agent_client`. Later sign-ins use the issued `oaiapp_…` client id.
       - `--reconsent` shows the consent screen again; `--status` shows who is signed in and whether plan usage is on.
     - `knowhow logout chatgpt` revokes the refresh token and clears the tokens, but keeps the registration.
-    - Storage (mode 0600): tokens in `~/.knowhow/chatgpt-auth.json` and the host id in `~/.knowhow/chatgpt-host.json`.
+    - Storage: the access, refresh and id tokens are kept encrypted in the secrets vault group `knowhow`, alongside the knowhow login JWT, as `vault://knowhow/CHATGPT_{ACCESS,REFRESH,ID}_TOKEN_<CLIENTID>` (list them with `knowhow secrets list knowhow`). `~/.knowhow/chatgpt-auth.json` (mode 0600) holds only non-secret metadata: client id, email, scopes, expiry and a `signed_in` flag. The host id is in `~/.knowhow/chatgpt-host.json`. Tokens left in the file by older versions are moved into the vault the next time they are used. `knowhow logout chatgpt` deletes the vault entries.
       - Refresh is serialised with a lock file and happens 5 minutes before expiry. Refresh tokens rotate.
       - Override the directory with `KNOWHOW_CHATGPT_HOME`.
     - Registration: the `chatgpt` provider is registered only when the active profile was granted

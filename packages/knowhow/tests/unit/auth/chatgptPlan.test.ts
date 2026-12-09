@@ -20,7 +20,11 @@ import {
   saveChatGptStore,
   validateCallback,
   verifyIdToken,
+  loadActiveChatGptProfile,
+  chatGptTokenSecretNames,
 } from "../../../src/auth/chatgptPlan";
+import { setJwtVaultForTests } from "../../../src/auth/jwtVault";
+import { VaultProvider } from "../../../src/services/secrets/providers/VaultProvider";
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...(publicKey.export({ format: "jwk" }) as any), kid: "k1", alg: "RS256", use: "sig" };
@@ -44,16 +48,24 @@ const baseClaims = (extra: Record<string, any> = {}) => ({
 });
 
 let home: string;
+let vault: VaultProvider;
 const realFetch = global.fetch;
+const savedSession = process.env.KNOWHOW_SECRETS_SESSION;
 
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "kh-chatgpt-"));
   process.env.KNOWHOW_CHATGPT_HOME = home;
+  delete process.env.KNOWHOW_SECRETS_SESSION;
+  vault = new VaultProvider({ dir: path.join(home, "secrets"), getPassphrase: async () => "test-passphrase" });
+  setJwtVaultForTests(vault);
   resetChatGptCachesForTests();
 });
 afterEach(() => {
   global.fetch = realFetch;
+  setJwtVaultForTests(undefined);
   delete process.env.KNOWHOW_CHATGPT_HOME;
+  if (savedSession === undefined) delete process.env.KNOWHOW_SECRETS_SESSION;
+  else process.env.KNOWHOW_SECRETS_SESSION = savedSession;
   fs.rmSync(home, { recursive: true, force: true });
 });
 
@@ -226,9 +238,18 @@ describe("refresh / status / logout", () => {
     expect(form.get("refresh_token")).toBe("old-rt");
     expect(form.get("resource")).toBe("https://api.openai.com/v1");
     expect(form.has("scope")).toBe(false);
-    const p = getActiveChatGptProfile()!;
+    const p = (await loadActiveChatGptProfile())!;
     expect(p.refresh_token).toBe("new-rt");
     expect(p.scopes).toContain("chatgpt.tokens.use.direct");
+    // tokens live in the vault, never in the metadata file
+    const file = fs.readFileSync(chatGptAuthPath(), "utf8");
+    expect(file).not.toContain("new-rt");
+    expect(file).not.toContain("new-at");
+    expect(file).not.toContain("old-rt");
+    const names = chatGptTokenSecretNames("oaiapp_123");
+    const values = await vault.readGroup("knowhow");
+    expect(values[names.refresh_token]).toBe("new-rt");
+    expect(values[names.access_token]).toBe("new-at");
     if (process.platform !== "win32") {
       expect(fs.statSync(chatGptAuthPath()).mode & 0o777).toBe(0o600);
     }
@@ -259,11 +280,27 @@ describe("refresh / status / logout", () => {
     const res = await logoutChatGpt();
     expect(res.revoked).toBe(true);
     expect(revoke.mock.calls[0][0].get("token_type_hint")).toBe("refresh_token");
-    const p = getActiveChatGptProfile()!;
+    const p = (await loadActiveChatGptProfile())!;
     expect(p.refresh_token).toBeUndefined();
+    const values = await vault.readGroup("knowhow");
+    expect(Object.keys(values).filter((k) => k.startsWith("CHATGPT_"))).toEqual([]);
     expect(p.client_id).toBe("oaiapp_123");
     expect(p.subject).toBe("user-1");
     expect(getChatGptStatus().signedIn).toBe(false);
+  });
+});
+
+describe("vault storage", () => {
+  it("migrates legacy tokens from chatgpt-auth.json into the vault", async () => {
+    seedProfile({ expires_at: Date.now() + 3600_000 });
+    expect(fs.readFileSync(chatGptAuthPath(), "utf8")).toContain("old-rt");
+    const p = (await loadActiveChatGptProfile())!;
+    expect(p.refresh_token).toBe("old-rt");
+    expect(fs.readFileSync(chatGptAuthPath(), "utf8")).not.toContain("old-rt");
+    expect(getActiveChatGptProfile()?.signed_in).toBe(true);
+    expect(hasChatGptPlanProfile()).toBe(true);
+    expect(getChatGptStatus().signedIn).toBe(true);
+    expect(await getValidChatGptAccessToken()).toBe("old-at");
   });
 });
 
@@ -305,5 +342,10 @@ describe("loginChatGpt (loopback end-to-end with mocked endpoints)", () => {
     });
     expect(profile.email).toBe("me@example.com");
     expect(hasChatGptPlanProfile()).toBe(true);
+    const file = fs.readFileSync(chatGptAuthPath(), "utf8");
+    expect(file).not.toMatch(/"(access|refresh|id)_token"/);
+    const values = await vault.readGroup("knowhow");
+    expect(values[chatGptTokenSecretNames("oaiapp_123").refresh_token]).toBe("rt");
+    expect((await loadActiveChatGptProfile())?.access_token).toBe("at");
   });
 });

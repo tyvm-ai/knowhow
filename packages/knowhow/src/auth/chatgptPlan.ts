@@ -9,14 +9,23 @@
  * Written from the public docs at developers.openai.com/siwc using only Node
  * built-ins (crypto, http, fs, fetch) -- no DevKit code or dependencies.
  *
- * Local use only: tokens stay in ~/.knowhow/chatgpt-auth.json (0600) and are
- * never proxied through a Knowhow server.
+ * Local use only: the OAuth tokens live in the secrets vault
+ * (vault://knowhow/CHATGPT_{ACCESS,REFRESH,ID}_TOKEN_<CLIENT>, encrypted, unlocked
+ * like the login JWT). ~/.knowhow/chatgpt-auth.json only keeps non-secret
+ * registration metadata (client id, host id, account, scopes, expiry). Tokens
+ * are never proxied through a Knowhow server.
  */
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as http from "http";
 import * as os from "os";
 import * as path from "path";
+import {
+  KNOWHOW_SECRET_GROUP,
+  readVaultGroup,
+  secretKeyPart,
+  writeVaultEntries,
+} from "./jwtVault";
 
 export const CHATGPT_ISSUER = "https://auth.openai.com";
 export const CHATGPT_RESOURCE = "https://api.openai.com/v1";
@@ -55,6 +64,8 @@ export interface ChatGptProfile {
   earliest_refresh_at?: number;
   scopes?: string[];
   saved_at?: string;
+  /** Metadata flag: tokens for this profile are stored in the vault. */
+  signed_in?: boolean;
 }
 
 export interface ChatGptAuthStore {
@@ -171,16 +182,71 @@ export function saveChatGptStore(store: ChatGptAuthStore) {
   writeFileAtomic0600(chatGptAuthPath(), JSON.stringify(store, null, 2) + "\n");
 }
 
-function saveProfile(profile: ChatGptProfile, makeActive = true) {
+// ---------------------------------------------------------------------------
+// Tokens: secrets vault (group `knowhow`)
+// ---------------------------------------------------------------------------
+
+const TOKEN_FIELDS = ["access_token", "refresh_token", "id_token"] as const;
+type TokenField = (typeof TOKEN_FIELDS)[number];
+type ProfileTokens = Partial<Record<TokenField, string>>;
+
+/** Vault entry names for a profile's tokens, e.g. CHATGPT_REFRESH_TOKEN_OAIAPP_123. */
+export function chatGptTokenSecretNames(clientId: string): Record<TokenField, string> {
+  const id = secretKeyPart(clientId) || "DEFAULT";
+  return {
+    access_token: `CHATGPT_ACCESS_TOKEN_${id}`,
+    refresh_token: `CHATGPT_REFRESH_TOKEN_${id}`,
+    id_token: `CHATGPT_ID_TOKEN_${id}`,
+  };
+}
+
+function pickTokens(p: Partial<ChatGptProfile>): ProfileTokens {
+  const out: ProfileTokens = {};
+  for (const f of TOKEN_FIELDS) if (p[f]) out[f] = p[f];
+  return out;
+}
+
+function stripTokens(p: ChatGptProfile): ChatGptProfile {
+  const out: ChatGptProfile = { ...p };
+  for (const f of TOKEN_FIELDS) delete out[f];
+  return out;
+}
+
+/** Write (or, for missing fields, delete) a profile's tokens in the vault. */
+async function writeProfileTokens(clientId: string, tokens: ProfileTokens) {
+  const names = chatGptTokenSecretNames(clientId);
+  const entries: Record<string, string | undefined> = {};
+  for (const f of TOKEN_FIELDS) entries[names[f]] = tokens[f];
+  await writeVaultEntries(KNOWHOW_SECRET_GROUP, entries);
+}
+
+async function readProfileTokens(clientId: string): Promise<ProfileTokens> {
+  const values = await readVaultGroup(KNOWHOW_SECRET_GROUP, "ChatGPT sign-in");
+  const names = chatGptTokenSecretNames(clientId);
+  const out: ProfileTokens = {};
+  for (const f of TOKEN_FIELDS) if (values[names[f]]) out[f] = values[names[f]];
+  return out;
+}
+
+/** Save non-secret metadata only (token fields are never written to the file). */
+function saveProfileMeta(profile: ChatGptProfile, makeActive = true) {
   const store = loadChatGptStore();
   store.profiles[profile.client_id] = {
-    ...profile,
+    ...stripTokens(profile),
     saved_at: new Date().toISOString(),
   };
   if (makeActive) store.active = profile.client_id;
   saveChatGptStore(store);
 }
 
+/** Tokens into the vault first, then the metadata (so the file never claims tokens the vault lacks). */
+async function saveProfileWithTokens(profile: ChatGptProfile, makeActive = true) {
+  const tokens = pickTokens(profile);
+  await writeProfileTokens(profile.client_id, tokens);
+  saveProfileMeta({ ...profile, signed_in: !!tokens.refresh_token }, makeActive);
+}
+
+/** Active profile METADATA (sync, no tokens; legacy files may still carry tokens until migrated). */
 export function getActiveChatGptProfile(): ChatGptProfile | undefined {
   const store = loadChatGptStore();
   if (store.active && store.profiles[store.active]) {
@@ -189,8 +255,24 @@ export function getActiveChatGptProfile(): ChatGptProfile | undefined {
   return Object.values(store.profiles)[0];
 }
 
+/**
+ * Active profile with its tokens from the vault. Migrates a legacy profile whose tokens are still in
+ * chatgpt-auth.json into the vault and strips them from the file.
+ */
+export async function loadActiveChatGptProfile(): Promise<ChatGptProfile | undefined> {
+  const meta = getActiveChatGptProfile();
+  if (!meta) return undefined;
+  const legacy = pickTokens(meta);
+  if (Object.keys(legacy).length) {
+    await saveProfileWithTokens(meta, false);
+    return { ...meta, signed_in: !!legacy.refresh_token };
+  }
+  if (!meta.signed_in) return meta;
+  return { ...meta, ...(await readProfileTokens(meta.client_id)) };
+}
+
 export function profileHasPlanUsage(p: ChatGptProfile | undefined): boolean {
-  return !!(p?.refresh_token && p.scopes?.includes(CHATGPT_PLAN_SCOPE));
+  return !!((p?.refresh_token || p?.signed_in) && p?.scopes?.includes(CHATGPT_PLAN_SCOPE));
 }
 
 /** Sync check used by the provider registry. */
@@ -650,7 +732,8 @@ export interface LoginChatGptOptions {
 export async function loginChatGpt(opts: LoginChatGptOptions = {}): Promise<ChatGptProfile> {
   const endpoints = await discoverEndpoints();
   const hostId = getOrCreateHostId();
-  const saved = opts.newProfile ? undefined : getActiveChatGptProfile();
+  // With tokens (migrates a legacy file first, so a failed sign-in never drops the old refresh token).
+  const saved = opts.newProfile ? undefined : await loadActiveChatGptProfile();
   const savedClientId = saved?.client_id;
 
   const server = await startLoopbackServer(opts.port ?? CHATGPT_DEFAULT_PORT);
@@ -690,7 +773,7 @@ export async function loginChatGpt(opts: LoginChatGptOptions = {}): Promise<Chat
         client_id: clientId,
         ext_agent_host_id: hostId,
       };
-      saveProfile(base);
+      saveProfileMeta(base);
 
       const tok: TokenResponse = await postForm(endpoints.token_endpoint, {
         grant_type: "authorization_code",
@@ -711,7 +794,7 @@ export async function loginChatGpt(opts: LoginChatGptOptions = {}): Promise<Chat
         { ...base, subject: claims.sub, email: claims.email ?? base.email },
         tok
       );
-      saveProfile(profile);
+      await saveProfileWithTokens(profile);
     } catch (err: any) {
       server.respond(false, err?.message ?? String(err));
       throw err;
@@ -743,7 +826,7 @@ export function refreshChatGptProfile(force = false): Promise<ChatGptProfile> {
 
 async function doRefresh(force: boolean): Promise<ChatGptProfile> {
   // Re-read inside the lock: another process may already have rotated it.
-  const profile = getActiveChatGptProfile();
+  const profile = await loadActiveChatGptProfile();
   if (!profile?.refresh_token) throw new ChatGptPlanError("not_signed_in");
   if (!force && !needsRefresh(profile)) return profile;
 
@@ -762,7 +845,7 @@ async function doRefresh(force: boolean): Promise<ChatGptProfile> {
     });
   }
   const next = applyTokens(profile, tok);
-  saveProfile(next, false);
+  await saveProfileWithTokens(next, false);
   return next;
 }
 
@@ -773,7 +856,7 @@ export function needsRefresh(p: ChatGptProfile, now = Date.now()): boolean {
 
 /** A valid access token for the active profile, refreshing when near expiry. */
 export async function getValidChatGptAccessToken(): Promise<string> {
-  let profile = getActiveChatGptProfile();
+  let profile = await loadActiveChatGptProfile();
   if (!profile?.refresh_token) throw new ChatGptPlanError("not_signed_in");
   if (needsRefresh(profile)) profile = await refreshChatGptProfile();
   if (!profile.access_token) throw new ChatGptPlanError("not_signed_in");
@@ -781,7 +864,7 @@ export async function getValidChatGptAccessToken(): Promise<string> {
 }
 
 export async function logoutChatGpt(): Promise<{ revoked: boolean; email?: string }> {
-  const profile = getActiveChatGptProfile();
+  const profile = await loadActiveChatGptProfile();
   if (!profile) return { revoked: false };
   let revoked = false;
   if (profile.refresh_token) {
@@ -804,8 +887,8 @@ export async function logoutChatGpt(): Promise<{ revoked: boolean; email?: strin
       // still clear locally
     }
   }
-  // Keep the registration identity so the next sign-in is a returning one.
-  saveProfile({
+  // Keep the registration identity so the next sign-in is a returning one (deletes the vault tokens).
+  await saveProfileWithTokens({
     client_id: profile.client_id,
     ext_agent_host_id: profile.ext_agent_host_id,
     subject: profile.subject,
@@ -822,17 +905,22 @@ export interface ChatGptStatus {
   expiresAt?: number;
   scopes?: string[];
   authFile: string;
+  /** Where the tokens are kept. */
+  tokenRefs: string[];
 }
 
 export function getChatGptStatus(): ChatGptStatus {
   const p = getActiveChatGptProfile();
   return {
-    signedIn: !!p?.refresh_token,
+    signedIn: !!(p?.refresh_token || p?.signed_in),
     planUsage: profileHasPlanUsage(p),
     email: p?.email,
     clientId: p?.client_id,
     expiresAt: p?.expires_at,
     scopes: p?.scopes,
     authFile: chatGptAuthPath(),
+    tokenRefs: p?.client_id
+      ? Object.values(chatGptTokenSecretNames(p.client_id)).map((n) => `vault://${KNOWHOW_SECRET_GROUP}/${n}`)
+      : [],
   };
 }
