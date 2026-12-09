@@ -504,7 +504,9 @@ export class DockerService {
     return new Promise((resolve, reject) => {
       logsProcess.on("error", reject);
 
-      // Handle Ctrl+C gracefully
+      // Handle Ctrl+C gracefully. Drop the global SIGINT handlers (services.ts exits immediately) so the
+      // caller's `finally { stopContainer() }` can run and remove the container.
+      process.removeAllListeners("SIGINT");
       process.on("SIGINT", () => {
         logsProcess.kill();
         resolve();
