@@ -24,8 +24,11 @@ import {
   createPrompter,
   getPackages,
   getStatus,
+  isNativePackage,
   parseArgs,
+  readPkg,
   run,
+  syncCargoVersion,
   topoSort,
 } from "./lib/monorepo.mjs";
 
@@ -62,6 +65,7 @@ async function main() {
   const confirm = createPrompter({ yesAll: !!flags.yes });
   const bumped = [];
   const skipped = [];
+  let nativeBumped = false;
 
   for (const { p } of needsBump) {
     const ok = await confirm(
@@ -83,6 +87,12 @@ async function main() {
       skipped.push(p.pkg.name);
       continue;
     }
+    if (isNativePackage(p.pkgDir)) {
+      // Keep Cargo.toml in sync (check-computer-native.mjs refuses mismatches).
+      const version = DRY_RUN ? p.pkg.version : readPkg(p.pkgPath).version;
+      syncCargoVersion(p.pkgDir, version, { dryRun: DRY_RUN });
+      nativeBumped = true;
+    }
     bumped.push(p.pkg.name);
   }
 
@@ -90,6 +100,12 @@ async function main() {
   console.log(`${C.bold}Bumped (${bumped.length}):${C.reset} ${bumped.join(", ") || "-"}`);
   console.log(`${C.bold}Skipped (${skipped.length}):${C.reset} ${skipped.join(", ") || "-"}`);
   console.log("=".repeat(60));
+  if (nativeBumped) {
+    console.log(
+      `${C.yellow}Native packages were bumped: rebuild their artifacts with ${C.cyan}scripts/build-computer-native.sh${C.yellow} ` +
+        `(release:publish also offers to do this).${C.reset}`
+    );
+  }
   if (bumped.length) {
     console.log(`Next: ${C.cyan}npm run release:publish${C.reset} (from ${ROOT})`);
   }

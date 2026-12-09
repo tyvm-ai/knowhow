@@ -104,6 +104,10 @@ function newestMtime(dir) {
  */
 export function ensureFreshBuild(pkgDir) {
   const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+  // Native packages (computer-core/host) ship prebuilt per-platform artifacts that are
+  // built + recorded by scripts/build-computer-native.sh. Rebuilding them here would
+  // overwrite one platform's artifact and break its recorded sha256 (prepublishOnly check).
+  if (existsSync(join(pkgDir, "native-manifest.json"))) return;
   const script = pkg.scripts?.compile
     ? "compile"
     : pkg.scripts?.build
@@ -113,7 +117,13 @@ export function ensureFreshBuild(pkgDir) {
   const outRel = (pkg.main || "").replace(/^\.\//, "").split("/")[0];
   if (!script || !existsSync(srcDir) || !outRel || outRel === "src") return;
   const outDir = join(pkgDir, outRel);
-  if (existsSync(outDir) && newestMtime(srcDir) <= newestMtime(outDir)) return;
+  // `main` may be a plain file (e.g. index.js) rather than a build directory.
+  const outMtime = !existsSync(outDir)
+    ? 0
+    : statSync(outDir).isDirectory()
+    ? newestMtime(outDir)
+    : statSync(outDir).mtimeMs;
+  if (outMtime && newestMtime(srcDir) <= outMtime) return;
   process.stderr.write(` (build stale, running npm run ${script})...`);
   const r = spawnSync("npm", ["run", script], {
     cwd: pkgDir,
@@ -140,6 +150,49 @@ export function hasDiff(pkgDir) {
   return lines.some(
     (l) => l.startsWith("diff ") || l.startsWith("---") || l.startsWith("+++")
   );
+}
+
+/** Native (Rust) packages ship prebuilt artifacts tracked by native-manifest.json. */
+export function isNativePackage(pkgDir) {
+  return existsSync(join(pkgDir, "native-manifest.json")) && existsSync(join(pkgDir, "Cargo.toml"));
+}
+
+/**
+ * Keep Cargo.toml's [package] version (and the crate's own Cargo.lock entry) in
+ * sync with package.json after `npm version`. check-computer-native.mjs refuses
+ * to publish when they differ. Returns true if Cargo.toml was changed.
+ */
+export function syncCargoVersion(pkgDir, version, { dryRun = false } = {}) {
+  const tomlPath = join(pkgDir, "Cargo.toml");
+  if (!existsSync(tomlPath)) return false;
+  const toml = readFileSync(tomlPath, "utf8");
+  const start = toml.search(/^\[package\]/m);
+  if (start < 0) return false;
+  const nextSection = toml.slice(start + 1).search(/^\[/m);
+  const end = nextSection < 0 ? toml.length : start + 1 + nextSection;
+  const section = toml.slice(start, end);
+  const nameMatch = /^name\s*=\s*"([^"]+)"/m.exec(section);
+  const verMatch = /^version\s*=\s*"([^"]+)"/m.exec(section);
+  if (!verMatch || verMatch[1] === version) return false;
+  console.log(`${C.dim}  Cargo.toml version ${verMatch[1]} → ${version}${C.reset}`);
+  if (dryRun) return true;
+  const newSection = section.replace(/^version\s*=\s*"[^"]+"/m, `version = "${version}"`);
+  writeFileSync(tomlPath, toml.slice(0, start) + newSection + toml.slice(end));
+  // Update this crate's entry in Cargo.lock (no network needed).
+  if (nameMatch && existsSync(join(pkgDir, "Cargo.lock"))) {
+    const r = spawnSync("cargo", ["update", "-p", nameMatch[1], "--offline"], {
+      cwd: pkgDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: process.platform === "win32",
+    });
+    if (r.status !== 0) {
+      console.error(
+        `${C.yellow}  cargo update -p ${nameMatch[1]} --offline failed; Cargo.lock will refresh on the next build.${C.reset}`
+      );
+    }
+  }
+  return true;
 }
 
 /** 1 if a > b, 0 if equal, -1 if a < b (ignores prerelease suffix). */

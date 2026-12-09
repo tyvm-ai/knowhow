@@ -40,12 +40,16 @@ import {
   findStalePins,
   getPackages,
   getStatus,
+  isNativePackage,
   parseArgs,
   reloadPackage,
   repin,
   run,
+  syncCargoVersion,
   topoSort,
 } from "./lib/monorepo.mjs";
+import { spawnSync } from "child_process";
+import { join } from "path";
 
 const flags = parseArgs(process.argv.slice(2), ["yes", "dry-run", "include-new"]);
 const TAG = typeof flags.tag === "string" ? flags.tag : "latest";
@@ -59,6 +63,7 @@ const confirmBump = createPrompter({ yesAll: YES });
 const confirmPublish = createPrompter({ yesAll: YES });
 const confirmRepin = createPrompter({ yesAll: YES });
 const confirmInstall = createPrompter({ yesAll: YES });
+const confirmNative = createPrompter({ yesAll: YES });
 
 const summary = {
   bumped: [],
@@ -151,6 +156,10 @@ async function processPackage(p) {
       }
       p = reloadPackage(p);
       summary.bumped.push(`${p.pkg.name}@${p.pkg.version}`);
+      if (isNativePackage(p.pkgDir)) {
+        syncCargoVersion(p.pkgDir, p.pkg.version, { dryRun: DRY_RUN });
+        await bumpNativeSiblings(p);
+      }
       shouldPublish = true;
       break;
     }
@@ -165,6 +174,11 @@ async function processPackage(p) {
   const ok = await confirmPublish(`${C.yellow}Publish${C.reset} ${label(p)} --tag ${TAG}?`);
   if (!ok) {
     summary.skipped.push(`${p.pkg.name} (not published)`);
+    return;
+  }
+
+  if (isNativePackage(p.pkgDir) && !(await ensureNativeArtifacts(p))) {
+    summary.failed.push(`${p.pkg.name}@${p.pkg.version} (native artifacts)`);
     return;
   }
 
@@ -190,6 +204,56 @@ async function processPackage(p) {
   summary.published.push(`${p.pkg.name}@${p.pkg.version}`);
 
   if (await handleRepins(p.pkg.name, p.pkg.version)) await maybeInstall();
+}
+
+const NATIVE_KEY = {
+  "@tyvm/knowhow-computer-core": "core",
+  "@tyvm/knowhow-computer-host": "host",
+};
+
+/**
+ * scripts/build-computer-native.sh builds core AND host for every target, and a
+ * version bump changes Cargo.toml (a build input), so bump the other native
+ * packages that also need it now: the artifacts then only get built once.
+ */
+async function bumpNativeSiblings(p) {
+  for (const other of getPackages()) {
+    if (other.pkg.name === p.pkg.name || other.pkg.private || !isNativePackage(other.pkgDir)) continue;
+    const s = getStatus(other);
+    if (s.status !== "NEEDS_BUMP") continue;
+    const ok = await confirmBump(
+      `  ${C.cyan}↳${C.reset} ${label(other)} also needs a bump (native artifacts are built together). Bump it now (${TYPE})?`
+    );
+    if (!ok) continue;
+    if (!run("npm", ["version", TYPE, "--no-git-tag-version"], other.pkgDir, { dryRun: DRY_RUN })) continue;
+    const o = reloadPackage(other);
+    syncCargoVersion(o.pkgDir, o.pkg.version, { dryRun: DRY_RUN });
+    summary.bumped.push(`${o.pkg.name}@${o.pkg.version}`);
+  }
+}
+
+/**
+ * computer-core/host publish prebuilt per-platform binaries. Make sure Cargo.toml
+ * matches package.json and that the recorded artifacts are fresh (same check as
+ * their prepublishOnly); if not, offer to rebuild them all now.
+ */
+async function ensureNativeArtifacts(p) {
+  const key = NATIVE_KEY[p.pkg.name];
+  if (!key || DRY_RUN) return true;
+  syncCargoVersion(p.pkgDir, p.pkg.version);
+  const check = join(ROOT, "scripts", "check-computer-native.mjs");
+  if (spawnSync("node", [check, key], { cwd: ROOT, stdio: "inherit" }).status === 0) return true;
+  const ok = await confirmNative(
+    `${C.yellow}Rebuild native artifacts for all platforms now${C.reset} ` +
+      `(scripts/build-computer-native.sh: core + host, needs rustup + docker, takes several minutes)?`
+  );
+  if (!ok) return false;
+  const build = join(ROOT, "scripts", "build-computer-native.sh");
+  if (spawnSync("bash", [build], { cwd: ROOT, stdio: "inherit" }).status !== 0) {
+    console.error(`${C.red}  Native build failed.${C.reset}`);
+    return false;
+  }
+  return spawnSync("node", [check, key], { cwd: ROOT, stdio: "inherit" }).status === 0;
 }
 
 function printSummary() {
