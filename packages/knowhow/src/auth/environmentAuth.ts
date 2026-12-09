@@ -1,6 +1,6 @@
 import { Config } from "../types";
 import { tryLoadJwtForApiSync } from "./jwtStore";
-import { createRemote, findRemoteForApi, registerRemote } from "../remotes";
+import { configuredOrgIdForApi, createRemote, findRemoteForApi, hasCustomJwtRef, registerRemote } from "../remotes";
 
 /** Stable config key for authentication state owned by one API deployment. */
 export function getApiEnvironmentKey(apiUrl: string): string {
@@ -35,7 +35,9 @@ export function getOrgIdForApi(config: Config, apiUrl: string): string | undefin
   const configured = config.orgIds?.[environmentKey];
   if (configured) return configured;
 
-  const tokenOrgId = getOrgIdFromJwt(tryLoadJwtForApiSync(apiUrl));
+  // The stored token's own claim. The read is checked against the config-only org (configuredOrgIdForApi never
+  // reads tokens, so there is no recursion) and never returns another org's token.
+  const tokenOrgId = getOrgIdFromJwt(tryLoadJwtForApiSync(apiUrl, undefined, configuredOrgIdForApi(config, apiUrl)));
   if (tokenOrgId) return tokenOrgId;
 
   return config.remotes || (config.orgIds && Object.keys(config.orgIds).length > 0)
@@ -46,6 +48,9 @@ export function getOrgIdForApi(config: Config, apiUrl: string): string | undefin
 /** Record authentication state on the remote that owns it. */
 export function setOrgIdForApi(config: Config, apiUrl: string, orgId: string): void {
   const remote = findRemoteForApi(config, apiUrl) ?? createRemote("origin", apiUrl);
-  registerRemote(config, { ...remote, orgId });
+  const next = { ...remote, orgId };
+  // The token entry follows (apiUrl, orgId); drop the legacy per-name ref older CLIs wrote (custom refs stay).
+  if (!hasCustomJwtRef(next)) delete next.jwtRef;
+  registerRemote(config, next);
   delete config.orgId;
 }

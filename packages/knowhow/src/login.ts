@@ -13,7 +13,7 @@ import {
   registerPublicKey,
 } from "./auth/keyAuth";
 import { getDefaultPrivateKeyPath, getOrCreatePublicKey } from "./auth/keyManager";
-import { sanitizeJwt, storeJwtForApi, loadJwtFromRef } from "./auth/jwtStore";
+import { sanitizeJwt, storeJwtForApi, loadJwtForRemote, jwtRefForToken } from "./auth/jwtStore";
 import { getOrgIdForApi, setOrgIdForApi } from "./auth/environmentAuth";
 import {
   createRemote,
@@ -53,7 +53,8 @@ export async function login(
 
   if (jwtFlag) {
     const jwt = await ask("Enter your JWT: ");
-    const jwtRef = await storeJwtForApi(jwt, remote.apiUrl, getJwtRef(remote));
+    // Stored under the token's own org (JWT_<HOST>_<ORG>), so pasting another org's token never clobbers this one.
+    const jwtRef = await storeJwtForApi(jwt, remote.apiUrl, jwtRefForToken(jwt, remote));
     console.log(`JWT updated successfully in ${jwtRef} (secrets vault).`);
   } else if (options.org === true) {
     // Reset the org: skip key auth (it is bound to the saved org) and let the user choose on the approval page.
@@ -282,8 +283,9 @@ export async function loadJwt(remote?: KnowhowRemote): Promise<string> {
   const selectedRemote = remote ??
     findRemoteForApi(await getConfig(), KNOWHOW_API_URL) ??
     createRemote(inferRemoteName(KNOWHOW_API_URL), KNOWHOW_API_URL);
-  const jwtRef = getJwtRef(selectedRemote);
-  const jwt = await loadJwtFromRef(jwtRef);
+  // Org-checked: never another org's token. preferRecent: a login in this process may have just stored a token
+  // for a new org that the config does not record yet (postLoginConfigUpdate reads it back to learn the org).
+  const { jwt, ref: jwtRef } = await loadJwtForRemote(selectedRemote, { preferRecent: true });
 
   if (!jwt) {
     throw new Error(

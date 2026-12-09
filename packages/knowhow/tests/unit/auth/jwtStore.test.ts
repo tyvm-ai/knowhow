@@ -3,13 +3,39 @@ import os from "os";
 import path from "path";
 import {
   jwtRefForApi,
+  loadJwtForApi,
   loadJwtForApiSync,
+  loadJwtForRemote,
   loadJwtFromRef,
   sanitizeJwt,
   storeJwtForApi,
   tryLoadJwtForApiSync,
 } from "../../../src/auth/jwtStore";
-import { setJwtVaultForTests, VaultLockedError, jwtSecretName } from "../../../src/auth/jwtVault";
+import {
+  setJwtVaultForTests,
+  VaultLockedError,
+  jwtSecretName,
+  jwtScopedRef,
+  jwtScopedSecretName,
+} from "../../../src/auth/jwtVault";
+
+const PROD = "https://api.knowhow.tyvm.ai";
+const ORG_A = "50175dca-32e6-4e2e-a43f-310fca5739bb";
+const ORG_B = "8c007a71-0000-0000-0000-000000000000";
+function fakeJwt(claims: Record<string, unknown>) {
+  return [
+    Buffer.from('{"alg":"none"}').toString("base64url"),
+    Buffer.from(JSON.stringify(claims)).toString("base64url"),
+    "sig",
+  ].join(".");
+}
+function writeProjectConfig(dir: string, orgId: string) {
+  fs.mkdirSync(path.join(dir, ".knowhow"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, ".knowhow", "knowhow.json"),
+    JSON.stringify({ remotes: { origin: { name: "origin", apiUrl: PROD, orgId } } })
+  );
+}
 import { VaultProvider } from "../../../src/services/secrets/providers/VaultProvider";
 
 describe("vault-backed JWT storage", () => {
@@ -97,6 +123,74 @@ describe("vault-backed JWT storage", () => {
       })
     );
     await expect(loadJwtFromRef("vault://knowhow/JWT_DEV")).rejects.toThrow(/secrets unlock knowhow/);
+  });
+
+  it("names scoped entries by API host + org", () => {
+    expect(jwtScopedSecretName(PROD, ORG_A)).toBe("JWT_API_KNOWHOW_TYVM_AI_50175DCA_32E6_4E2E_A43F_310FCA5739BB");
+    expect(jwtScopedSecretName("http://localhost:4000/", "o1")).toBe("JWT_LOCALHOST_4000_O1");
+    expect(jwtRefForApi(PROD, ORG_A)).toBe(jwtScopedRef(PROD, ORG_A));
+  });
+
+  it("stores two orgs on the same server in separate entries (by the token's own org claim)", async () => {
+    const a = fakeJwt({ org: ORG_A, tag: "a" });
+    const b = fakeJwt({ org: ORG_B, tag: "b" });
+    expect(await storeJwtForApi(a, PROD)).toBe(jwtScopedRef(PROD, ORG_A));
+    expect(await storeJwtForApi(b, PROD)).toBe(jwtScopedRef(PROD, ORG_B));
+
+    expect(loadJwtForApiSync(PROD, undefined, ORG_A)).toBe(a);
+    expect(loadJwtForApiSync(PROD, undefined, ORG_B)).toBe(b);
+    expect(await loadJwtForApi(PROD, ORG_A)).toBe(a);
+    // Storing org B never touched the legacy shared entry either.
+    expect(await loadJwtFromRef("vault://knowhow/JWT_ORIGIN")).toBe("");
+  });
+
+  it("two projects with the same remote name but different orgs read different tokens", async () => {
+    const a = fakeJwt({ org: ORG_A });
+    const b = fakeJwt({ org: ORG_B });
+    await storeJwtForApi(a, PROD);
+    await storeJwtForApi(b, PROD);
+
+    const projA = path.join(workDir, "projA");
+    const projB = path.join(workDir, "projB");
+    writeProjectConfig(projA, ORG_A);
+    writeProjectConfig(projB, ORG_B);
+
+    process.chdir(projA);
+    expect(loadJwtForApiSync(PROD)).toBe(a);
+    expect((await loadJwtForRemote({ name: "origin", apiUrl: PROD, orgId: ORG_A })).jwt).toBe(a);
+    process.chdir(projB);
+    expect(loadJwtForApiSync(PROD)).toBe(b);
+    expect((await loadJwtForRemote({ name: "origin", apiUrl: PROD, orgId: ORG_B })).jwt).toBe(b);
+  });
+
+  it("uses a legacy JWT_ORIGIN only when its org claim matches, never another org's", async () => {
+    const foreign = fakeJwt({ org: ORG_B });
+    await storeJwtForApi(foreign, PROD, "vault://knowhow/JWT_ORIGIN");
+
+    writeProjectConfig(workDir, ORG_A);
+    expect(loadJwtForApiSync(PROD)).toBe("");
+    expect(await loadJwtForApi(PROD)).toBe("");
+    expect((await loadJwtForRemote({ name: "origin", apiUrl: PROD, orgId: ORG_A })).jwt).toBe("");
+
+    const mine = fakeJwt({ org: ORG_A });
+    await storeJwtForApi(mine, PROD, "vault://knowhow/JWT_ORIGIN");
+    expect(loadJwtForApiSync(PROD)).toBe(mine);
+    const viaRemote = await loadJwtForRemote({ name: "origin", apiUrl: PROD, orgId: ORG_A });
+    expect(viaRemote).toEqual({ jwt: mine, ref: "vault://knowhow/JWT_ORIGIN" });
+
+    // A claimless legacy token is not trusted for a known org.
+    await storeJwtForApi("opaque-token", PROD, "vault://knowhow/JWT_ORIGIN");
+    expect(loadJwtForApiSync(PROD)).toBe("");
+  });
+
+  it("prefers the scoped entry over the legacy one", async () => {
+    writeProjectConfig(workDir, ORG_A);
+    const legacy = fakeJwt({ org: ORG_A, tag: "legacy" });
+    const scoped = fakeJwt({ org: ORG_A, tag: "scoped" });
+    await storeJwtForApi(legacy, PROD, "vault://knowhow/JWT_ORIGIN");
+    await storeJwtForApi(scoped, PROD);
+    expect(loadJwtForApiSync(PROD)).toBe(scoped);
+    expect(await loadJwtFromRef("vault://knowhow/JWT_ORIGIN")).toBe(legacy);
   });
 
   it("stores a sanitized token", async () => {

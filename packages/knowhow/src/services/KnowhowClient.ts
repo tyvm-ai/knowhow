@@ -6,8 +6,8 @@ import { getConfigSync } from "../config";
 import { exchangeAvailablePublicKeyJwt, storeJwt } from "../auth/keyAuth";
 import { keyPairExists } from "../auth/keyManager";
 import { getOrgIdForApi } from "../auth/environmentAuth";
-import { tryLoadJwtForApiSync } from "../auth/jwtStore";
-import { getActiveRemoteSync } from "../remotes";
+import { jwtMatchesOrg, tryLoadJwtForApiSync } from "../auth/jwtStore";
+import { configuredOrgIdForApi, getActiveRemoteSync } from "../remotes";
 import { Message } from "../clients/types";
 import { getDefaultRedactor } from "./secrets/Redactor";
 
@@ -480,8 +480,21 @@ export interface GitCredentialResponse {
  * lifetime instead of once per client instance.
  */
 const processJwtCache = new Map<string, string>();
-/** In-flight mint per API URL, shared by every client instance so concurrent renewals mint once. */
+/** In-flight mint per API URL + org, shared by every client instance so concurrent renewals mint once. */
 const inflightJwtMints = new Map<string, Promise<string>>();
+
+/**
+ * The org this project uses for `apiUrl`, from config only (never from a stored token): the vault is global and a
+ * stored token may belong to another project's org.
+ */
+function expectedOrgIdForApi(apiUrl: string): string | undefined {
+  return configuredOrgIdForApi(getConfigSync(), apiUrl);
+}
+
+/** Cache key: one token per (API server, org). A token minted for one org must never serve another. */
+function jwtCacheKey(apiUrl: string, orgId: string | undefined): string {
+  return `${apiUrl.replace(/\/+$/, "")}|${orgId ?? ""}`;
+}
 
 function jwtExpiryMs(jwt: string): number | undefined {
   try {
@@ -509,11 +522,16 @@ export function clearProcessJwtCacheForTests() {
  * A usable token that another client in this process, or another knowhow process (via the shared vault), already
  * obtained and that differs from `current`. Renewal reuses it instead of minting a new one.
  */
-function findSharedFreshJwt(apiUrl: string, current: string): string | undefined {
-  const candidates = [processJwtCache.get(apiUrl), tryLoadJwtForApiSync(apiUrl)];
+function findSharedFreshJwt(
+  apiUrl: string,
+  current: string,
+  orgId: string | undefined = expectedOrgIdForApi(apiUrl)
+): string | undefined {
+  const candidates = [processJwtCache.get(jwtCacheKey(apiUrl, orgId)), tryLoadJwtForApiSync(apiUrl, undefined, orgId)];
   let best: string | undefined;
   for (const candidate of candidates) {
     if (!candidate || candidate === current || jwtExpiresWithin(candidate)) continue;
+    if (!jwtMatchesOrg(candidate, orgId)) continue;
     if (!best || (jwtExpiryMs(candidate) ?? Infinity) > (jwtExpiryMs(best) ?? Infinity)) best = candidate;
   }
   return best;
@@ -522,14 +540,18 @@ function findSharedFreshJwt(apiUrl: string, current: string): string | undefined
 export function loadKnowhowJwt(apiUrl: string = KNOWHOW_API_URL): string {
   // Check env var first — this is how cloud workers/CI runners get auth
   // (injected via KNOWHOW_JWT env var in the runner's .env file by GithubRunnerService).
-  // Otherwise the login token comes from the secrets vault (vault://knowhow/JWT_<REMOTE>); this read never
+  // Otherwise the login token comes from the secrets vault (vault://knowhow/JWT_<HOST>_<ORG>); this read never
   // prompts, so it returns "" while the group is still locked (chat/worker unlock it at startup).
   if (process.env.KNOWHOW_JWT) {
     return process.env.KNOWHOW_JWT;
   }
 
-  const stored = tryLoadJwtForApiSync(apiUrl);
-  const cached = processJwtCache.get(apiUrl);
+  // Scoped by the org this project's config uses for apiUrl: another project's (or org's) token is never returned.
+  const orgId = expectedOrgIdForApi(apiUrl);
+  const loaded = tryLoadJwtForApiSync(apiUrl, undefined, orgId);
+  const stored = loaded && jwtMatchesOrg(loaded, orgId) ? loaded : "";
+  const fromCache = processJwtCache.get(jwtCacheKey(apiUrl, orgId));
+  const cached = fromCache && jwtMatchesOrg(fromCache, orgId) ? fromCache : undefined;
   // Prefer the in-process token when the vault is locked/empty or holds an older (expiring) one.
   if (cached && !jwtExpiresWithin(cached) && (!stored || jwtExpiresWithin(stored))) return cached;
   return stored;
@@ -626,7 +648,8 @@ export class KnowhowSimpleClient {
 
     // Another client in this process, or another knowhow process (shared vault), may already hold a newer token:
     // reuse it rather than minting one (each mint costs 2 rate-limited challenge/authenticate calls).
-    const shared = findSharedFreshJwt(this.baseUrl, this.jwt);
+    const expectedOrgId = expectedOrgIdForApi(this.baseUrl);
+    const shared = findSharedFreshJwt(this.baseUrl, this.jwt, expectedOrgId);
     if (shared) {
       this.setJwt(shared);
       this.jwtValidated = false;
@@ -636,17 +659,20 @@ export class KnowhowSimpleClient {
     this.refreshPromise = (async () => {
       const config = getConfigSync();
       const identityPath = config.cliIdentityPath;
-      const orgId = getOrgIdForApi(config, this.baseUrl);
+      // The configured org wins; only fall back to getOrgIdForApi (which may read the org from a token) without one.
+      const orgId = expectedOrgId || getOrgIdForApi(config, this.baseUrl);
       if (!orgId || (!keyPairExists(identityPath) && !keyPairExists())) {
         throw new Error("JWT expired and the CLI identity is unavailable. Please run `knowhow login` again.");
       }
       try {
-        let mint = inflightJwtMints.get(this.baseUrl);
+        // Keyed like loadKnowhowJwt's lookup (the configured org), so a token minted here is found again there.
+        const mintKey = jwtCacheKey(this.baseUrl, expectedOrgId);
+        let mint = inflightJwtMints.get(mintKey);
         if (!mint) {
           const baseUrl = this.baseUrl;
           mint = (async () => {
             const minted = await exchangeAvailablePublicKeyJwt(orgId, baseUrl, identityPath);
-            processJwtCache.set(baseUrl, minted);
+            processJwtCache.set(mintKey, minted);
             // Persisting is best-effort: with a locked vault and no TTY (unattended workers) the identity itself is
             // the durable credential, so the renewed token stays in memory (processJwtCache) only.
             try {
@@ -655,8 +681,8 @@ export class KnowhowSimpleClient {
               // keep the token in memory only
             }
             return minted;
-          })().finally(() => inflightJwtMints.delete(baseUrl));
-          inflightJwtMints.set(baseUrl, mint);
+          })().finally(() => inflightJwtMints.delete(mintKey));
+          inflightJwtMints.set(mintKey, mint);
         }
         const freshJwt = await mint;
         this.setJwt(freshJwt);

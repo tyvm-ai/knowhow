@@ -115,7 +115,6 @@ describe("login public-key bootstrap", () => {
           "api.example": {
             name: "api.example",
             apiUrl: "https://api.example",
-            jwtRef: "vault://knowhow/JWT_API_EXAMPLE",
             orgId: "org-1",
           },
         }),
@@ -135,7 +134,6 @@ describe("login public-key bootstrap", () => {
           local: {
             name: "local",
             apiUrl: "http://localhost:4000",
-            jwtRef: "vault://knowhow/JWT_LOCAL",
             orgId: "org-1",
           },
         }),
@@ -170,7 +168,6 @@ describe("login public-key bootstrap", () => {
           dev: {
             name: "dev",
             apiUrl: devApiUrl,
-            jwtRef: "vault://knowhow/JWT_DEV",
             orgId: "org-1",
           },
         }),

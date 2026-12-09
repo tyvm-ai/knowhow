@@ -50,7 +50,7 @@ This release covers the security rounds 4 and 5 CLI changes. Several of them cha
 
 ### Login tokens and vault
 
-- Login JWTs are stored in the vault as `vault://knowhow/JWT_<REMOTE>`. A remote in the config carries `jwtRef` instead of a token file.
+- Login JWTs are stored in the vault as `vault://knowhow/JWT_<HOST>_<ORG>` (API server + org), so projects that share a remote name such as `origin` but use different orgs no longer overwrite each other's token. Every read rejects a token whose org claim is not the project's org. Older `JWT_<REMOTE>` entries are still read, but only when their org matches; run `knowhow secrets migrate-jwt --apply` in each project (or `knowhow login`) to move to the scoped entries.
 - New commands:
   - `knowhow secrets migrate-jwt [--apply] [--global]` moves existing token files into the vault.
   - `knowhow auth token` prints the current token for a remote (for scripts).

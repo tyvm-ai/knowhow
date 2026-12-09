@@ -74,10 +74,11 @@ export type KnowhowRemote = {
   name: string;
   apiUrl: string;
   /**
-   * Secret reference of this remote's login JWT, e.g. `vault://knowhow/JWT_DEV`
-   * (one entry per remote/org). Login JWTs are never stored in `.knowhow/.jwt*` files.
+   * Optional custom secret reference of this remote's login JWT. Normally unset: the entry is derived from the
+   * server and org (`vault://knowhow/JWT_<HOST>_<ORG>`, see getJwtRef). Older CLIs wrote the per-name default
+   * (`vault://knowhow/JWT_<REMOTE>`), which is ignored. Login JWTs are never stored in `.knowhow/.jwt*` files.
    */
-  jwtRef: string;
+  jwtRef?: string;
   /** Legacy token file path. Only read by `knowhow secrets migrate-jwt`; never written. */
   jwtPath?: string;
   orgId?: string;

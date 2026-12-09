@@ -443,12 +443,23 @@ spawned processes never inherit them. It also supports `NAME_FILE=/run/secrets/.
 
 ## Login tokens (JWTs) live in the vault
 
-`knowhow login` no longer writes `.knowhow/.jwt*`. Each remote in `.knowhow/knowhow.json` has a `jwtRef`
-(`vault://knowhow/JWT_ORIGIN`, `JWT_DEV`, `JWT_LOCAL`, ... one entry per remote or org, e.g. `JWT_PERSONAL`) and
-the token is stored encrypted in the `knowhow` vault group. The first login creates the group and asks for a new
-passphrase. There is no fallback to token files.
+`knowhow login` no longer writes `.knowhow/.jwt*`. The token is stored encrypted in the global `knowhow` vault
+group, in one entry per **API server and org**: `vault://knowhow/JWT_<HOST>_<ORG>`, for example
+`JWT_API_KNOWHOW_TYVM_AI_50175DCA_32E6_4E2E_A43F_310FCA5739BB` or `JWT_LOCALHOST_4000_<ORG>` (anything outside
+`[A-Z0-9]` becomes `_`). The first login creates the group and asks for a new passphrase. There is no fallback to
+token files.
 
-- **Order:** the `KNOWHOW_JWT` env var (cloud workers, CI, sandboxes) always wins, then the remote's `jwtRef`.
+The vault is shared by every project on the machine and most projects call their prod remote `origin`, so the entry
+is never named after the remote alone. Two projects on different orgs (or the same remote name pointing at
+different servers) get separate entries and cannot read or overwrite each other's token. Logging in or switching
+org writes the entry for the token's **own** org claim; the remote's `orgId` decides which entry a project reads.
+
+- **Order:** the `KNOWHOW_JWT` env var (cloud workers, CI, sandboxes) always wins, then a custom `jwtRef` on the
+  remote (any value other than the automatic one), then `JWT_<HOST>_<ORG>` for the remote's `orgId`.
+- **Org check:** every read rejects a token whose org claim differs from the org the project expects, so you get a
+  "please log in" instead of another org's token. Renewal and token reuse between processes are scoped the same way.
+- **Legacy entries:** older versions used `vault://knowhow/JWT_<REMOTE>` (`JWT_ORIGIN`, `JWT_DEV`, ...). They are still
+  read as a fallback, but only when the token's org claim equals the expected org. They are never overwritten.
 - **Unlocking:** `knowhow chat`, `agent` and `worker` print `secrets are required, unlocking: ai, knowhow` and
   ask for the passphrase once (reused for groups sharing it). Without a TTY and with a locked vault they fail with
   `run knowhow secrets unlock <groups>`. Nothing is unlocked when `KNOWHOW_JWT` is set and nothing else needs the vault.
@@ -456,7 +467,11 @@ passphrase. There is no fallback to token files.
   `knowhow secrets migrate-jwt --apply [--global] [--overwrite]`. It imports every `.knowhow/.jwt*` (including odd
   names such as `.jwt.prod`) and `.knowhow/grafana.secret` into the `knowhow` group, sets `jwtRef`, drops `jwtPath`,
   rewrites MCP `authorization_token_file: ".knowhow/.jwt"` to a `vault://` ref and then deletes the files.
-  Nothing is deleted unless the vault write succeeded; it is safe to re-run.
+  Nothing is deleted unless the vault write succeeded; it is safe to re-run. Each token goes to `JWT_<HOST>_<ORG>`
+  (org from the token, else the remote's `orgId`). It also upgrades config that still points at a legacy
+  `vault://knowhow/JWT_<REMOTE>` ref: the value is copied to the scoped entry only when its org matches the project,
+  and an MCP ref follows the host of the MCP's URL (so an MCP on the dev server gets the dev entry). When the org
+  for a host is unknown it prints a warning: run `knowhow login --remote <name>` and re-run.
 - **Agents and scripts:** `knowhow auth token [--remote dev|prod|<name>]` prints the token (stdout only; the
   output filter redacts it in agent transcripts). `knowhow auth claims` prints org, user, scopes and expiry and
   never the token. Exit codes: 3 vault locked, 4 not logged in, 5 token expired. `knowhow auth token --identity`

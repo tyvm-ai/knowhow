@@ -2,8 +2,11 @@ import { VaultProvider } from "../services/secrets/providers/VaultProvider";
 
 /**
  * Login JWTs and the Grafana secret live in the secrets vault, group `knowhow`:
- *   vault://knowhow/JWT_<REMOTE>   (one entry per remote / org)
+ *   vault://knowhow/JWT_<HOST>_<ORG_ID>   (one entry per API server AND org; see jwtScopedSecretName)
+ *   vault://knowhow/JWT_<REMOTE>          (legacy, pre-scoping; read only as an org-checked fallback)
  *   vault://knowhow/GRAFANA_SECRET
+ * The vault is global (~/.knowhow/secrets) and shared by every project, so the entry name must identify the server
+ * and the org: a remote name like `origin` means different orgs in different projects.
  * Sandboxes and cloud workers have no vault: they get `KNOWHOW_JWT` from the environment.
  */
 export const KNOWHOW_SECRET_GROUP = "knowhow";
@@ -20,7 +23,29 @@ export class VaultLockedError extends Error {
   }
 }
 
-/** `JWT_<NAME>`: upper-cased remote name, anything outside [A-Z0-9] becomes `_`. */
+function secretKeyPart(value: string): string {
+  return value.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+/** `host[:port]` of an API URL, lower-cased (the server part of a scoped JWT entry). */
+export function jwtHostOf(apiUrl: string): string {
+  try {
+    return new URL(apiUrl.trim()).host.toLowerCase();
+  } catch {
+    return apiUrl.trim().replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "").toLowerCase();
+  }
+}
+
+/** `JWT_<HOST>_<ORG_ID>`, e.g. JWT_API_KNOWHOW_TYVM_AI_50175DCA_32E6_... (one entry per server + org). */
+export function jwtScopedSecretName(apiUrl: string, orgId: string): string {
+  return `JWT_${secretKeyPart(jwtHostOf(apiUrl)) || "DEFAULT"}_${secretKeyPart(orgId)}`;
+}
+
+export function jwtScopedRef(apiUrl: string, orgId: string): string {
+  return `vault://${KNOWHOW_SECRET_GROUP}/${jwtScopedSecretName(apiUrl, orgId)}`;
+}
+
+/** LEGACY `JWT_<NAME>`: upper-cased remote name, anything outside [A-Z0-9] becomes `_`. */
 export function jwtSecretName(remoteName: string): string {
   const cleaned = remoteName.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
   return `JWT_${cleaned || "DEFAULT"}`;

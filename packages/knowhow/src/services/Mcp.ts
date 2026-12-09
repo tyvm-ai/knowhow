@@ -284,7 +284,7 @@ export class McpService {
           );
         } else if (/^\.jwt(\.|$)/.test(path.basename(mcp.authorization_token_file))) {
           // Login JWTs no longer live in files. Cloud workers / CI inject KNOWHOW_JWT; everyone else must
-          // point the MCP at the vault (vault://knowhow/JWT_<REMOTE>), which `knowhow secrets migrate-jwt` does.
+          // point the MCP at the vault (vault://knowhow/JWT_<HOST>_<ORG>), which `knowhow secrets migrate-jwt` does.
           if (!process.env.KNOWHOW_JWT) {
             throw new Error(
               `MCP server '${mcp.name}': authorization_token_file '${mcp.authorization_token_file}' is a legacy JWT file. ` +

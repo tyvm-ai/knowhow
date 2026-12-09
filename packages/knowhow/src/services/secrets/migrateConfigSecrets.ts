@@ -172,7 +172,7 @@ export function findTokenFileSecrets(
     const owner = String(mcp.name || `mcp${i}`);
     const label = `mcps[${owner}].authorization_token_file`;
     if (isCliManagedJwtFile(file)) {
-      skipped.push({ path: label, file, reason: "login token file: run `knowhow secrets migrate-jwt --apply` (imports it into vault://knowhow/JWT_<REMOTE>)" });
+      skipped.push({ path: label, file, reason: "login token file: run `knowhow secrets migrate-jwt --apply` (imports it into vault://knowhow/JWT_<HOST>_<ORG>)" });
       return;
     }
     const abs = path.resolve(baseDir, expandHome(file));

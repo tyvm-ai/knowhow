@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { Config, KnowhowRemote } from "./types";
-import { jwtRefForRemoteName } from "./auth/jwtVault";
+import { jwtRefForRemoteName, jwtScopedRef } from "./auth/jwtVault";
 
 export const DEFAULT_REMOTE_NAME = "origin";
 export const DEFAULT_API_URL = "https://api.knowhow.tyvm.ai";
@@ -43,7 +43,8 @@ export function createRemote(name: string, apiUrl: string): KnowhowRemote {
     throw new Error("Remote names may only contain letters, numbers, '.', '_' and '-'.");
   }
   const normalizedUrl = normalizeApiUrl(apiUrl);
-  return { name, apiUrl: normalizedUrl, jwtRef: jwtRefForRemoteName(name) };
+  // No jwtRef: the token's vault entry is derived from (apiUrl, orgId), see getJwtRef.
+  return { name, apiUrl: normalizedUrl };
 }
 
 export function getConfiguredRemotes(config: Config): Record<string, KnowhowRemote> {
@@ -87,6 +88,36 @@ export function findRemoteForApiSync(apiUrl: string): KnowhowRemote | undefined 
       fs.readFileSync(path.join(process.cwd(), ".knowhow", "knowhow.json"), "utf8")
     ) as Config;
     return findRemoteForApi(config, apiUrl);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The org the config assigns to `apiUrl`, WITHOUT looking at any stored token: remote.orgId, then legacy
+ * `orgIds[<protocol//host>]`, then the pre-remotes global `orgId`. Used to pick the server+org scoped JWT entry.
+ */
+export function configuredOrgIdForApi(config: Config, apiUrl: string): string | undefined {
+  const remote = findRemoteForApi(config, apiUrl);
+  if (remote?.orgId) return remote.orgId;
+  let envKey: string;
+  try {
+    const url = new URL(apiUrl);
+    envKey = `${url.protocol}//${url.host}`.toLowerCase();
+  } catch {
+    envKey = apiUrl.replace(/\/+$/, "").toLowerCase();
+  }
+  const legacy = config.orgIds?.[envKey];
+  if (legacy) return legacy;
+  return config.remotes || (config.orgIds && Object.keys(config.orgIds).length > 0) ? undefined : config.orgId;
+}
+
+export function configuredOrgIdForApiSync(apiUrl: string): string | undefined {
+  try {
+    const config = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), ".knowhow", "knowhow.json"), "utf8")
+    ) as Config;
+    return configuredOrgIdForApi(config, apiUrl);
   } catch {
     return undefined;
   }
@@ -160,9 +191,26 @@ export function inferRemoteName(apiUrl: string): string {
   return hostname.toLowerCase().replace(/[^a-z0-9.-]+/g, "-");
 }
 
-/** The vault reference holding this remote's login JWT (tolerates remotes saved before jwtRef existed). */
-export function getJwtRef(remote: Pick<KnowhowRemote, "name" | "jwtRef">): string {
-  return remote.jwtRef || jwtRefForRemoteName(remote.name);
+/**
+ * True when `remote.jwtRef` was set by hand. Auto values are ignored: the legacy per-remote-name default older CLIs
+ * wrote (vault://knowhow/JWT_<REMOTE>) and any server-scoped entry for this remote's host (JWT_<HOST>_<ORG>, which
+ * must follow the CURRENT org rather than pin an old one).
+ */
+export function hasCustomJwtRef(remote: Pick<KnowhowRemote, "name" | "jwtRef"> & { apiUrl?: string }): boolean {
+  if (!remote.jwtRef || remote.jwtRef === jwtRefForRemoteName(remote.name)) return false;
+  if (remote.apiUrl && remote.jwtRef.startsWith(jwtScopedRef(remote.apiUrl, ""))) return false;
+  return true;
+}
+
+/**
+ * The vault reference holding this remote's login JWT. The vault is global (shared by every project), so the
+ * entry is keyed by server AND org (`JWT_<HOST>_<ORG>`): `origin` in two projects may be two different orgs.
+ * A hand-set custom jwtRef wins; without an org the legacy `JWT_<REMOTE>` name is used (pre-login only).
+ */
+export function getJwtRef(remote: Pick<KnowhowRemote, "name" | "jwtRef"> & { apiUrl?: string; orgId?: string }): string {
+  if (hasCustomJwtRef(remote)) return remote.jwtRef!;
+  if (remote.apiUrl && remote.orgId) return jwtScopedRef(remote.apiUrl, remote.orgId);
+  return jwtRefForRemoteName(remote.name);
 }
 
 /** LEGACY (migration only): absolute path of a pre-vault JWT file. */

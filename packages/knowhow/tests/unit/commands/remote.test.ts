@@ -41,13 +41,11 @@ describe("remote command", () => {
     expect(config.remotes.dev).toEqual({
       name: "dev",
       apiUrl: "https://api.dev.knowhow.tyvm.ai",
-      jwtRef: "vault://knowhow/JWT_DEV",
     });
     expect(config.orgIds).toBeUndefined();
     expect(config.remotes.local).toEqual({
       name: "local",
       apiUrl: "http://localhost:4000",
-      jwtRef: "vault://knowhow/JWT_LOCAL",
       orgId: "org-local",
     });
     expect(JSON.stringify(config)).not.toContain(".jwt");

@@ -1,9 +1,10 @@
+import type { KnowhowRemote } from "../types";
 import { Command } from "commander";
 import { getConfig } from "../config";
 import { getActiveRemote, getJwtRef, getRemoteByName } from "../remotes";
 import { exchangeAvailablePublicKeyJwt } from "../auth/keyAuth";
 import { getOrgIdForApi } from "../auth/environmentAuth";
-import { loadJwtFromRef, sanitizeJwt } from "../auth/jwtStore";
+import { loadJwtForRemote, loadJwtFromRef, sanitizeJwt } from "../auth/jwtStore";
 import { VaultLockedError, jwtRefForRemoteName, parseVaultRef } from "../auth/jwtVault";
 import { formatClaims, summarizeJwt } from "../auth/claims";
 
@@ -30,6 +31,7 @@ export async function resolveAuthToken(opts: { remote?: string; ref?: string; id
   if (opts.identity) return mintIdentityToken(opts.remote);
   let ref = opts.ref;
   let label = opts.ref ?? "";
+  let remote: KnowhowRemote | undefined;
   if (ref && !parseVaultRef(ref)) throw new AuthError(`--ref must be a vault://group/NAME reference, got '${ref}'`, AUTH_EXIT.ERROR);
 
   if (!ref) {
@@ -39,7 +41,8 @@ export async function resolveAuthToken(opts: { remote?: string; ref?: string; id
     const config = await getConfig();
     const requested = opts.remote === "prod" ? "origin" : opts.remote;
     const name = requested ?? config.activeRemote ?? "origin";
-    const remote = getRemoteByName(config, name);
+    remote = getRemoteByName(config, name);
+    // Known remote: server+org scoped entry (legacy JWT_<NAME> only when its org matches).
     // Unknown remote name: allow a bare vault entry (e.g. `personal` → vault://knowhow/JWT_PERSONAL).
     ref = remote ? getJwtRef(remote) : jwtRefForRemoteName(name);
     label = `${name} (${ref})`;
@@ -47,7 +50,14 @@ export async function resolveAuthToken(opts: { remote?: string; ref?: string; id
 
   let jwt: string;
   try {
-    jwt = await loadJwtFromRef(ref);
+    if (!opts.ref && remote) {
+      const loaded = await loadJwtForRemote(remote);
+      jwt = loaded.jwt;
+      if (loaded.ref !== ref) label = `${label.replace(/ \(.*\)$/, "")} (${loaded.ref})`;
+      ref = loaded.ref;
+    } else {
+      jwt = await loadJwtFromRef(ref);
+    }
   } catch (err) {
     if (err instanceof VaultLockedError) throw new AuthError(err.message, AUTH_EXIT.LOCKED);
     throw err;

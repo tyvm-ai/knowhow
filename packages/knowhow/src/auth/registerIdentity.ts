@@ -2,7 +2,7 @@ import path from "path";
 import { getOrCreatePublicKey } from "./keyManager";
 import { registerPublicKey, exchangePublicKeyJwt, storeJwt } from "./keyAuth";
 import { getConfig, updateConfig } from "../config";
-import { jwtRefForApi, loadJwtFromRef, sanitizeJwt } from "./jwtStore";
+import { jwtRefForApi, loadJwtForApi, sanitizeJwt } from "./jwtStore";
 import { setOrgIdForApi } from "./environmentAuth";
 
 export interface RegisterIdentityOptions {
@@ -47,8 +47,9 @@ export async function registerIdentity(options: RegisterIdentityOptions = {}): P
   const jwtRef = jwtRefForApi(apiUrl);
   // Env tokens win. Unattended machines (cloud host enrollment) pass the one-time enrollment JWT as KNOWHOW_JWT and
   // keep NO login token afterwards: the registered Ed25519 identity mints short-lived JWTs on demand.
+  // The stored token is read for this project's org (server+org scoped entry; legacy entry only if the org matches).
   const envJwt = sanitizeJwt(process.env.KNOWHOW_JWT);
-  const sourceJwt = envJwt || (await loadJwtFromRef(jwtRef));
+  const sourceJwt = envJwt || (await loadJwtForApi(apiUrl));
   if (!sourceJwt) throw new Error(`No login token in ${jwtRef}. Run \`knowhow login\` first.`);
 
   const orgId = extractOrgIdFromJwt(sourceJwt);
