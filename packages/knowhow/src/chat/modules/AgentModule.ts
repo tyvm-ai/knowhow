@@ -757,6 +757,14 @@ export class AgentModule extends BaseChatModule {
       );
       console.log(`\n🔄 Resuming session: ${sessionId}`);
       console.log(`Agent: ${savedSettings.agentName || session.agentName}`);
+      console.log(
+        `Model: ${savedSettings.model || session.model || "(agent default)"}`
+      );
+      console.log(
+        `Provider: ${
+          savedSettings.provider || session.provider || "(agent default)"
+        }`
+      );
       console.log(`Original task: ${session.initialInput}`);
       console.log(`Status: ${session.status}`);
 

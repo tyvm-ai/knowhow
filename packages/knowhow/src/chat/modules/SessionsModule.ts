@@ -399,8 +399,19 @@ export class SessionsModule extends BaseChatModule {
     try {
       const session = sessionManager.loadSession(id);
       if (session) {
+        const savedSettings = await this.agentModule
+          .loadTaskSettings(session.taskId || id)
+          .catch(() => ({} as { model?: string; provider?: string }));
         console.log(`\n📋 Session found: ${id}`);
         console.log(`   Agent  : ${session.agentName}`);
+        console.log(
+          `   Model  : ${savedSettings.model || session.model || "(agent default)"}`
+        );
+        console.log(
+          `   Provider: ${
+            savedSettings.provider || session.provider || "(agent default)"
+          }`
+        );
         console.log(`   Task   : ${session.initialInput}`);
         console.log(`   Status : ${session.status}`);
 
@@ -448,6 +459,8 @@ export class SessionsModule extends BaseChatModule {
 
           console.log(`\n📋 Found task in filesystem: ${id}`);
           console.log(`   Agent  : ${agentName}`);
+          console.log(`   Model  : ${metadata.model || "(agent default)"}`);
+          console.log(`   Provider: ${metadata.provider || "(agent default)"}`);
           console.log(`   Task   : ${initialInput}`);
           console.log(`   Status : ${metadata.status || "unknown"}`);
 
