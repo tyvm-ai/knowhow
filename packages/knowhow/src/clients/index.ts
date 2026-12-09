@@ -68,6 +68,8 @@ import { GenericOpenRouterClient } from "./openrouter";
 import { GenericDeepSeekClient } from "./deepseek";
 import { GenericMistralClient } from "./mistral";
 import { GitHubCopilotClient } from "./copilot";
+import { ChatGptPlanClient } from "./chatgptPlan";
+import { hasChatGptPlanProfile } from "../auth/chatgptPlan";
 import { GenericLlamaClient } from "./llama";
 import { GenericFireworksClient } from "./fireworks";
 import { GenericMetaClient } from "./meta";
@@ -119,6 +121,12 @@ const BUILT_IN_PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = {
   deepseek: { clientClass: GenericDeepSeekClient },
   mistral: { clientClass: GenericMistralClient },
   "github-copilot": { clientClass: GitHubCopilotClient },
+  // ChatGPT plan usage via Sign in with ChatGPT (`knowhow login chatgpt`).
+  // Local only; registered only when a profile with plan usage exists.
+  chatgpt: {
+    createClient: () =>
+      hasChatGptPlanProfile() ? new ChatGptPlanClient() : null,
+  },
   llama: { clientClass: GenericLlamaClient },
   fireworks: { clientClass: GenericFireworksClient },
   meta: { clientClass: GenericMetaClient },
@@ -153,6 +161,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
   { provider: "xai", envKey: "XAI_API_KEY" },
   { provider: "cerebras", envKey: "CEREBRAS_API_KEY" },
   { provider: "knowhow" },
+  { provider: "chatgpt" },
   { provider: "groq", envKey: "GROQ_API_KEY" },
   { provider: "github", envKey: "GITHUB_TOKEN" },
   { provider: "nvidia", envKey: "NVIDIA_API_KEY" },
@@ -1488,6 +1497,7 @@ export * from "./deepseek";
 export * from "./mistral";
 export * from "./llama";
 export * from "./copilot";
+export * from "./chatgptPlan";
 export * from "./fireworks";
 export * from "./meta";
 export * from "./qwen";

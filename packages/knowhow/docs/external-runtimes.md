@@ -79,14 +79,34 @@ turn on the same session, and cost. Codex and Gemini are covered only by protoco
 - **Provider** (`agents[].provider`) only matters for `runtime: "knowhow"` and decides which model API our loop calls.
 - A ChatGPT plan has two paths:
   - `runtime: "codex"`: the Codex loop under `codex login`. This is available now.
-  - `runtime: "knowhow"` + `provider: "chatgpt"`: our loop on the plan through a `ChatGptPlanClient`.
-    **Next step, not implemented.** Design (see `.knowhow/tasks/subscription-providers/research.md`, sections 1 and 4a):
-    - Auth: the official "Sign in with ChatGPT" OAuth PKCE flow at `auth.openai.com/api/accounts/authorize` and `/oauth/token`,
-      reusing the loopback helper in `src/auth/browserLogin.ts`.
-    - Token store: `~/.knowhow/chatgpt-auth.json` (mode 0600), with refresh. Never read `~/.codex/auth.json`.
-    - Client: a Responses API wrapper with these constraints: `store:false`, `stream:true`, instructions passed as `instructions`
-      (no system role), no temperature or max tokens, function tools only.
-    - Registration: the `chatgpt` provider is registered only when a login profile exists.
+  - `runtime: "knowhow"` + `provider: "chatgpt"`: our loop on the plan through `ChatGptPlanClient`
+    (`src/clients/chatgptPlan.ts`). **Implemented.**
+    - `codex login` does not enable it. Codex keeps its own tokens in `~/.codex/auth.json`, and OpenAI forbids other
+      apps from reusing them. Knowhow registers its own "Sign in with ChatGPT" (SIWC) client. It is the same account
+      and plan: you approve Knowhow once in the browser, and plan limits are shared with Codex.
+    - `knowhow login chatgpt` runs the SIWC OAuth flow: PKCE, a loopback listener at `http://127.0.0.1:1455/auth/callback`
+      (`--port <n>`, 0 = random), and RS256 ID-token verification against JWKS.
+      - The first sign-in uses `dynamic_agent_client`. Later sign-ins use the issued `oaiapp_…` client id.
+      - `--reconsent` shows the consent screen again; `--status` shows who is signed in and whether plan usage is on.
+    - `knowhow logout chatgpt` revokes the refresh token and clears the tokens, but keeps the registration.
+    - Storage (mode 0600): tokens in `~/.knowhow/chatgpt-auth.json` and the host id in `~/.knowhow/chatgpt-host.json`.
+      - Refresh is serialised with a lock file and happens 5 minutes before expiry. Refresh tokens rotate.
+      - Override the directory with `KNOWHOW_CHATGPT_HOME`.
+    - Registration: the `chatgpt` provider is registered only when the active profile was granted
+      `chatgpt.tokens.use.direct`. Models come from `GET /v1/models` (`.models`, `visibility: "list"`).
+    - Requests:
+      - `POST https://api.openai.com/v1/responses` with `store:false` and `stream:true` (SSE), sending the full history.
+        System messages become `instructions`.
+      - Tools are grouped in a `knowhow` namespace, and `function_call` items are sent back with `namespace`.
+      - Forbidden fields (`temperature`, `max_output_tokens`, `metadata`, `user`, …) are never sent.
+      - Encrypted reasoning items are round-tripped.
+      - A 401 refreshes the token once. A 429 is never retried.
+      - Cost is reported as $0 (billed to the plan).
+    - Not supported on plan usage: embeddings, audio, image generation, hosted tools, and the Files API.
+    - Usage: `knowhow login chatgpt`, then `knowhow agent --provider chatgpt --model <slug> --input "..."`.
+      Manage limits at https://chatgpt.com/settings/usage.
+    - No new dependencies: the implementation uses only Node `crypto`, `http`, `fs` and `fetch`. The official DevKit
+      (`@siwc/local`) is under a noncommercial license, so none of its code is used.
 - Subscription auth is for the user's own machine or worker. Don't pool or share accounts, and use API keys in hosted sandboxes.
 
 ## Known limitations

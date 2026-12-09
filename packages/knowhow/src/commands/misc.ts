@@ -23,8 +23,10 @@ export function addInitCommand(program: Command): void {
 
 export function addLoginCommand(program: Command): void {
   program
-    .command("login")
-    .description("Login to knowhow")
+    .command("login [provider]")
+    .description(
+      "Login to knowhow, or `knowhow login chatgpt` to use your ChatGPT plan (Sign in with ChatGPT)"
+    )
     .option("--jwt", "Use manual JWT input instead of browser login")
     .option("-i, --identity <path>", "Ed25519 private key to use for public-key login")
     .option("--register-identity", "Register an Ed25519 identity using the login token stored in the secrets vault")
@@ -35,7 +37,10 @@ export function addLoginCommand(program: Command): void {
       "--org [name-or-id]",
       "Change organization: bare --org picks it in the browser; with a value logs in to that org"
     )
-    .action(async (options: {
+    .option("--status", "chatgpt: show the ChatGPT sign-in status and exit")
+    .option("--reconsent", "chatgpt: ask ChatGPT to show the consent screen again")
+    .option("--port <port>", "chatgpt: loopback callback port (default 1455, 0 = random)")
+    .action(async (provider: string | undefined, options: {
       jwt?: boolean;
       identity?: string;
       registerIdentity?: boolean;
@@ -43,7 +48,19 @@ export function addLoginCommand(program: Command): void {
       apiUrl?: string;
       remote?: string;
       org?: string | boolean;
+      status?: boolean;
+      reconsent?: boolean;
+      port?: string;
     }) => {
+      if (provider) {
+        if (provider.toLowerCase() !== "chatgpt") {
+          throw new Error(`Unknown login provider '${provider}'. Supported: chatgpt`);
+        }
+        const { runChatGptLogin } = await import("./chatgpt");
+        await runChatGptLogin(options);
+        return;
+      }
+
       if (options.keyGen) {
         if (options.jwt || options.registerIdentity) {
           throw new Error("--key-gen cannot be used with --jwt or --register-identity");
@@ -91,6 +108,19 @@ export function addLoginCommand(program: Command): void {
       }
 
       await login(options.jwt, options.identity, apiUrl, options.remote, { org: options.org });
+    });
+}
+
+export function addLogoutCommand(program: Command): void {
+  program
+    .command("logout <provider>")
+    .description("Sign out of a provider (supported: chatgpt)")
+    .action(async (provider: string) => {
+      if (provider.toLowerCase() !== "chatgpt") {
+        throw new Error(`Unknown logout provider '${provider}'. Supported: chatgpt`);
+      }
+      const { runChatGptLogout } = await import("./chatgpt");
+      await runChatGptLogout();
     });
 }
 

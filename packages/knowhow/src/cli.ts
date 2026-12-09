@@ -49,6 +49,7 @@ import {
 import {
   addInitCommand,
   addLoginCommand,
+  addLogoutCommand,
   addUpdateCommand,
   addGenerateCommand,
   addEmbedCommands,
@@ -129,6 +130,7 @@ async function main() {
   // Register all commands
   addInitCommand(program);
   addLoginCommand(program);
+  addLogoutCommand(program);
   addRemoteCommand(program);
   addSecretsCommand(program);
   addAuthCommand(program);
