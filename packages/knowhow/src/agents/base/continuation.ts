@@ -80,6 +80,29 @@ function isFinalAnswerTool(name: string | undefined): boolean {
   return !!name && (name === "finalAnswer" || name.endsWith("finalAnswer"));
 }
 
+/** True when `toolCall` is finalAnswer called with the reuse sentinel. */
+export function isFinalAnswerReuseCall(toolCall: {
+  function?: { name?: string; arguments?: any };
+}): boolean {
+  if (!isFinalAnswerTool(toolCall?.function?.name)) return false;
+  const rawArgs = toolCall.function.arguments;
+  let args: any = rawArgs;
+  if (typeof rawArgs === "string") {
+    try {
+      args = JSON.parse(rawArgs);
+    } catch {
+      args = rawArgs;
+    }
+  }
+  const answer =
+    typeof args === "string"
+      ? args
+      : Array.isArray(args)
+      ? args[0]
+      : args?.answer;
+  return isFinalAnswerReuse(answer);
+}
+
 /**
  * If `toolCall` is a finalAnswer call whose answer is the reuse sentinel,
  * return a copy whose answer is `lastAssistantContent`. Otherwise (or when no

@@ -107,3 +107,42 @@ describe("finalAnswer reuse sentinel", () => {
     expect(messageText(undefined)).toBe("");
   });
 });
+
+describe("truncation detection vs finalAnswer reuse", () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { BaseAgent } = require("../../src/agents/base/base");
+  const detect = (toolCalls: any[], response: any) =>
+    BaseAgent.prototype.detectTruncatedToolCalls.call(
+      { log() {} },
+      toolCalls,
+      response,
+      toolCalls
+    );
+  const fa = (answer: string) => ({
+    id: "t",
+    type: "function",
+    function: { name: "finalAnswer", arguments: JSON.stringify({ answer }) },
+  });
+
+  it("does not flag finalAnswer('final_answer') after a long text block", () => {
+    const longText = "x".repeat(9000);
+    const response = {
+      usage: { completion_tokens: 2346 },
+      choices: [
+        { message: { role: "assistant", content: longText } },
+        { message: { role: "assistant", tool_calls: [fa("final_answer")] } },
+      ],
+    };
+    expect(detect([fa("final_answer")], response)).toBeNull();
+  });
+
+  it("does not flag the sentinel even when text is not in the response", () => {
+    const response = { usage: { completion_tokens: 2346 }, choices: [] };
+    expect(detect([fa("final_answer")], response)).toBeNull();
+  });
+
+  it("still flags tiny args when output tokens were not spent on text", () => {
+    const response = { usage: { completion_tokens: 3000 }, choices: [] };
+    expect(detect([fa("short")], response)).not.toBeNull();
+  });
+});

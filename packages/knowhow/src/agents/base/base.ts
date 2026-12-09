@@ -23,6 +23,7 @@ import {
   shouldNagForRequiredTool,
   buildRequiredToolNag,
   resolveFinalAnswerReuse,
+  isFinalAnswerReuseCall,
   messageText,
 } from "./continuation";
 import { ToolsService } from "../../services/Tools";
@@ -1642,6 +1643,8 @@ export abstract class BaseAgent implements IAgent {
             allResponseToolCalls
           );
           if (truncationWarning) {
+            // Keep the reusable answer for the retry's finalAnswer("final_answer").
+            this.lastAssistantContent = reuseContent || null;
             messages.push(truncationWarning as Message);
             this.updateCurrentThread(messages);
             return this.call(userInput, messages);
@@ -2184,9 +2187,25 @@ export abstract class BaseAgent implements IAgent {
     // Percentage-based heuristic: if actual arg chars are less than ~10% of the
     // expected chars (outputTokens * 4 chars/token), the output was likely truncated.
     // Only apply when outputTokens > 1000 to avoid false positives on small responses.
-    const expectedArgChars = outputTokens * 4;
+    // Visible text in the same response (e.g. Anthropic text + tool_use split
+    // across choices) also consumes output tokens, so discount it.
+    const visibleTextChars = (response?.choices || []).reduce(
+      (sum, c) => sum + messageText(c?.message as Message).length,
+      0
+    );
+    const expectedArgTokens = Math.max(
+      0,
+      outputTokens - Math.ceil(visibleTextChars / 4)
+    );
+    const expectedArgChars = expectedArgTokens * 4;
+    // finalAnswer("final_answer") is intentionally tiny.
+    const onlyReuseSentinels = callsForSizeCheck.every((tc) =>
+      isFinalAnswerReuseCall(tc)
+    );
     const suspiciouslySmallArgs =
-      outputTokens > 1000 && totalArgLength < expectedArgChars * 0.1;
+      !onlyReuseSentinels &&
+      expectedArgTokens > 1000 &&
+      totalArgLength < expectedArgChars * 0.1;
 
     for (const toolCall of toolCalls) {
       const args = toolCall.function?.arguments || "";
