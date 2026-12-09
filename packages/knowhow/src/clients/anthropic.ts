@@ -279,7 +279,7 @@ export class GenericAnthropicClient implements GenericClient {
    * Clean JSON Schema for Anthropic API compatibility.
    * Removes unsupported fields like additionalProperties, $ref, $defs, positional.
    */
-  private cleanSchemaForAnthropic(schema: any): any {
+  private cleanSchemaForAnthropic(schema: any, isPropertiesMap = false): any {
     if (!schema || typeof schema !== "object") {
       return schema;
     }
@@ -297,11 +297,16 @@ export class GenericAnthropicClient implements GenericClient {
       }
 
       // Skip unsupported properties
+      // - positional / usesContext: internal knowhow tool flags, not JSON Schema
+      // Keys inside a `properties` map are user-defined property names, so they
+      // are never filtered (a tool may legitimately have a "positional" arg).
       if (
-        key === "additionalProperties" ||
-        key === "$ref" ||
-        key === "$defs" ||
-        key === "positional"
+        !isPropertiesMap &&
+        (key === "additionalProperties" ||
+          key === "$ref" ||
+          key === "$defs" ||
+          key === "positional" ||
+          key === "usesContext")
       ) {
         continue;
       }
@@ -310,7 +315,10 @@ export class GenericAnthropicClient implements GenericClient {
 
       // Recursively clean nested objects
       if (typeof value === "object" && value !== null) {
-        cleaned[key] = this.cleanSchemaForAnthropic(value);
+        cleaned[key] = this.cleanSchemaForAnthropic(
+          value,
+          !isPropertiesMap && key === "properties"
+        );
       }
       // Copy primitive values as-is
       else {

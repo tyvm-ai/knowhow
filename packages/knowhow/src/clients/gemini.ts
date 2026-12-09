@@ -367,7 +367,7 @@ export class GenericGeminiClient implements GenericClient {
    * @param schema The schema object to clean
    * @returns A cleaned schema object compatible with Gemini API
    */
-  private cleanSchemaForGemini(schema: any): any {
+  private cleanSchemaForGemini(schema: any, isPropertiesMap = false): any {
     if (!schema || typeof schema !== "object") {
       return schema;
     }
@@ -388,12 +388,16 @@ export class GenericGeminiClient implements GenericClient {
       // - additionalProperties: not supported by Gemini
       // - $ref: JSON Schema references not supported
       // - $defs: JSON Schema definitions not supported
-      // - positional: internal knowhow property, not part of JSON Schema
+      // - positional / usesContext: internal knowhow tool flags, not JSON Schema
+      // Keys inside a `properties` map are user-defined property names, so they
+      // are never filtered (a tool may legitimately have a "positional" arg).
       if (
-        key === "additionalProperties" ||
-        key === "$ref" ||
-        key === "$defs" ||
-        key === "positional"
+        !isPropertiesMap &&
+        (key === "additionalProperties" ||
+          key === "$ref" ||
+          key === "$defs" ||
+          key === "positional" ||
+          key === "usesContext")
       ) {
         continue;
       }
@@ -412,11 +416,32 @@ export class GenericGeminiClient implements GenericClient {
       }
       // Recursively clean nested objects
       else if (typeof value === "object" && value !== null) {
-        cleaned[key] = this.cleanSchemaForGemini(value);
+        cleaned[key] = this.cleanSchemaForGemini(
+          value,
+          !isPropertiesMap && key === "properties"
+        );
       }
       // Copy primitive values as-is
       else {
         cleaned[key] = value;
+      }
+    }
+
+    // Gemini rejects schemas whose `required` lists names that aren't declared
+    // in `properties` ("required[N]: property is not defined"). OpenAI ignores
+    // this, so a sloppy tool definition would only break Gemini — drop them.
+    if (!isPropertiesMap && Array.isArray(cleaned.required)) {
+      const props =
+        cleaned.properties && typeof cleaned.properties === "object"
+          ? cleaned.properties
+          : {};
+      cleaned.required = cleaned.required.filter(
+        (name: unknown) =>
+          typeof name === "string" &&
+          Object.prototype.hasOwnProperty.call(props, name)
+      );
+      if (cleaned.required.length === 0) {
+        delete cleaned.required;
       }
     }
 
@@ -574,10 +599,17 @@ export class GenericGeminiClient implements GenericClient {
       // Map Google response to generic CompletionResponse
       const choices: CompletionResponse["choices"] =
         response.candidates?.map((candidate) => {
+          // `response.functionCalls` is an SDK getter derived from the first
+          // candidate's functionCall parts. Seeding from it AND walking the
+          // parts below duplicated every tool call (each tool ran twice). Only
+          // fall back to the top-level list when the parts carry no calls.
+          const partsHaveCalls = !!candidate?.content?.parts?.some(
+            (p: any) => p && p.functionCall
+          );
           const message: OutputMessage = {
-            role: candidate.content.role === "model" ? "assistant" : "user",
+            role: candidate.content?.role === "model" ? "assistant" : "user",
             content: "", // Initialize content
-            tool_calls: [...toolCalls], // Initialize tool calls
+            tool_calls: partsHaveCalls ? [] : [...toolCalls],
           };
 
           // Collect text and tool_use parts
