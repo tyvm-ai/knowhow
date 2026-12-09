@@ -1,6 +1,7 @@
 import type { Assistant } from "../../types";
 import { ClaudeCodeAgent, ClaudeCodeAgentOptions } from "./ClaudeCodeAgent";
 
+export * from "./ExternalCliAgent";
 export * from "./ClaudeCodeAgent";
 export * from "./claudeStream";
 

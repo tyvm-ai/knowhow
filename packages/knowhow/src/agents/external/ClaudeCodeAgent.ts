@@ -21,19 +21,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { randomUUID } from "crypto";
-import { EventService } from "../../services/EventService";
-import { MessageProcessor } from "../../services/MessageProcessor";
-import { ToolsService } from "../../services/Tools";
-import { Message, ToolCall } from "../../clients/types";
-import { IAgent } from "../interface";
-import {
-  ExternalRuntimeEvent,
-  ExternalUsage,
-  claudeInterruptLine,
-  claudeUserLine,
-  historyAsContext,
-  parseClaudeStreamLine,
-} from "./claudeStream";
+import { Message } from "../../clients/types";
+import { ExternalCliAgent } from "./ExternalCliAgent";
+import { claudeInterruptLine, claudeUserLine, parseClaudeStreamLine } from "./claudeStream";
 
 export type ClaudeCodeAuthMode = "subscription" | "api-key" | "inherit";
 
@@ -73,28 +63,6 @@ export interface ClaudeCodeAgentOptions {
   /** Extra CLI args appended verbatim. */
   extraArgs?: string[];
 }
-
-const EVENT_TYPES = {
-  newThread: "new_thread",
-  threadUpdate: "thread_update",
-  costUpdate: "cost_update",
-  agentLog: "agent:log",
-  toolCall: "tool:pre_call",
-  toolUsed: "tool:post_call",
-  agentStatus: "agent:status",
-  notStarted: "not_started",
-  inProgress: "in_progress",
-  done: "done",
-  pause: "pause",
-  kill: "kill",
-  unpause: "unpause",
-  agentMsg: "agent:msg",
-  userSay: "user:say",
-  agentSay: "agent:say",
-  agentNewTask: "agent:newTask",
-  agentTaskComplete: "agent:taskComplete",
-  tokenUsage: "agent:tokenUsage",
-};
 
 /** Resolve how to launch this knowhow CLI again (for the MCP bridge). */
 export function resolveKnowhowCommand(): { command: string; args: string[] } {
@@ -150,123 +118,27 @@ export function buildClaudeEnv(
   return env;
 }
 
-export class ClaudeCodeAgent implements IAgent {
-  name: string;
-  description: string;
-  eventTypes = { ...EVENT_TYPES };
-  agentEvents = new EventService();
-  /** Stub tool surface so setupAgent's askHuman override etc. still work. */
-  tools = new ToolsService();
-  messageProcessor = new MessageProcessor();
-  /** Claude Code session id (for --resume). */
-  claudeSessionId: string | undefined;
-  /** Tools/MCP servers reported by Claude Code at init. */
-  runtimeTools: string[] = [];
-  mcpServers: { name: string; status?: string }[] = [];
+export class ClaudeCodeAgent extends ExternalCliAgent {
+  protected readonly provider = "claude-code";
+  protected readonly runtimeLabel = "Claude Code";
 
   private opts: ClaudeCodeAgentOptions;
-  private model: string;
-  private provider = "claude-code";
-  private threads: Message[][] = [[]];
-  private totalCostUsd = 0;
-  private baseCostUsd = 0; // cost of previous processes in this task
-  private usage = { totalInputTokens: 0, totalOutputTokens: 0, totalCacheReadTokens: 0, totalCacheWriteTokens: 0 };
-  private seenUsageIds = new Set<string>();
-  private pending: Message[] = [];
-  private paused = false;
-  private killed = false;
-  private turnActive = false;
   private child: ChildProcess | null = null;
   private mcpConfigPath: string | null = null;
-  private taskId: string | undefined;
-  private parentTaskId: string | null = null;
-  private status: string = EVENT_TYPES.notStarted;
-  private maxSpendUsd: number | null = null;
-  private maxRunTimeMs: number | null = null;
-  private runTimer: NodeJS.Timeout | null = null;
-  private pendingToolCalls = new Map<string, ToolCall>();
-  private lastResult = "";
-  private finish: ((r: string) => void) | null = null;
-  private fail: ((e: Error) => void) | null = null;
   private stderrTail = "";
 
   constructor(opts: ClaudeCodeAgentOptions = {}) {
-    this.opts = { ...opts };
-    this.name = opts.name ?? "ClaudeCode";
-    this.description =
-      opts.description ??
-      "Runs the Claude Code CLI (claude -p) as the agent loop, using the user's Claude subscription. Has the user's Knowhow MCP servers as mcp__knowhow__* tools.";
-    this.model = opts.model ?? "";
-    this.agentEvents.setMaxListeners?.(100);
-  }
-
-  // ---------------------------------------------------------------- config API
-
-  getModel() { return this.model; }
-  setModel(model: string) { if (model) this.model = model; }
-  getProvider() { return this.provider; }
-  setProvider(_provider: string) { /* always claude-code */ }
-  setModelPreferences(prefs: { model?: string }[] = []) {
-    const m = prefs.find((p) => p?.model)?.model;
-    if (m) this.model = m;
-  }
-  getReasoningEffort(): undefined { return undefined; }
-  setReasoningEffort(_v: any) {}
-  getSummarizeReasoning() { return false; }
-  setSummarizeReasoning(_v: boolean) {}
-  restoreEnabledTools(_names: string[]) {}
-  getEnabledToolNames(): string[] { return [...this.runtimeTools]; }
-  setMaxTurns(_n: number | null) {}
-  setMaxRunTime(ms: number | null) { this.maxRunTimeMs = ms; }
-  setMaxSpend(usd: number | null) { this.maxSpendUsd = usd; }
-  setParentTaskId(id: string | null) { this.parentTaskId = id; }
-  requestCompact() {
-    // Claude Code compacts itself; forward as a slash command on the next turn.
-    this.addPendingUserMessage({ role: "user", content: "/compact" });
-  }
-
-  getThreads() { return this.threads; }
-  getTotalCostUsd() { return this.totalCostUsd; }
-  getTokenUsage() { return { ...this.usage }; }
-  getPendingUserMessageCount() { return this.pending.length; }
-  getStatus() { return this.status; }
-
-  newTask(taskId?: string) {
-    this.stopChild();
-    this.taskId = taskId;
-    this.threads = [[]];
-    this.totalCostUsd = 0;
-    this.baseCostUsd = 0;
-    this.usage = { totalInputTokens: 0, totalOutputTokens: 0, totalCacheReadTokens: 0, totalCacheWriteTokens: 0 };
-    this.seenUsageIds.clear();
-    this.pending = [];
-    this.paused = false;
-    this.killed = false;
-    this.turnActive = false;
-    this.pendingToolCalls.clear();
-    this.lastResult = "";
-    this.claudeSessionId = undefined;
-    this.status = EVENT_TYPES.notStarted;
-    this.agentEvents.emit(this.eventTypes.agentNewTask, { taskId });
-  }
-
-  // ----------------------------------------------------------------- logging
-
-  private log(message: string, level: "info" | "warn" | "error" = "info") {
-    this.agentEvents.emit(this.eventTypes.agentLog, {
-      agentName: this.name,
-      message,
-      level,
-      timestamp: Date.now(),
-      taskId: this.taskId,
+    super(opts, {
+      name: "ClaudeCode",
+      description:
+        "Runs the Claude Code CLI (claude -p) as the agent loop, using the user's Claude subscription. Has the user's Knowhow MCP servers as mcp__knowhow__* tools.",
     });
+    this.opts = { ...opts };
   }
 
-  private pushMessage(m: Message) {
-    this.threads[this.threads.length - 1].push(m);
-    this.agentEvents.emit(this.eventTypes.threadUpdate, this.threads[this.threads.length - 1]);
-  }
-
+  /** Claude Code session id (for --resume). */
+  get claudeSessionId() { return this.runtimeSessionId; }
+  set claudeSessionId(id: string | undefined) { this.runtimeSessionId = id; }
 
   // ------------------------------------------------------------- process args
 
@@ -324,7 +196,7 @@ export class ClaudeCodeAgent implements IAgent {
     });
     child.stdin!.on("error", () => {/* EPIPE after exit is handled by 'exit' */});
     child.on("error", (err) => {
-      this.fail?.(new Error(`Failed to start Claude Code (${bin}): ${err.message}. Install with: npm i -g @anthropic-ai/claude-code`));
+      this.failRun(new Error(`Failed to start Claude Code (${bin}): ${err.message}. Install with: npm i -g @anthropic-ai/claude-code`));
     });
     child.on("exit", (code, signal) => {
       if (this.child === child) this.child = null;
@@ -336,27 +208,28 @@ export class ClaudeCodeAgent implements IAgent {
           this.complete(this.lastResult);
         } else {
           const tail = this.stderrTail.trim();
-          this.fail?.(new Error(`Claude Code exited (code ${code}${signal ? `, ${signal}` : ""})${tail ? `: ${tail}` : ""}`));
+          this.failRun(new Error(`Claude Code exited (code ${code}${signal ? `, ${signal}` : ""})${tail ? `: ${tail}` : ""}`));
         }
       }
     });
   }
 
-  private write(line: string) {
-    if (!this.child?.stdin?.writable) {
-      this.startChild();
-    }
-    this.child!.stdin!.write(line);
+  // --------------------------------------------------------- transport hooks
+
+  protected startTurn(message: Message) {
+    if (!this.child?.stdin?.writable) this.startChild();
+    this.child!.stdin!.write(claudeUserLine(message.content));
   }
 
-  private sendUser(message: Message) {
-    this.turnActive = true;
-    this.status = EVENT_TYPES.inProgress;
-    this.pushMessage({ role: "user", content: message.content });
-    this.write(claudeUserLine(message.content));
+  protected interruptTurn() {
+    this.child?.stdin?.write(claudeInterruptLine(randomUUID()));
   }
 
-  private stopChild() {
+  protected isTransportLive() {
+    return !!this.child?.stdin?.writable;
+  }
+
+  protected stopTransport() {
     const child = this.child;
     this.child = null;
     if (!child) return;
@@ -366,207 +239,10 @@ export class ClaudeCodeAgent implements IAgent {
     child.once("exit", () => clearTimeout(t));
   }
 
-  // ------------------------------------------------------------- event mapping
-
-  /** Map one normalized runtime event onto Knowhow agent events (public for tests). */
-  handleEvent(evt: ExternalRuntimeEvent) {
-    switch (evt.kind) {
-      case "init": {
-        if (evt.sessionId) this.claudeSessionId = evt.sessionId;
-        if (evt.model) this.model = evt.model;
-        this.runtimeTools = evt.tools;
-        this.mcpServers = evt.mcpServers;
-        const mcp = evt.mcpServers.map((s) => `${s.name}:${s.status ?? "?"}`).join(", ");
-        this.log(`Claude Code session ${evt.sessionId} (model ${evt.model}); ${evt.tools.length} tools${mcp ? `; MCP ${mcp}` : ""}`);
-        const failed = evt.mcpServers.filter((s) => s.status && s.status !== "connected");
-        if (failed.length) this.log(`MCP servers not connected: ${failed.map((s) => `${s.name} (${s.status})`).join(", ")}`, "warn");
-        break;
-      }
-      case "text":
-        this.pushMessage({ role: "assistant", content: evt.text });
-        this.agentEvents.emit(this.eventTypes.agentSay, { message: evt.text });
-        break;
-      case "thinking":
-        this.log(`💭 ${evt.text.slice(0, 500)}`);
-        break;
-      case "tool_use":
-        this.pendingToolCalls.set(evt.toolCall.id, evt.toolCall);
-        this.pushMessage({ role: "assistant", content: "", tool_calls: [evt.toolCall] });
-        this.agentEvents.emit(this.eventTypes.toolCall, { toolCall: evt.toolCall });
-        break;
-      case "tool_result": {
-        const toolCall =
-          this.pendingToolCalls.get(evt.toolCallId) ??
-          ({ id: evt.toolCallId, type: "function", function: { name: "unknown", arguments: "{}" } } as ToolCall);
-        this.pendingToolCalls.delete(evt.toolCallId);
-        const content = evt.isError ? `Error: ${evt.content}` : evt.content;
-        this.pushMessage({ role: "tool", tool_call_id: evt.toolCallId, name: toolCall.function.name, content });
-        this.agentEvents.emit(this.eventTypes.toolUsed, { toolCall, functionResp: content });
-        break;
-      }
-      case "usage":
-        this.addUsage(evt.usage);
-        break;
-      case "result":
-        this.onResult(evt);
-        break;
-      default:
-        break;
-    }
-  }
-
-  private addUsage(u: ExternalUsage) {
-    if (u.messageId) {
-      if (this.seenUsageIds.has(u.messageId)) return;
-      this.seenUsageIds.add(u.messageId);
-    }
-    this.usage.totalInputTokens += u.inputTokens;
-    this.usage.totalOutputTokens += u.outputTokens;
-    this.usage.totalCacheReadTokens += u.cacheReadTokens;
-    this.usage.totalCacheWriteTokens += u.cacheWriteTokens;
-    this.agentEvents.emit(this.eventTypes.tokenUsage, {
-      timestamp: Date.now(),
-      inputTokens: u.inputTokens,
-      outputTokens: u.outputTokens,
-      cacheReadTokens: u.cacheReadTokens,
-      cacheWriteTokens: u.cacheWriteTokens,
-      ...this.usage,
-    });
-  }
-
-  private onResult(evt: Extract<ExternalRuntimeEvent, { kind: "result" }>) {
-    this.turnActive = false;
-    if (evt.sessionId) this.claudeSessionId = evt.sessionId;
-    if (typeof evt.costUsd === "number") {
-      // total_cost_usd is cumulative for the current claude process
-      this.totalCostUsd = this.baseCostUsd + evt.costUsd;
-      this.agentEvents.emit(this.eventTypes.costUpdate, this.totalCostUsd);
-    }
-    this.lastResult = evt.result || (evt.isError ? `Claude Code error: ${evt.subtype ?? "unknown"}` : this.lastResult);
-    if (evt.isError) this.log(`Claude Code turn ended with ${evt.subtype}: ${evt.result}`, "warn");
-    this.agentEvents.emit(this.eventTypes.threadUpdate, this.threads[this.threads.length - 1]);
-    void this.afterTurn();
-  }
-
-  private async afterTurn() {
-    if (this.killed) return this.complete(this.lastResult);
-    if (this.maxSpendUsd != null && this.totalCostUsd >= this.maxSpendUsd) {
-      this.log(`Spend limit $${this.maxSpendUsd} reached ($${this.totalCostUsd.toFixed(4)})`, "warn");
-      return this.complete(this.lastResult);
-    }
-    while (this.paused && !this.killed) {
-      await new Promise((r) => this.agentEvents.once(this.eventTypes.unpause, r));
-    }
-    if (this.killed) return this.complete(this.lastResult);
-    const next = this.pending.shift();
-    if (next) return this.sendUser(next);
-    this.complete(this.lastResult);
-  }
-
-  private complete(result: string) {
-    if (!this.finish) return;
-    const finish = this.finish;
-    this.finish = null;
-    this.fail = null;
-    if (this.runTimer) clearTimeout(this.runTimer);
-    this.runTimer = null;
-    this.stopChild();
-    this.baseCostUsd = this.totalCostUsd;
+  protected onRunComplete() {
     if (this.mcpConfigPath) {
       try { fs.unlinkSync(this.mcpConfigPath); } catch {}
       this.mcpConfigPath = null;
-    }
-    if (this.status !== EVENT_TYPES.kill) this.status = EVENT_TYPES.done;
-    this.agentEvents.emit(this.eventTypes.done, result);
-    finish(result);
-  }
-
-  // ------------------------------------------------------------------ run API
-
-  async call(userInput: string | any, messages: Message[] = []): Promise<string> {
-    if (this.finish) throw new Error(`${this.name} is already running`);
-    this.killed = false;
-    let content: Message["content"] = userInput;
-    if (Array.isArray(messages) && messages.length && !this.claudeSessionId) {
-      // resumed/forked Knowhow task: replay prior history as context
-      const history = historyAsContext(messages.slice(0, -1));
-      const text = typeof userInput === "string" ? userInput : JSON.stringify(userInput);
-      if (history) content = `<previous_conversation>\n${history}\n</previous_conversation>\n\n${text}`;
-    }
-    return new Promise<string>((resolve, reject) => {
-      this.finish = resolve;
-      this.fail = (err) => {
-        this.finish = null;
-        this.fail = null;
-        if (this.runTimer) clearTimeout(this.runTimer);
-        this.stopChild();
-        this.log(err.message, "error");
-        this.status = EVENT_TYPES.done;
-        this.agentEvents.emit(this.eventTypes.done, `Error: ${err.message}`);
-        reject(err);
-      };
-      if (this.maxRunTimeMs) {
-        this.runTimer = setTimeout(() => {
-          this.log(`Max run time ${this.maxRunTimeMs}ms reached, stopping`, "warn");
-          void this.kill();
-        }, this.maxRunTimeMs);
-        this.runTimer.unref?.();
-      }
-      try {
-        this.sendUser({ role: "user", content });
-      } catch (e: any) {
-        this.fail(e);
-      }
-    });
-  }
-
-  addPendingUserMessage(message: Message) {
-    if (this.pending.some((m) => m.content === message.content)) return;
-    this.agentEvents.emit(this.eventTypes.userSay, message.content);
-    // Between turns (or before start) with a live process: send right away.
-    if (this.finish && !this.turnActive && !this.paused) {
-      this.sendUser(message);
-      return;
-    }
-    this.pending.push(message);
-  }
-
-  interrupt(message?: string) {
-    if (message && message !== "User interrupted this action you were waiting on") {
-      this.addPendingUserMessage({ role: "user", content: message });
-    }
-    if (this.turnActive && this.child?.stdin?.writable) {
-      this.log("Interrupting Claude Code turn");
-      this.child.stdin.write(claudeInterruptLine(randomUUID()));
-    }
-  }
-
-  /** Pause holds queued input at the next turn boundary; Claude Code itself cannot be paused mid-turn. */
-  pause() {
-    this.paused = true;
-    this.status = EVENT_TYPES.pause;
-    this.agentEvents.emit(this.eventTypes.pause, this);
-  }
-
-  unpause() {
-    this.paused = false;
-    this.status = EVENT_TYPES.inProgress;
-    this.agentEvents.emit(this.eventTypes.unpause, this);
-  }
-
-  async kill() {
-    if (this.killed || this.status === EVENT_TYPES.done) return;
-    this.killed = true;
-    this.status = EVENT_TYPES.kill;
-    this.agentEvents.emit(this.eventTypes.kill, this);
-    if (this.paused) this.agentEvents.emit(this.eventTypes.unpause, this);
-    if (this.turnActive && this.child?.stdin?.writable) {
-      this.child.stdin.write(claudeInterruptLine(randomUUID()));
-      // give it a moment to emit a result, then force it
-      const t = setTimeout(() => this.complete(this.lastResult || "Killed"), 5000);
-      t.unref?.();
-    } else {
-      this.complete(this.lastResult || "Killed");
     }
   }
 }
