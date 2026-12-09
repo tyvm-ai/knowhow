@@ -31,7 +31,8 @@ describe("JsonRpcPeer", () => {
   });
 
   it("rejects pending requests on close", async () => {
-    const { a } = pair();
+    // No peer on the other end, so the request can only end via close().
+    const a = new JsonRpcPeer(new PassThrough(), new PassThrough());
     const p = a.request("never");
     a.close(new Error("bye"));
     await expect(p).rejects.toThrow("bye");
