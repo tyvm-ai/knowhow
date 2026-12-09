@@ -130,6 +130,18 @@ describe("acpMapping", () => {
     expect(m.takeTurnResult()).toBe("Done");
   });
 
+  it("defers tool_use until the tool input streams in", () => {
+    const m = new AcpUpdateMapper();
+    expect(m.update({ update: { sessionUpdate: "tool_call", toolCallId: "z", name: "Bash", title: "Terminal", status: "pending", rawInput: {} } })).toEqual([]);
+    const [use] = m.update({ update: { sessionUpdate: "tool_call_update", toolCallId: "z", title: "echo hi", rawInput: { command: "echo hi" } } }) as any[];
+    expect(use.kind).toBe("tool_use");
+    expect(JSON.parse(use.toolCall.function.arguments)).toEqual({ title: "echo hi", command: "echo hi" });
+    m.update({ update: { sessionUpdate: "tool_call_update", toolCallId: "z", rawInput: { command: "echo hi", description: "d" } } });
+    expect(JSON.parse(use.toolCall.function.arguments).description).toBe("d");
+    const [res] = m.update({ update: { sessionUpdate: "tool_call_update", toolCallId: "z", status: "completed", rawOutput: "hi" } }) as any[];
+    expect(res).toMatchObject({ kind: "tool_result", content: "hi", isError: false });
+  });
+
   it("summarizes diffs and converts prompts / mcp servers / permissions", () => {
     expect(acpToolContentText([{ type: "diff", path: "/a.ts", oldText: "1\n2", newText: "1\n2\n3" }])).toBe("[diff] edited /a.ts (2 → 3 lines)");
     expect(toAcpPrompt("hi")).toEqual([{ type: "text", text: "hi" }]);

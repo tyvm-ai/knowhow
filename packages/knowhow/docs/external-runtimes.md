@@ -1,4 +1,4 @@
-# External agent runtimes: Claude Code (and the pattern for Codex, etc.)
+# External agent runtimes: Claude Code, ACP (Codex, Gemini, ...) and `knowhow acp`
 
 Branch: `feature/claude-code-runtime`
 
@@ -27,12 +27,67 @@ event rendering, threads, sync-fs/sync-remote, cost/usage, and **our MCPs**.
 - `auth: "api-key"` / `"inherit"` keep env.
 - Subscription mode is for the user's machine / their own `knowhow worker` only. Hosted sandboxes should use API key or Bedrock/Vertex. Never pool/rotate accounts.
 
-## Adding Codex (sketch)
-1. `codexStream.ts`: parse `codex exec --json` JSONL (`thread.started`, `item.started/completed` with `agent_message`, `command_execution`, `mcp_tool_call`, `turn.completed` usage) into the same `ExternalRuntimeEvent`.
-2. `CodexAgent.ts`: copy the ClaudeCodeAgent lifecycle; Codex `exec` is one turn per process, so follow-ups use `codex exec resume <thread_id>`.
-3. MCP: pass `-c mcp_servers.knowhow.command=knowhow -c 'mcp_servers.knowhow.args=["mcp","serve","--servers","*"]'` (or a temp `CODEX_HOME/config.toml`).
-4. Auth: `codex login` (ChatGPT plan); strip `OPENAI_API_KEY` in subscription mode.
-5. Register `externalRuntimes.codex` and the `runtime: "codex"` type.
+## Layering
+```
+ExternalCliAgent (src/agents/external/ExternalCliAgent.ts)  shared lifecycle: events, threads,
+  |   cost/usage, pending queue, pause/kill/interrupt, call()/done, IAgent duck-typing.
+  |   Hooks: startTurn, interruptTurn, stopTransport, isTransportLive, releaseTransport, onNewTask
+  +-- ClaudeCodeAgent   transport: `claude -p` stream-json
+  +-- AcpAgent          transport: Agent Client Protocol (JSON-RPC over stdio) to any ACP agent
+```
+`src/acp/jsonRpc.ts` is a small hand-rolled ndjson JSON-RPC peer. We don't use the
+ESM-only `@agentclientprotocol/sdk`. `src/agents/external/acpMapping.ts` converts
+`session/update` into the same `ExternalRuntimeEvent`s that the Claude stream parser produces.
+
+## ACP runtimes (Codex, Gemini, Claude via ACP, anything ACP)
+| runtime | command | install | env stripped when `auth: "subscription"` |
+|---|---|---|---|
+| `codex` | `codex-acp` | `npm i -g @agentclientprotocol/codex-acp` (bundles codex), then `codex login` | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `CODEX_API_KEY` |
+| `gemini` | `gemini --acp` | `npm i -g @google/gemini-cli`, sign in with Google once | `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI` |
+| `claude-code-acp` | `claude-agent-acp` | `npm i -g @agentclientprotocol/claude-agent-acp` | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` |
+| `acp` | your `command` + `args` | – | – |
+
+```jsonc
+// knowhow.json -> agents[]
+{ "name": "Codex", "runtime": "codex", "model": "gpt-5-codex", "instructions": "" },
+{ "name": "Gemini", "runtime": "gemini" },
+{ "name": "ClaudeACP", "runtime": "claude-code-acp", "model": "haiku" },
+{ "name": "MyAcp", "runtime": "acp", "command": "my-agent", "args": ["--acp"],
+  "env": { "FOO": "1" }, "permissionMode": "allow", "mode": "auto", "authMethod": "chatgpt" }
+```
+Behaviour:
+- Startup runs `initialize`, then `authenticate` (only when `authMethod` is set), then `session/new`. `session/new` gets the cwd and
+  the Knowhow MCP bridge (`knowhow mcp serve --servers "*"`), so the agent sees our MCPs.
+- `model` is applied via `session/set_config_option` (category `model`), with `session/set_model` as the fallback.
+  `mode` is applied the same way.
+- `instructions` are prepended to the first prompt. Each Knowhow turn sends one `session/prompt`, and the
+  `stopReason` becomes the run result.
+- `permissionMode`: `allow` (default, allow_once), `allow_always`, or `reject`. `fs/read_text_file` and
+  `fs/write_text_file` are served locally. We advertise `terminal: false`.
+- Between runs the process and its session stay alive (unref'd, with a 30 minute idle timeout). If the process
+  is gone and the agent advertises `loadSession`, the session is resumed with `session/load`.
+- Tool calls are emitted once their input arrives. Some agents announce a tool with an empty `rawInput`
+  and fill it in through `tool_call_update`.
+- Debug: `KNOWHOW_ACP_TRACE=1`. Bridge override: `KNOWHOW_MCP_BRIDGE_COMMAND="knowhow"`.
+
+Verified live against `@agentclientprotocol/claude-agent-acp`: tool calls, the MCP bridge, a follow-up
+turn on the same session, and cost. Codex and Gemini are covered only by protocol tests against a fake agent.
+
+## Provider vs runtime
+- **Runtime** (`agents[].runtime`) decides whose agent loop runs. `knowhow` (default) runs our loop, tools and
+  compaction. `claude-code`, `codex`, `gemini` and `acp` run the vendor's loop, and we act as the harness.
+- **Provider** (`agents[].provider`) only matters for `runtime: "knowhow"` and decides which model API our loop calls.
+- A ChatGPT plan has two paths:
+  - `runtime: "codex"`: the Codex loop under `codex login`. This is available now.
+  - `runtime: "knowhow"` + `provider: "chatgpt"`: our loop on the plan through a `ChatGptPlanClient`.
+    **Next step, not implemented.** Design (see `.knowhow/tasks/subscription-providers/research.md`, sections 1 and 4a):
+    - Auth: the official "Sign in with ChatGPT" OAuth PKCE flow at `auth.openai.com/api/accounts/authorize` and `/oauth/token`,
+      reusing the loopback helper in `src/auth/browserLogin.ts`.
+    - Token store: `~/.knowhow/chatgpt-auth.json` (mode 0600), with refresh. Never read `~/.codex/auth.json`.
+    - Client: a Responses API wrapper with these constraints: `store:false`, `stream:true`, instructions passed as `instructions`
+      (no system role), no temperature or max tokens, function tools only.
+    - Registration: the `chatgpt` provider is registered only when a login profile exists.
+- Subscription auth is for the user's own machine or worker. Don't pool or share accounts, and use API keys in hosted sandboxes.
 
 ## Known limitations
 - Pause only takes effect at turn boundaries (no mid-turn suspend in `claude -p`).

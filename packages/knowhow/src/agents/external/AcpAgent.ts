@@ -174,11 +174,11 @@ export class AcpAgent extends ExternalCliAgent {
       const tail = this.stderrTail.trim();
       const e = new Error(`ACP agent exited (code ${code}${signal ? `, ${signal}` : ""})${tail ? `: ${tail}` : ""}`);
       peer.close(e);
-      if (this.child === child) {
-        this.child = null;
-        this.peer = null;
-        this.sessionReady = null;
-      }
+      // A replaced/stopped process exiting late must not fail the current run.
+      if (this.child !== child) return;
+      this.child = null;
+      this.peer = null;
+      this.sessionReady = null;
       if (this.finish && this.turnActive) {
         if (this.killed) this.complete(this.lastResult || "Killed");
         else this.failRun(e);
@@ -400,12 +400,12 @@ export class AcpAgent extends ExternalCliAgent {
   }
 
   /**
-   * Between runs: agents that support session/load are stopped and reloaded on
-   * the next call; others keep their process (and conversation) alive, unref'd
-   * so it doesn't hold Knowhow open, until an idle timeout.
+   * Between runs the process (and its live session) is kept alive, unref'd so it
+   * doesn't hold Knowhow open, until an idle timeout. If it has gone away by the
+   * next call, agents that support session/load are resumed from runtimeSessionId.
    */
   protected releaseTransport() {
-    if (!this.child || this.agentCapabilities?.loadSession) return this.stopTransport();
+    if (!this.child) return this.stopTransport();
     this.holdProcess(false);
     this.idleTimer = setTimeout(() => this.stopTransport(), AcpAgent.idleTimeoutMs);
     this.idleTimer.unref?.();

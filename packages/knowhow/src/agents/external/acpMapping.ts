@@ -76,6 +76,14 @@ interface ToolState {
   rawOutput?: any;
   started: boolean;
   finished: boolean;
+  /** The ToolCall object handed out in tool_use; its arguments are refreshed as input streams in. */
+  toolCall?: ReturnType<typeof toToolCall>;
+}
+
+function hasInput(raw: any) {
+  if (raw == null) return false;
+  if (typeof raw === "object") return Object.keys(raw).length > 0;
+  return raw !== "";
 }
 
 /**
@@ -125,7 +133,11 @@ export class AcpUpdateMapper {
     const out = [...this.flushThought(), ...this.flushText()];
     // Tools the agent never finished (e.g. cancelled): close them so the UI isn't left hanging.
     for (const t of this.tools.values()) {
-      if (t.started && !t.finished) {
+      if (!t.started) {
+        t.started = true;
+        out.push({ kind: "tool_use", toolCall: toToolCall({ id: t.id, name: acpToolName(t), input: acpToolInput(t) }) });
+      }
+      if (!t.finished) {
         t.finished = true;
         out.push({ kind: "tool_result", toolCallId: t.id, content: "(no result: turn ended)", isError: true });
       }
@@ -169,11 +181,17 @@ export class AcpUpdateMapper {
       if (u[k] !== undefined && u[k] !== null) (t as any)[k] = u[k];
     }
     const out: ExternalRuntimeEvent[] = [];
-    if (!t.started) {
+    const done = t.status === "completed" || t.status === "failed";
+    // Some agents announce a tool before its input is known (rawInput {}), then
+    // stream it via tool_call_update: wait for input (or progress) before tool_use.
+    if (!t.started && (hasInput(t.rawInput) || t.status === "in_progress" || done)) {
       t.started = true;
-      out.push({ kind: "tool_use", toolCall: toToolCall({ id, name: acpToolName(t), input: acpToolInput(t) }) });
+      t.toolCall = toToolCall({ id, name: acpToolName(t), input: acpToolInput(t) });
+      out.push({ kind: "tool_use", toolCall: t.toolCall });
+    } else if (t.toolCall) {
+      t.toolCall.function.arguments = JSON.stringify(acpToolInput(t));
     }
-    if (!t.finished && (t.status === "completed" || t.status === "failed")) {
+    if (t.started && !t.finished && (t.status === "completed" || t.status === "failed")) {
       t.finished = true;
       let content = acpToolContentText(t.content) || rawOutputText(t.rawOutput);
       if (content.length > MAX_TOOL_OUTPUT) content = content.slice(0, MAX_TOOL_OUTPUT) + "\n…(truncated)";
