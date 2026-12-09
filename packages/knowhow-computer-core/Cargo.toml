@@ -1,6 +1,6 @@
 [package]
 name = "knowhow-computer-core"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2021"
 license = "MIT"
 description = "Cross-platform computer-use core (mouse/keyboard/screen) for @tyvm/knowhow, built with napi-rs. Owned engine, no third-party input library."

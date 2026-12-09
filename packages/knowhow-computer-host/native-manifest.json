@@ -1,7 +1,7 @@
 {
   "package": "@tyvm/knowhow-computer-host",
-  "version": "0.0.2",
-  "cargoVersion": "0.0.2",
+  "version": "0.0.3",
+  "cargoVersion": "0.0.3",
   "inputs": [
     "src",
     "Cargo.toml",
@@ -12,54 +12,54 @@
   "targets": {
     "darwin-arm64": {
       "artifact": "bin/darwin-arm64/knowhow-computer-host",
-      "sha256": "d94182784ed8d00c265906e60ab0e5091b46211037153a3776a86a1e1847fd0e",
-      "sourceHash": "faab5255118f1215ae72adabf297051a96dbed352a7d57eb25e019f3a783c84b",
-      "builtAt": "2026-12-07T06:42:13.299Z",
-      "gitHead": "343c4b5fff3e79f4c035c369d281fb243ca140d2",
+      "sha256": "e08cfda4c7ff6337bfe2db7cc36a3f023845fbc0e18474d80b1656c89ae8233d",
+      "sourceHash": "e4ae75acde1ad06127b45373a6aaed6dd706af8270358a86d3821806af6c88ba",
+      "builtAt": "2026-12-07T07:05:08.224Z",
+      "gitHead": "75155a316f5cde7594e91538aae91aefd0e86650",
       "gitDirty": true
     },
     "linux-x64": {
       "artifact": "bin/linux-x64/knowhow-computer-host",
-      "sha256": "6e1e26dff241b11219ae7615bd7675d71a245f10e740950b24bee954b9d8bdc5",
-      "sourceHash": "faab5255118f1215ae72adabf297051a96dbed352a7d57eb25e019f3a783c84b",
-      "builtAt": "2026-12-07T06:46:28.567Z",
-      "gitHead": "343c4b5fff3e79f4c035c369d281fb243ca140d2",
+      "sha256": "5724b29a8a53fb7fcf64b92fbe9f88a0d62181d72369c2466e89ff21999dc559",
+      "sourceHash": "e4ae75acde1ad06127b45373a6aaed6dd706af8270358a86d3821806af6c88ba",
+      "builtAt": "2026-12-07T07:09:26.170Z",
+      "gitHead": "75155a316f5cde7594e91538aae91aefd0e86650",
       "gitDirty": true,
       "extra": [
         {
           "artifact": "bin/linux-x64/knowhow-computer-gui",
-          "sha256": "87a96248d9993a19a9123ba3cee6c0207edb3b62156c89148e01ef85088813da"
+          "sha256": "78fbec6df7f0d847fcf5b812ada3e2eb55d8a76fbf63d72b1918261468017f88"
         }
       ]
     },
     "linux-arm64": {
       "artifact": "bin/linux-arm64/knowhow-computer-host",
-      "sha256": "f9feebe3f7b25e3addd0603752197c76b57da9e3d2cbac6a96ab59ecff380c8f",
-      "sourceHash": "faab5255118f1215ae72adabf297051a96dbed352a7d57eb25e019f3a783c84b",
-      "builtAt": "2026-12-07T06:48:00.516Z",
-      "gitHead": "343c4b5fff3e79f4c035c369d281fb243ca140d2",
+      "sha256": "1e3570e0cd20bcc1fa47785814ffca9b36d907ff8033be87fe92e2f7abd7c4f9",
+      "sourceHash": "e4ae75acde1ad06127b45373a6aaed6dd706af8270358a86d3821806af6c88ba",
+      "builtAt": "2026-12-07T07:10:57.696Z",
+      "gitHead": "75155a316f5cde7594e91538aae91aefd0e86650",
       "gitDirty": true,
       "extra": [
         {
           "artifact": "bin/linux-arm64/knowhow-computer-gui",
-          "sha256": "84ea8bfa2ef8d825b0c2695c09c8abc0b1e2191ab4be8774796f1280b04fda03"
+          "sha256": "3b2a1bdd9cf8b7feedd52fec0ffcdf1d876a445c088013251a3a676071ace804"
         }
       ]
     },
     "darwin-x64": {
       "artifact": "bin/darwin-x64/knowhow-computer-host",
-      "sha256": "d3cb11e410b2362d257f0e4e93418da9d537af77adaa78bafc0c21cabd6b387f",
-      "sourceHash": "faab5255118f1215ae72adabf297051a96dbed352a7d57eb25e019f3a783c84b",
-      "builtAt": "2026-12-07T06:42:39.330Z",
-      "gitHead": "343c4b5fff3e79f4c035c369d281fb243ca140d2",
+      "sha256": "b57b321c506c5495563a553fc5ef1be58bf758f6654e8dd15b9312127dbed45b",
+      "sourceHash": "e4ae75acde1ad06127b45373a6aaed6dd706af8270358a86d3821806af6c88ba",
+      "builtAt": "2026-12-07T07:05:35.147Z",
+      "gitHead": "75155a316f5cde7594e91538aae91aefd0e86650",
       "gitDirty": true
     },
     "win32-x64": {
       "artifact": "bin/win32-x64/knowhow-computer-host.exe",
-      "sha256": "39bb606a81637e37e28b4b37222dfaa83a5e841bcc04621e161886c30de7b357",
-      "sourceHash": "faab5255118f1215ae72adabf297051a96dbed352a7d57eb25e019f3a783c84b",
-      "builtAt": "2026-12-07T06:49:57.738Z",
-      "gitHead": "343c4b5fff3e79f4c035c369d281fb243ca140d2",
+      "sha256": "b7c9977a134e6954643f5c381a1539072c4fee6d061c529a0c31194b6babedd7",
+      "sourceHash": "e4ae75acde1ad06127b45373a6aaed6dd706af8270358a86d3821806af6c88ba",
+      "builtAt": "2026-12-07T07:12:51.330Z",
+      "gitHead": "75155a316f5cde7594e91538aae91aefd0e86650",
       "gitDirty": true
     }
   }

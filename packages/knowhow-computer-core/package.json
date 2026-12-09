@@ -1,6 +1,6 @@
 {
   "name": "@tyvm/knowhow-computer-core",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Knowhow-owned cross-platform computer-use engine (mouse/keyboard/screen) built with napi-rs. Primary driver for @tyvm/knowhow-module-computer-use.",
   "main": "index.js",
   "types": "index.d.ts",

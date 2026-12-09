@@ -1,12 +1,12 @@
 {
   "name": "@tyvm/knowhow-module-computer-use",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@tyvm/knowhow-module-computer-use",
-      "version": "0.0.1",
+      "version": "0.0.2",
       "dependencies": {
         "@tyvm/knowhow-computer-core": "*",
         "@tyvm/knowhow-computer-host": "*",
@@ -1997,18 +1997,18 @@
       }
     },
     "node_modules/@tyvm/knowhow-computer-core": {
-      "version": "0.0.1",
-      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-computer-core/-/knowhow-computer-core-0.0.1.tgz",
-      "integrity": "sha512-deJ8lNnBrDAt0r193w66wHRoSQXS2ZfVOAAuJ7ETLvMEHVr4oo/oCqo7qdDCy5q4sD0uuYG00cQ+LwqLe2YktQ==",
+      "version": "0.0.2",
+      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-computer-core/-/knowhow-computer-core-0.0.2.tgz",
+      "integrity": "sha512-M9JCeUCAMPj5ArrcYvIBtPmX6myJ3eCxHOVSCmnHYx106XyzAq2ocMN0EKpzL7kMdstuWbRlzNJ/I5vwKVBGpw==",
       "license": "MIT",
       "engines": {
         "node": ">= 16"
       }
     },
     "node_modules/@tyvm/knowhow-computer-host": {
-      "version": "0.0.1",
-      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-computer-host/-/knowhow-computer-host-0.0.1.tgz",
-      "integrity": "sha512-/ZC3NMG4Mj07yC5mN1JAPnf83l9jInjhzZ949rBZnDW/LdTtYuOvY/xh7PEw8R8fOKpugIUQkhOs52wiYMpIeg==",
+      "version": "0.0.2",
+      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-computer-host/-/knowhow-computer-host-0.0.2.tgz",
+      "integrity": "sha512-/7Y/sdcva+GKbIcLxLL1FBKxYjtwef/vMQVzHtUEk/DOO7fq/gicd7/Qb9o+g70BoRWDfZ2R88qHQfm3/FVHig==",
       "license": "MIT",
       "bin": {
         "knowhow-computer-host": "index.js"
