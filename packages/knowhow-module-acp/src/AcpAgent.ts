@@ -17,10 +17,9 @@
 import { spawn, ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
-import { Message } from "../../clients/types";
-import { ACP_PROTOCOL_VERSION, JsonRpcError, JsonRpcPeer } from "../../acp/jsonRpc";
-import { ExternalCliAgent } from "./ExternalCliAgent";
-import { buildClaudeMcpConfig, resolveKnowhowCommand } from "./ClaudeCodeAgent";
+import type { Message } from "@tyvm/knowhow/sdk";
+import { ExternalCliAgent, buildClaudeMcpConfig, resolveKnowhowCommand } from "@tyvm/knowhow/sdk";
+import { ACP_PROTOCOL_VERSION, JsonRpcError, JsonRpcPeer } from "./jsonRpc";
 import {
   AcpUpdateMapper,
   choosePermissionOption,

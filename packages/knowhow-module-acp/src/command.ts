@@ -1,7 +1,19 @@
-import { Command } from "commander";
-import type { AcpAgentLike, AcpMcpServer } from "../acp/server";
+import type { Command } from "commander";
+import {
+  applyDefaultMessageProcessors,
+  createAgent,
+  getConfig,
+  isBuiltinAgent,
+  knowhowVersion,
+  redirectStdoutToStderr,
+  services,
+  setupServices,
+} from "@tyvm/knowhow/sdk";
+import { JsonRpcPeer } from "./jsonRpc";
+import { KnowhowAcpServer } from "./server";
+import type { AcpAgentLike, AcpMcpServer } from "./server";
 
-type AcpOptions = { agent?: string; model?: string; provider?: string };
+export type AcpOptions = { agent?: string; model?: string; provider?: string };
 
 const log = (msg: string) => process.stderr.write(msg + "\n");
 
@@ -31,19 +43,11 @@ export function acpServerToMcpConfig(s: AcpMcpServer): any {
   };
 }
 
-async function serveAcp(opts: AcpOptions) {
-  // stdout is the JSON-RPC channel (cli.ts already redirects early; safety net).
-  const { logger } = await import("../logger");
-  const out = logger.redirectStdoutToStderr();
-
-  const { setupServices } = await import("./services");
-  const { services } = await import("../services");
-  const { JsonRpcPeer } = await import("../acp/jsonRpc");
-  const { KnowhowAcpServer } = await import("../acp/server");
-  const { createAgent, agentConstructors } = await import("../agents");
-  const { applyDefaultMessageProcessors } = await import("../processors/defaultProcessors");
-  const { getConfig } = await import("../config");
-  const { version } = require("../../package.json");
+export async function serveAcp(opts: AcpOptions) {
+  // stdout is the JSON-RPC channel (core cli.ts already redirects early for
+  // `knowhow acp`, before modules load; this is the safety net).
+  const out = redirectStdoutToStderr();
+  const version = knowhowVersion();
 
   const { Tools } = await setupServices();
   const { Mcp, Agents, Clients } = services();
@@ -67,7 +71,7 @@ async function serveAcp(opts: AcpOptions) {
     createAgent: ({ sessionId }) => {
       const ctx = Agents.getAgentContext();
       let agent: any;
-      if ((agentConstructors as any)[agentName]) {
+      if (isBuiltinAgent(agentName)) {
         agent = createAgent(agentName as any, ctx);
       } else {
         // Config agents / external runtimes: a fresh instance per session.
@@ -125,7 +129,9 @@ async function serveAcp(opts: AcpOptions) {
   await shutdown();
 }
 
+/** Add `knowhow acp` to the CLI program. No-op if a command named "acp" already exists. */
 export function addAcpCommand(program: Command) {
+  if (program.commands.some((c) => c.name() === "acp")) return;
   program
     .command("acp")
     .description("Run Knowhow as an ACP (Agent Client Protocol) agent over stdio")

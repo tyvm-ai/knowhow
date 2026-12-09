@@ -1,0 +1,52 @@
+{
+  "name": "@tyvm/knowhow-module-acp",
+  "version": "0.0.1",
+  "knowhow": {
+    "capabilities": {
+      "shell": true,
+      "network": true,
+      "filesOutsideProject": true,
+      "secrets": false
+    }
+  },
+  "description": "Agent Client Protocol (ACP) for Knowhow: `knowhow acp` (serve Knowhow to ACP editors like Zed) and ACP agent runtimes (codex, claude-code-acp, gemini, acp)",
+  "main": "ts_build/index.js",
+  "types": "ts_build/index.d.ts",
+  "files": [
+    "ts_build",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "npm run compile",
+    "compile": "npm run clean && tsc",
+    "clean": "rm -rf ts_build",
+    "test": "jest --runInBand",
+    "prepublishOnly": "npm run compile",
+    "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
+  },
+  "keywords": [
+    "knowhow",
+    "acp",
+    "agent-client-protocol",
+    "zed",
+    "codex",
+    "gemini",
+    "agent"
+  ],
+  "author": "Tyvm AI",
+  "license": "MIT",
+  "peerDependencies": {
+    "@tyvm/knowhow": "*"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^24.0.0",
+    "commander": "^14.0.0",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.15",
+    "typescript": "^5.0.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

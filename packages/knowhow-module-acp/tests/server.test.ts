@@ -1,8 +1,8 @@
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
-import { JsonRpcPeer } from "../../src/acp/jsonRpc";
-import { KnowhowAcpServer, promptToInput, toolKind } from "../../src/acp/server";
-import type { AcpAgentLike } from "../../src/acp/server";
+import { JsonRpcPeer } from "../src/jsonRpc";
+import { KnowhowAcpServer, promptToInput, toolKind } from "../src/server";
+import type { AcpAgentLike } from "../src/server";
 
 const eventTypes = {
   agentSay: "agent:say",

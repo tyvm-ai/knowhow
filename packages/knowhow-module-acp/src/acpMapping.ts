@@ -11,8 +11,8 @@
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
-import { Message } from "../../clients/types";
-import { ExternalRuntimeEvent, toToolCall } from "./claudeStream";
+import type { ExternalRuntimeEvent, Message } from "@tyvm/knowhow/sdk";
+import { toToolCall } from "@tyvm/knowhow/sdk";
 
 const MAX_TOOL_OUTPUT = 50_000;
 

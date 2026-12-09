@@ -31,7 +31,6 @@ import { services as coreServices } from "./services";
 // Command registrars
 import { addModulesCommand } from "./commands/modules";
 import { addMcpCommands } from "./commands/mcp";
-import { addAcpCommand } from "./commands/acp";
 import {
   addWorkerCommand,
   addWorkersCommand,
@@ -93,7 +92,9 @@ async function main() {
   const program = new Command();
 
   // `knowhow mcp serve` speaks MCP on stdout: every log line must go to stderr,
-  // starting before any module/config loading can print.
+  // starting before any module/config loading can print. `knowhow acp` (JSON-RPC
+  // on stdout) is registered by @tyvm/knowhow-module-acp, which loads too late
+  // to redirect itself, so core does it here by name.
   const earlyArgs = process.argv.slice(2);
   if (
     (earlyArgs[0] === "mcp" && earlyArgs[1] === "serve") ||
@@ -156,7 +157,6 @@ async function main() {
   addGithubCredentialsCommand(program);
   addModulesCommand(program);
   addMcpCommands(program);
-  addAcpCommand(program);
   addConvertCommand(program);
   addReplayCommand(program);
   addBehaviorsCommand(program);
@@ -207,7 +207,38 @@ async function main() {
     // Non-fatal: if global modules fail to load for CLI registration, continue
   }
 
+  // Commands provided by optional modules: if the module isn't loaded, register
+  // a stub that explains how to enable it instead of "unknown command".
+  addModuleHintCommands(program);
+
   await program.parseAsync(process.argv);
+}
+
+const MODULE_HINT_COMMANDS: { name: string; module: string; description: string }[] = [
+  {
+    name: "acp",
+    module: "@tyvm/knowhow-module-acp",
+    description: "Run Knowhow as an ACP (Agent Client Protocol) agent over stdio",
+  },
+];
+
+function addModuleHintCommands(program: Command) {
+  for (const hint of MODULE_HINT_COMMANDS) {
+    if (program.commands.some((c) => c.name() === hint.name)) continue;
+    program
+      .command(hint.name, { hidden: true })
+      .description(`${hint.description} (requires ${hint.module})`)
+      .allowUnknownOption()
+      .allowExcessArguments()
+      .action(() => {
+        console.error(
+          `✗ knowhow ${hint.name} is provided by ${hint.module}, which is not loaded.\n` +
+            `  Install it:  knowhow modules install ${hint.module}\n` +
+            `  then add "${hint.module}" to "modules" in .knowhow/knowhow.json (or ~/.knowhow/knowhow.json).`
+        );
+        process.exit(1);
+      });
+  }
 }
 
 export { main };

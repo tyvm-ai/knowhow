@@ -7,10 +7,11 @@ import {
   acpToolContentText,
   buildAcpEnv,
   choosePermissionOption,
-  createExternalAgent,
+  registerAcpRuntimes,
   toAcpMcpServers,
   toAcpPrompt,
-} from "../../src/agents/external";
+} from "../src";
+import { createExternalAgent } from "@tyvm/knowhow/sdk";
 
 /**
  * Fake ACP agent: answers initialize/session/new/session/prompt. For each
@@ -168,6 +169,8 @@ describe("acpMapping", () => {
 });
 
 describe("runtime presets", () => {
+  beforeAll(() => registerAcpRuntimes());
+
   it("builds ACP agents from agents[] config", () => {
     const codex = createExternalAgent({ name: "Codex", runtime: "codex", instructions: "" } as any) as AcpAgent;
     expect(codex).toBeInstanceOf(AcpAgent);

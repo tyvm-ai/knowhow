@@ -1,5 +1,5 @@
 import { PassThrough } from "stream";
-import { JsonRpcPeer, JsonRpcError } from "../../src/acp/jsonRpc";
+import { JsonRpcPeer, JsonRpcError } from "../src/jsonRpc";
 
 function pair() {
   const aToB = new PassThrough();

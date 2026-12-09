@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "lib": ["es2021", "es2022"],
+    "skipLibCheck": true,
+    "noImplicitAny": false,
+    "removeComments": false,
+    "declaration": true,
+    "module": "commonjs",
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "moduleResolution": "node",
+    "target": "es2022",
+    "outDir": "ts_build",
+    "rootDir": "src",
+    "sourceMap": true
+  },
+  "include": ["./src/**/*.ts"],
+  "exclude": ["node_modules"]
+}
