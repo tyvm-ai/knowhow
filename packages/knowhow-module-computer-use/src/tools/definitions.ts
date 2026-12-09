@@ -277,7 +277,7 @@ export const computerToolDefinitions: Tool[] = [
           x: { type: "number", description: "X coordinate" },
           y: { type: "number", description: "Y coordinate" },
         },
-        required: ["x", "y", "expectedWindowId"],
+        required: ["x", "y"],
       },
     },
   },
