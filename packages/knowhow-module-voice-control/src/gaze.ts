@@ -17,6 +17,7 @@
  */
 
 import type { GazeSample } from "./eyeTracking";
+import { hubAuthHeaders } from "./hubAuth";
 import { ConfigResolver, DEFAULT_HUB_URL, GAZE_SERVICE_CONFIG, getDefaultConfig } from "./config";
 
 export { DEFAULT_HUB_URL };
@@ -111,7 +112,8 @@ export class GazeClient {
   private doFetch(path: string, init: RequestInit & { timeoutMs: number }): Promise<Response> {
     const { timeoutMs, ...rest } = init;
     const f = this.fetchImpl ?? fetch;
-    return f(`${this.hubUrl}${path}`, { ...rest, signal: AbortSignal.timeout(timeoutMs) });
+    const headers = { ...hubAuthHeaders(), ...(rest.headers as Record<string, string> | undefined) };
+    return f(`${this.hubUrl}${path}`, { ...rest, headers, signal: AbortSignal.timeout(timeoutMs) });
   }
 
   /** The shared error radius (a copy — callers may mutate it). */

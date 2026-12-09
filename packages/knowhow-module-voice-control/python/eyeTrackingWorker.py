@@ -525,7 +525,11 @@ def main():
                 # camera frame read -> sample posted (landmarker + mapping + smoothing), newest frame used
                 "pipelineMs": round((time.monotonic() - max(cam.f_frame_t for cam in cams)) * 1000, 1),
             }
-            req = urllib.request.Request(a.url, data=json.dumps(sample).encode(), headers={"content-type": "application/json"}, method="POST")
+            headers = {"content-type": "application/json"}
+            token = os.environ.get("KNOWHOW_EYE_HUB_TOKEN", "").strip()
+            if token:
+                headers["authorization"] = f"Bearer {token}"
+            req = urllib.request.Request(a.url, data=json.dumps(sample).encode(), headers=headers, method="POST")
             try:
                 urllib.request.urlopen(req, timeout=0.25).close()
             except Exception:

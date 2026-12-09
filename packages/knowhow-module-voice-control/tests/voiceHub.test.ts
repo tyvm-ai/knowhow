@@ -16,6 +16,7 @@ beforeAll(async () => {
     open: false,
     worker: false,
     cacheDir: mkdtempSync(join(tmpdir(), "voice-hub-test-")),
+    tokenFilePath: null,
   });
   baseUrl = server.url.replace(/\/$/, "");
 }, 15_000);
@@ -26,8 +27,15 @@ afterAll(async () => {
 
 // ─── Helper ───────────────────────────────────────────────────────────────────
 
+function authFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(url, {
+    ...init,
+    headers: { authorization: `Bearer ${server.authToken}`, ...(init.headers as Record<string, string> | undefined) },
+  });
+}
+
 async function postGaze(sample: GazeSample): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/gaze`, {
+  const res = await authFetch(`${baseUrl}/api/gaze`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(sample),
@@ -50,7 +58,7 @@ function makeGaze(x: number, y: number, ts: number): GazeSample {
 
 describe("GET /api/gaze/history", () => {
   it("returns empty array when no samples", async () => {
-    const res = await fetch(`${baseUrl}/api/gaze/history?sinceMs=0`);
+    const res = await authFetch(`${baseUrl}/api/gaze/history?sinceMs=0`);
     expect(res.ok).toBe(true);
     const data = await res.json() as { samples: GazeSample[] };
     expect(Array.isArray(data.samples)).toBe(true);
@@ -62,7 +70,7 @@ describe("GET /api/gaze/history", () => {
     await postGaze(makeGaze(150, 250, now - 500));
     await postGaze(makeGaze(200, 300, now));
 
-    const res = await fetch(`${baseUrl}/api/gaze/history?sinceMs=0`);
+    const res = await authFetch(`${baseUrl}/api/gaze/history?sinceMs=0`);
     const data = await res.json() as { samples: GazeSample[] };
     expect(data.samples.length).toBeGreaterThanOrEqual(3);
   });
@@ -72,7 +80,7 @@ describe("GET /api/gaze/history", () => {
     await postGaze(makeGaze(50, 60, now - 4000));
     await postGaze(makeGaze(70, 80, now - 1000));
 
-    const res = await fetch(`${baseUrl}/api/gaze/history?sinceMs=${now - 2000}`);
+    const res = await authFetch(`${baseUrl}/api/gaze/history?sinceMs=${now - 2000}`);
     const data = await res.json() as { samples: GazeSample[] };
     // Should only include the sample at now-1000
     const old = data.samples.find((s) => s.x === 50 && s.y === 60);
@@ -82,7 +90,7 @@ describe("GET /api/gaze/history", () => {
   });
 
   it("does NOT buffer page-originated samples", async () => {
-    const beforeCount = await fetch(`${baseUrl}/api/gaze/history?sinceMs=0`)
+    const beforeCount = await authFetch(`${baseUrl}/api/gaze/history?sinceMs=0`)
       .then((r) => r.json() as Promise<{ samples: GazeSample[] }>)
       .then((d) => d.samples.length);
 
@@ -92,7 +100,7 @@ describe("GET /api/gaze/history", () => {
     };
     await postGaze(pageSample);
 
-    const afterCount = await fetch(`${baseUrl}/api/gaze/history?sinceMs=0`)
+    const afterCount = await authFetch(`${baseUrl}/api/gaze/history?sinceMs=0`)
       .then((r) => r.json() as Promise<{ samples: GazeSample[] }>)
       .then((d) => d.samples.length);
 
@@ -104,7 +112,7 @@ describe("GET /api/gaze/history", () => {
 
 describe("POST /api/voice/register", () => {
   it("registers phrases", async () => {
-    const res = await fetch(`${baseUrl}/api/voice/register`, {
+    const res = await authFetch(`${baseUrl}/api/voice/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ phrases: [{ phrase: "slice" }], owner: "test-owner-1", ttlMs: 60_000 }),
@@ -116,7 +124,7 @@ describe("POST /api/voice/register", () => {
   });
 
   it("returns 400 for invalid body", async () => {
-    const res = await fetch(`${baseUrl}/api/voice/register`, {
+    const res = await authFetch(`${baseUrl}/api/voice/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ owner: "x" }), // missing phrases
@@ -127,13 +135,13 @@ describe("POST /api/voice/register", () => {
 
 describe("GET /api/voice/commands", () => {
   it("returns registered specs", async () => {
-    await fetch(`${baseUrl}/api/voice/register`, {
+    await authFetch(`${baseUrl}/api/voice/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ phrases: [{ phrase: "test-cmd-123", aliases: ["tc"] }], owner: "test-owner-2", ttlMs: 60_000 }),
     });
 
-    const res = await fetch(`${baseUrl}/api/voice/commands`);
+    const res = await authFetch(`${baseUrl}/api/voice/commands`);
     expect(res.ok).toBe(true);
     const data = await res.json() as { specs: Array<{ phrase: string }> };
     expect(data.specs.some((s) => s.phrase === "test-cmd-123")).toBe(true);
@@ -142,18 +150,18 @@ describe("GET /api/voice/commands", () => {
 
 describe("POST /api/voice/unregister", () => {
   it("removes a registration", async () => {
-    await fetch(`${baseUrl}/api/voice/register`, {
+    await authFetch(`${baseUrl}/api/voice/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ phrases: [{ phrase: "temp-phrase" }], owner: "temp-owner", ttlMs: 60_000 }),
     });
 
     // Verify it's there.
-    let data = await fetch(`${baseUrl}/api/voice/commands`).then((r) => r.json()) as { specs: Array<{ phrase: string }> };
+    let data = await authFetch(`${baseUrl}/api/voice/commands`).then((r) => r.json()) as { specs: Array<{ phrase: string }> };
     expect(data.specs.some((s) => s.phrase === "temp-phrase")).toBe(true);
 
     // Unregister.
-    const unres = await fetch(`${baseUrl}/api/voice/unregister`, {
+    const unres = await authFetch(`${baseUrl}/api/voice/unregister`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ owner: "temp-owner" }),
@@ -161,12 +169,12 @@ describe("POST /api/voice/unregister", () => {
     expect(unres.ok).toBe(true);
 
     // Verify it's gone.
-    data = await fetch(`${baseUrl}/api/voice/commands`).then((r) => r.json()) as { specs: Array<{ phrase: string }> };
+    data = await authFetch(`${baseUrl}/api/voice/commands`).then((r) => r.json()) as { specs: Array<{ phrase: string }> };
     expect(data.specs.some((s) => s.phrase === "temp-phrase")).toBe(false);
   });
 
   it("returns 400 for missing owner", async () => {
-    const res = await fetch(`${baseUrl}/api/voice/unregister`, {
+    const res = await authFetch(`${baseUrl}/api/voice/unregister`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({}),
@@ -187,7 +195,7 @@ describe("POST /api/voice/command", () => {
       spokenAt: Date.now() - 200,
       recognizedAt: Date.now(),
     };
-    const res = await fetch(`${baseUrl}/api/voice/command`, {
+    const res = await authFetch(`${baseUrl}/api/voice/command`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(event),
@@ -198,7 +206,7 @@ describe("POST /api/voice/command", () => {
   });
 
   it("returns 400 for missing id", async () => {
-    const res = await fetch(`${baseUrl}/api/voice/command`, {
+    const res = await authFetch(`${baseUrl}/api/voice/command`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ type: "voice.command", phrase: "x", text: "x", spokenAt: 0, recognizedAt: 0 }),
@@ -207,7 +215,7 @@ describe("POST /api/voice/command", () => {
   });
 
   it("returns 400 for wrong type", async () => {
-    const res = await fetch(`${baseUrl}/api/voice/command`, {
+    const res = await authFetch(`${baseUrl}/api/voice/command`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ type: "other", id: "x" }),
@@ -224,7 +232,7 @@ describe("GET /api/voice/events SSE", () => {
     const received: any[] = [];
 
     const ssePromise = (async () => {
-      const res = await fetch(`${baseUrl}/api/voice/events`, {
+      const res = await authFetch(`${baseUrl}/api/voice/events`, {
         signal: controller.signal,
         headers: { accept: "text/event-stream" },
       });
@@ -250,7 +258,7 @@ describe("GET /api/voice/events SSE", () => {
     // Wait a tick for SSE connection to establish.
     await new Promise((r) => setTimeout(r, 100));
 
-    await fetch(`${baseUrl}/api/voice/command`, {
+    await authFetch(`${baseUrl}/api/voice/command`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ type: "voice.command", id: "sse-test", phrase: "slice", text: "slice", spokenAt: Date.now(), recognizedAt: Date.now() }),
@@ -270,7 +278,7 @@ describe("GET /api/voice/events SSE", () => {
 describe("GET /api/health", () => {
   it("responds quickly and correctly", async () => {
     const start = Date.now();
-    const res = await fetch(`${baseUrl}/api/health`);
+    const res = await authFetch(`${baseUrl}/api/health`);
     expect(res.ok).toBe(true);
     expect(Date.now() - start).toBeLessThan(200);
     const data = await res.json() as { ok: boolean };

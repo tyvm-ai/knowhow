@@ -37,8 +37,13 @@ export function staticAsset(name: string): string {
 }
 
 /** The calibration page (HTML; it loads `/eye-tracking.js`). */
-export function eyeTrackingPage(): string {
-  return staticAsset("eye-tracking.html");
+export function eyeTrackingPage(authToken?: string): string {
+  const html = staticAsset("eye-tracking.html");
+  if (!authToken) return html;
+  return html.replace(
+    '<script type="module" src="/eye-tracking.js"></script>',
+    `<script>window.__KNOWHOW_EYE_TOKEN__=${JSON.stringify(authToken)};</script><script type="module" src="/eye-tracking.js"></script>`,
+  );
 }
 
 /** The calibration page's script (served at `/eye-tracking.js`). */

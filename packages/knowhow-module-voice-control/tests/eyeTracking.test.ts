@@ -42,11 +42,13 @@ describe("webcam eye tracking prototype", () => {
     const directory = mkdtempSync(join(tmpdir(), "knowhow-eye-calibration-"));
     const modelPath = join(directory, "face.task");
     writeFileSync(modelPath, Buffer.alloc(1_000_001));
-    const tracker = await startEyeTrackingServer({ port: 0, open: false, modelPath, cacheDir: directory, worker: false });
-    const post = (body: unknown) => fetch(`${tracker.url}api/calibration`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const tracker = await startEyeTrackingServer({ port: 0, open: false, modelPath, cacheDir: directory, worker: false, tokenFilePath: null });
+    const apiFetch = (path: string, init: RequestInit = {}) =>
+      fetch(`${tracker.url}${path}`, { ...init, headers: { authorization: `Bearer ${tracker.authToken}`, ...(init.headers as Record<string, string> | undefined) } });
+    const post = (body: unknown) => apiFetch("api/calibration", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
-      expect(await (await fetch(`${tracker.url}api/calibration`)).json()).toMatchObject({ version: 4, monitors: {} });
-      expect((await fetch(`${tracker.url}api/tracking/start`, { method: "POST" })).status).toBe(503);
+      expect(await (await apiFetch("api/calibration")).json()).toMatchObject({ version: 4, monitors: {} });
+      expect((await apiFetch("api/tracking/start", { method: "POST" })).status).toBe(503);
 
       const first = { monitor: { x: 0, y: 0, width: 1200, height: 800 }, label: "Built-in", cameras: [{ label: "Cam A" }, { label: "Cam B" }], samples: [sample(10, 20)], model };
       expect((await post(first)).status).toBe(200);
@@ -57,7 +59,7 @@ describe("webcam eye tracking prototype", () => {
       expect(Object.keys(store.monitors).sort()).toEqual(["0,0,1200x800", "1200,0,1920x1080"]);
       expect(store.monitors["1200,0,1920x1080"]).toMatchObject({ label: "External", samples: [sample(1500, 300), sample(1600, 400)] });
       expect(store.model).toEqual(model);
-      expect((await fetch(`${tracker.url}api/tracking/start`, { method: "POST" })).status).toBe(200);
+      expect((await apiFetch("api/tracking/start", { method: "POST" })).status).toBe(200);
 
       expect((await post({ ...second, samples: [{ c: [[1]], x: 0, y: 0 }] })).status).toBe(400);
       expect((await post({ ...second, samples: [{ c: [null, null], x: 0, y: 0 }] })).status).toBe(400);
@@ -67,35 +69,35 @@ describe("webcam eye tracking prototype", () => {
         { variants: model.variants, monitor: first.monitor, head: [[0, 0], null] }, { variants: model.variants, monitor: second.monitor, head: [[-0.5, 0.7], [0, 0]] }] };
       expect((await post({ ...second, model: routed })).status).toBe(200);
       expect((await post({ ...second, model: { ...routed, perMonitor: [{ variants: model.variants, head: [[0, 0]] }] } })).status).toBe(400);
-      expect((await fetch(`${tracker.url}api/model`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: routed }) })).status).toBe(200);
+      expect((await apiFetch("api/model", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: routed }) })).status).toBe(200);
       const bias = [{ key: "1200,0,1920x1080", monitor: second.monitor, dx: 40, dy: -220, time: 1 }];
-      expect((await fetch(`${tracker.url}api/model`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: { ...routed, bias } }) })).status).toBe(200);
+      expect((await apiFetch("api/model", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: { ...routed, bias } }) })).status).toBe(200);
       expect(JSON.parse(readFileSync(join(directory, "calibration.json"), "utf8")).model.bias).toEqual(bias);
-      expect((await fetch(`${tracker.url}api/model`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: { ...routed, bias: [{ key: "x", dx: 1, dy: 1 }] } }) })).status).toBe(400);
+      expect((await apiFetch("api/model", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: { ...routed, bias: [{ key: "x", dx: 1, dy: 1 }] } }) })).status).toBe(400);
       // A second key covering the same physical area (the bogus "0,0,1032x1376" monitor) is refused...
       const phantom = await post({ ...first, monitor: { x: 0, y: 0, width: 1032, height: 1376 } });
       expect(phantom.status).toBe(422);
       expect((await phantom.json()).conflict).toBe("0,0,1200x800");
       // ...and stale training can be removed (archived first).
-      const forgot = await (await fetch(`${tracker.url}api/calibration/forget`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "1200,0,1920x1080" }) })).json();
+      const forgot = await (await apiFetch("api/calibration/forget", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "1200,0,1920x1080" }) })).json();
       expect(Object.keys(forgot.store.monitors)).toEqual(["0,0,1200x800"]);
       expect(existsSync(forgot.archived)).toBe(true);
-      expect((await fetch(`${tracker.url}api/calibration/forget`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "nope" }) })).status).toBe(404);
-      const log = await fetch(`${tracker.url}api/log`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ events: [{ type: "dot", preErr: 120 }] }) });
+      expect((await apiFetch("api/calibration/forget", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "nope" }) })).status).toBe(404);
+      const log = await apiFetch("api/log", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ events: [{ type: "dot", preErr: 120 }] }) });
       expect(log.status).toBe(200);
       expect(readFileSync(join(directory, "sessions.jsonl"), "utf8")).toContain('"preErr":120');
 
       const result = { time: 1, monitorIndex: 0, summary: { median: 300, inBox: 0 } };
-      expect((await fetch(`${tracker.url}api/accuracy`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(result) })).status).toBe(200);
-      expect((await fetch(`${tracker.url}api/accuracy`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) })).status).toBe(400);
-      expect(await (await fetch(`${tracker.url}api/accuracy`)).json()).toMatchObject([result]);
+      expect((await apiFetch("api/accuracy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(result) })).status).toBe(200);
+      expect((await apiFetch("api/accuracy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) })).status).toBe(400);
+      expect(await (await apiFetch("api/accuracy")).json()).toMatchObject([result]);
 
-      const { epoch: before } = await (await fetch(`${tracker.url}api/calibration`)).json();
-      const reset = await (await fetch(`${tracker.url}api/calibration/reset`, { method: "POST" })).json();
+      const { epoch: before } = await (await apiFetch("api/calibration")).json();
+      const reset = await (await apiFetch("api/calibration/reset", { method: "POST" })).json();
       expect(reset.epoch).not.toBe(before);
       expect(existsSync(reset.archived)).toBe(true);
       expect(readdirSync(join(directory, "archive"))).toHaveLength(2);
-      expect(await (await fetch(`${tracker.url}api/calibration`)).json()).toEqual({ version: 4, monitors: {}, epoch: reset.epoch });
+      expect(await (await apiFetch("api/calibration")).json()).toEqual({ version: 4, monitors: {}, epoch: reset.epoch });
       // A page that loaded before the reset cannot resurrect the old training.
       expect((await post({ ...first, epoch: before })).status).toBe(409);
       expect(existsSync(join(directory, "calibration.json"))).toBe(false);
@@ -230,16 +232,18 @@ describe("webcam eye tracking prototype", () => {
     const directory = mkdtempSync(join(tmpdir(), "knowhow-eye-"));
     const model = join(directory, "face.task");
     writeFileSync(model, Buffer.alloc(1_000_001));
-    const tracker = await startEyeTrackingServer({ port: 0, open: false, modelPath: model, cacheDir: directory, worker: false });
+    const tracker = await startEyeTrackingServer({ port: 0, open: false, modelPath: model, cacheDir: directory, worker: false, tokenFilePath: null });
+    const apiFetch = (path: string, init: RequestInit = {}) =>
+      fetch(`${tracker.url}${path}`, { ...init, headers: { authorization: `Bearer ${tracker.authToken}`, ...(init.headers as Record<string, string> | undefined) } });
     try {
       const app = await fetch(tracker.url);
       expect(app.status).toBe(200);
       expect(await app.text()).toContain("Knowhow webcam gaze calibration");
 
-      const before = await fetch(`${tracker.url}api/gaze`);
+      const before = await apiFetch("api/gaze");
       expect(before.status).toBe(204);
 
-      const invalid = await fetch(`${tracker.url}api/gaze`, {
+      const invalid = await apiFetch("api/gaze", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ x: "not-a-coordinate" }),
@@ -255,25 +259,27 @@ describe("webcam eye tracking prototype", () => {
         monitor: { x: 0, y: 0, width: 1200, height: 800 },
         timestamp: Date.now(),
       };
-      const posted = await fetch(`${tracker.url}api/gaze`, {
+      const posted = await apiFetch("api/gaze", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(sample),
       });
       expect(posted.status).toBe(200);
-      expect(await (await fetch(`${tracker.url}api/gaze`)).json()).toEqual(sample);
+      expect(await (await apiFetch("api/gaze")).json()).toEqual(sample);
       expect(tracker.getLatest()).toEqual(sample);
       // Live correction from a confirmed target: the next worker sample is nudged toward it.
-      const correct = (b: unknown) => fetch(`${tracker.url}api/correct`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) });
+      const correct = (b: unknown) => apiFetch("api/correct", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) });
       expect(await (await correct({ x: 220, y: 340 })).json()).toMatchObject({ correction: { dx: 50, dy: 0, n: 1 } });
       expect(await (await correct({ x: 5000, y: 340 })).json()).toMatchObject({ ignored: true });
-      await fetch(`${tracker.url}api/gaze`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sample) });
+      await apiFetch("api/gaze", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sample) });
       expect(tracker.getLatest()).toMatchObject({ x: 170, y: 340 });
       await correct({ reset: true });
-      await fetch(`${tracker.url}api/gaze`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sample) });
+      await apiFetch("api/gaze", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sample) });
 
       const previousUrl = process.env.KNOWHOW_GAZE_URL;
+      const previousToken = process.env.KNOWHOW_EYE_HUB_TOKEN;
       process.env.KNOWHOW_GAZE_URL = `${tracker.url}api/gaze`;
+      process.env.KNOWHOW_EYE_HUB_TOKEN = tracker.authToken;
       try {
         const context = await new GazePlugin({}).call();
         expect(context).toContain("GAZE CONTEXT");
@@ -282,9 +288,11 @@ describe("webcam eye tracking prototype", () => {
       } finally {
         if (previousUrl === undefined) delete process.env.KNOWHOW_GAZE_URL;
         else process.env.KNOWHOW_GAZE_URL = previousUrl;
+        if (previousToken === undefined) delete process.env.KNOWHOW_EYE_HUB_TOKEN;
+        else process.env.KNOWHOW_EYE_HUB_TOKEN = previousToken;
       }
-      expect((await fetch(`${tracker.url}api/tracking/stop`, { method: "POST" })).status).toBe(200);
-      expect((await fetch(`${tracker.url}api/gaze`)).status).toBe(204);
+      expect((await apiFetch("api/tracking/stop", { method: "POST" })).status).toBe(200);
+      expect((await apiFetch("api/gaze")).status).toBe(204);
     } finally {
       await tracker.close();
     }
@@ -440,9 +448,9 @@ describe("display discovery and monitor remapping", () => {
     const directory = require("fs").mkdtempSync(require("path").join(require("os").tmpdir(), "knowhow-eye-displays-"));
     const modelPath = require("path").join(directory, "face.task");
     require("fs").writeFileSync(modelPath, Buffer.alloc(1_000_001));
-    const tracker = await startEyeTrackingServer({ port: 0, open: false, modelPath, cacheDir: directory, worker: false });
+    const tracker = await startEyeTrackingServer({ port: 0, open: false, modelPath, cacheDir: directory, worker: false, tokenFilePath: null });
     try {
-      const health = await (await fetch(`${tracker.url}api/health`)).json();
+      const health = await (await fetch(`${tracker.url}api/health`, { headers: { authorization: `Bearer ${tracker.authToken}` } })).json();
       expect(health.ok).toBe(true);
       expect(Array.isArray(health.connectedDisplays)).toBe(true);
       expect(Array.isArray(health.monitorStatus)).toBe(true);
@@ -455,9 +463,9 @@ describe("display discovery and monitor remapping", () => {
     const directory = require("fs").mkdtempSync(require("path").join(require("os").tmpdir(), "knowhow-eye-displays2-"));
     const modelPath = require("path").join(directory, "face.task");
     require("fs").writeFileSync(modelPath, Buffer.alloc(1_000_001));
-    const tracker = await startEyeTrackingServer({ port: 0, open: false, modelPath, cacheDir: directory, worker: false });
+    const tracker = await startEyeTrackingServer({ port: 0, open: false, modelPath, cacheDir: directory, worker: false, tokenFilePath: null });
     try {
-      const res = await (await fetch(`${tracker.url}api/displays`)).json();
+      const res = await (await fetch(`${tracker.url}api/displays`, { headers: { authorization: `Bearer ${tracker.authToken}` } })).json();
       expect(Array.isArray(res.connected)).toBe(true);
       expect(res.mapping).toBeDefined();
     } finally {

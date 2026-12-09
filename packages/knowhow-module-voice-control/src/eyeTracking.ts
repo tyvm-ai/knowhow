@@ -7,6 +7,15 @@ import { ChildProcess, spawn, spawnSync } from "child_process";
 import { randomUUID } from "crypto";
 import { createStandaloneComputerService } from "./computerService";
 import { EYE_SERVICE_CONFIG, getDefaultConfig } from "./config";
+import {
+  HUB_TOKEN_ENV,
+  generateHubToken,
+  hasValidBearerToken,
+  isAllowedHost,
+  isAllowedOrigin,
+  removeHubTokenIfMatches,
+  writeHubToken,
+} from "./hubAuth";
 import { stderrSink, taggedLogger } from "./services/logger";
 
 /** The eye tracker's stdout can carry JSON lines, so its logs go to stderr. */
@@ -42,6 +51,10 @@ export interface EyeTrackingOptions {
   cacheDir?: string;
   /** Test/embedding escape hatch; production defaults to starting the worker. */
   worker?: boolean;
+  /** Explicit Bearer token for `/api/*` auth (defaults to a random 256-bit hex token). */
+  authToken?: string;
+  /** Path to persist the per-run Bearer token (`0600`). Pass `null` to skip writing a file. */
+  tokenFilePath?: string | null;
 }
 
 export interface EyeMonitorRect { x: number; y: number; width: number; height: number }
@@ -370,6 +383,9 @@ function isGazeSample(value: unknown): value is GazeSample {
 export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
   const host = options.host || "127.0.0.1";
   const port = options.port ?? 7465;
+  let actualPort = port;
+  const authToken = options.authToken || generateHubToken();
+  const writtenTokenPath = options.tokenFilePath === null ? undefined : writeHubToken(authToken, options.tokenFilePath);
   const modelPath = await ensureEyeTrackingModel(options.modelPath, options.modelUrl);
   const vendor = mediaPipeRoot();
   const cacheDir = options.cacheDir || DEFAULT_CACHE_DIR;
@@ -500,7 +516,10 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
     eyeLog("eye").info(`desktop tracker cameras: ${indices.map((ix, i) => `${i ? "B" : "A"}=${ix}${labels[i] ? ` (${labels[i]})` : ""}`).join(", ")}`);
     const args = [workerPath, "--calibration", calibrationPath, "--model", modelPath, "--url", `http://${host}:${actualPort}/api/gaze`];
     for (const ix of indices) args.push("--camera", String(ix));
-    worker = spawn(python, args, { stdio: ["ignore", "pipe", "pipe"] });
+    worker = spawn(python, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, [HUB_TOKEN_ENV]: authToken },
+    });
     worker.stderr?.on("data", (chunk) => {
       // MediaPipe/absl logs are noisy; only surface our own messages and real errors.
       for (const line of String(chunk).split("\n")) {
@@ -517,9 +536,21 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
       const url = new URL(req.url || "/", `http://${host}`);
       res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
       res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+      if (!isAllowedHost(req.headers.host, actualPort)) {
+        json(res, 403, { error: "Forbidden host" });
+        return;
+      }
+      if (!isAllowedOrigin(req.headers.origin, actualPort)) {
+        json(res, 403, { error: "Forbidden origin" });
+        return;
+      }
+      if (url.pathname.startsWith("/api/") && !hasValidBearerToken(req.headers.authorization, authToken)) {
+        json(res, 401, { error: "Unauthorized" });
+        return;
+      }
       if (url.pathname === "/") {
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-        res.end(eyeTrackingPage());
+        res.end(eyeTrackingPage(authToken));
         return;
       }
       if (url.pathname === "/eye-tracking.js") {
@@ -819,7 +850,7 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
     server.listen(port, host, () => resolve());
   });
   const address = server.address();
-  const actualPort = typeof address === "object" && address ? address.port : port;
+  actualPort = typeof address === "object" && address ? address.port : port;
   let restored = false;
   if (existsSync(calibrationPath)) {
     try {
@@ -837,11 +868,13 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
   }
   return {
     url,
+    authToken,
     getLatest: () => latest,
     getConnectedDisplays: () => liveDisplays,
     close: () => new Promise<void>((resolve, reject) => {
       stopWorker();
       if (displayWatcherTimer) clearInterval(displayWatcherTimer);
+      if (writtenTokenPath) removeHubTokenIfMatches(authToken, writtenTokenPath);
       server.close((error) => error ? reject(error) : resolve());
     }),
   };

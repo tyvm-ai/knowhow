@@ -9,6 +9,7 @@ import { homedir } from "os";
 import { join, resolve as resolvePath } from "path";
 import type { VoiceCommandSpec } from "./voiceHub";
 import { resolveHubUrl } from "./voiceHub";
+import { hubAuthHeaders } from "./hubAuth";
 import { formatConflicts } from "./commands/registry";
 import {
   ExtensionsLike,
@@ -27,7 +28,10 @@ export async function fetchLiveHubCommands(
   timeoutMs = 800,
 ): Promise<VoiceCommandSpec[] | undefined> {
   try {
-    const res = await fetch(`${hubUrl}/api/voice/commands`, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(`${hubUrl}/api/voice/commands`, {
+      headers: hubAuthHeaders(),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
     if (!res.ok) return undefined;
     const data = await res.json() as { specs?: VoiceCommandSpec[] };
     return Array.isArray(data.specs) ? data.specs : [];

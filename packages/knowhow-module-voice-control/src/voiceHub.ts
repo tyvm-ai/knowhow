@@ -9,6 +9,7 @@
 
 import { GazeSample } from "./eyeTracking";
 import { resolveGazeHubUrl } from "./gaze";
+import { hubAuthHeaders } from "./hubAuth";
 import type { UtteranceTiming } from "./types";
 
 // ─── Shared data types ───────────────────────────────────────────────────────
@@ -60,7 +61,7 @@ export async function postVoiceCommand(event: VoiceCommandEvent, hubUrl = resolv
   try {
     await fetch(`${hubUrl}/api/voice/command`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...hubAuthHeaders() },
       body: JSON.stringify(event),
       signal: AbortSignal.timeout(2000),
     });
@@ -72,7 +73,10 @@ export async function postVoiceCommand(event: VoiceCommandEvent, hubUrl = resolv
 /** Fetch currently registered command specs from the hub. Returns [] on error. */
 export async function fetchRegisteredCommands(hubUrl = resolveHubUrl()): Promise<VoiceCommandSpec[]> {
   try {
-    const res = await fetch(`${hubUrl}/api/voice/commands`, { signal: AbortSignal.timeout(2000) });
+    const res = await fetch(`${hubUrl}/api/voice/commands`, {
+      headers: hubAuthHeaders(),
+      signal: AbortSignal.timeout(2000),
+    });
     if (!res.ok) return [];
     const data = await res.json() as { specs: VoiceCommandSpec[] };
     return Array.isArray(data.specs) ? data.specs : [];
@@ -91,7 +95,7 @@ export function registerPhrases(
   const doRegister = () => {
     fetch(`${hubUrl}/api/voice/register`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...hubAuthHeaders() },
       body: JSON.stringify({ phrases: specs, owner, ttlMs }),
       signal: AbortSignal.timeout(2000),
     }).catch(() => {});
@@ -103,7 +107,7 @@ export function registerPhrases(
     clearInterval(interval);
     fetch(`${hubUrl}/api/voice/unregister`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...hubAuthHeaders() },
       body: JSON.stringify({ owner }),
       signal: AbortSignal.timeout(1000),
     }).catch(() => {});
@@ -129,7 +133,7 @@ export function subscribeHubEvents(
       try {
         const res = await fetch(`${hubUrl}/api/voice/events`, {
           signal: abort.signal,
-          headers: { accept: "text/event-stream" },
+          headers: { accept: "text/event-stream", ...hubAuthHeaders() },
         });
         if (!res.ok || !res.body) {
           await new Promise((r) => setTimeout(r, 2000));
