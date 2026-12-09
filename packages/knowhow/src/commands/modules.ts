@@ -31,6 +31,8 @@ export { validateModuleSpec };
 export const BUILTIN_MODULES = [
   "@tyvm/knowhow-module-script",
   "@tyvm/knowhow-module-terminal",
+  // `knowhow acp` + ACP agent runtimes (codex, claude-code-acp, gemini, acp)
+  "@tyvm/knowhow-module-acp",
 ];
 
 /**

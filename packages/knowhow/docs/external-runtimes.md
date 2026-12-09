@@ -1,6 +1,22 @@
 # External agent runtimes: Claude Code, ACP (Codex, Gemini, ...) and `knowhow acp`
 
-Branch: `feature/claude-code-runtime`
+> **ACP lives in a module.** Everything ACP-specific (the `acp`/`codex`/`gemini`/`claude-code-acp`
+> runtimes, `AcpAgent`, the JSON-RPC peer, and the `knowhow acp` server/command) ships in
+> [`@tyvm/knowhow-module-acp`](../../knowhow-module-acp/README.md) (`packages/knowhow-module-acp`).
+> Core keeps `ExternalCliAgent`, the `claude-code` runtime and a generic runtime registry
+> (`registerExternalRuntime`, exported from `@tyvm/knowhow/sdk`).
+>
+> Enable it:
+> ```bash
+> knowhow modules install @tyvm/knowhow-module-acp      # add --global for ~/.knowhow
+> ```
+> then add `"@tyvm/knowhow-module-acp"` to `"modules"` in `.knowhow/knowhow.json` (or the global config).
+> `knowhow modules setup` also installs it (it is in `BUILTIN_MODULES`).
+> Without the module, `runtime: "codex"` etc. fail with an install hint (the agent is skipped with a
+> warning rather than crashing startup) and `knowhow acp` prints the same hint and exits 1.
+>
+> Paths below that mention `src/acp/*` or `src/agents/external/Acp*` now refer to
+> `packages/knowhow-module-acp/src/` (`jsonRpc.ts`, `server.ts`, `command.ts`, `AcpAgent.ts`, `acpMapping.ts`, `runtimes.ts`).
 
 ## Goal
 Run a vendor's own agent CLI (Claude Code today, Codex next) under the user's
@@ -12,7 +28,7 @@ event rendering, threads, sync-fs/sync-remote, cost/usage, and **our MCPs**.
 |---|---|---|
 | Stream parser | `src/agents/external/claudeStream.ts` | Pure: CC `stream-json` line -> normalized `ExternalRuntimeEvent[]` (init, text, tool_call, tool_result, usage, result). Builds user/interrupt input lines. |
 | Adapter | `src/agents/external/ClaudeCodeAgent.ts` | Duck-types the agent interface `AgentSession`/`AgentModule` use (`agentEvents`, `eventTypes`, `call`, `addPendingUserMessage`, `interrupt`, `pause/unpause/kill`, `getThreads`, `getTotalCostUsd`, `tools.registerOverride` stub...). Spawns `claude -p --input-format stream-json --output-format stream-json --verbose`, keeps stdin open for multi-turn. |
-| Registry | `src/agents/external/index.ts` | `externalRuntimes["claude-code"]`, `createExternalAgent(assistant)` for `agents[].runtime`, `defaultClaudeCodeAgent()` ("ClaudeCode"). |
+| Registry | `src/agents/external/index.ts` | `registerExternalRuntime(name, factory)` / `unregisterExternalRuntime` / `listExternalRuntimes`; core registers `claude-code`, modules register more (the ACP module adds `acp`, `codex`, `gemini`, `claude-code-acp`). `createExternalAgent(assistant)` for `agents[].runtime`, `defaultClaudeCodeAgent()` ("ClaudeCode"). |
 | MCP bridge | `src/commands/mcp.ts` (`knowhow mcp serve`), `src/services/mcpServeSelection.ts`, `McpServerService` | Serves configured MCPs (and optionally Knowhow's own tools) on stdio. Adapter writes a temp `--mcp-config` pointing at it, so CC sees `mcp__knowhow__<server>_<tool>`. Secrets/vault/redaction stay in Knowhow. |
 
 ## Event mapping (CC -> Knowhow)
@@ -33,13 +49,13 @@ ExternalCliAgent (src/agents/external/ExternalCliAgent.ts)  shared lifecycle: ev
   |   cost/usage, pending queue, pause/kill/interrupt, call()/done, IAgent duck-typing.
   |   Hooks: startTurn, interruptTurn, stopTransport, isTransportLive, releaseTransport, onNewTask
   +-- ClaudeCodeAgent   transport: `claude -p` stream-json
-  +-- AcpAgent          transport: Agent Client Protocol (JSON-RPC over stdio) to any ACP agent
+  +-- AcpAgent          (@tyvm/knowhow-module-acp) transport: Agent Client Protocol (JSON-RPC over stdio) to any ACP agent
 ```
-`src/acp/jsonRpc.ts` is a small hand-rolled ndjson JSON-RPC peer. We don't use the
-ESM-only `@agentclientprotocol/sdk`. `src/agents/external/acpMapping.ts` converts
+The module's `src/jsonRpc.ts` is a small hand-rolled ndjson JSON-RPC peer. We don't use the
+ESM-only `@agentclientprotocol/sdk`. Its `src/acpMapping.ts` converts
 `session/update` into the same `ExternalRuntimeEvent`s that the Claude stream parser produces.
 
-## ACP runtimes (Codex, Gemini, Claude via ACP, anything ACP)
+## ACP runtimes (Codex, Gemini, Claude via ACP, anything ACP) — requires `@tyvm/knowhow-module-acp`
 | runtime | command | install | env stripped when `auth: "subscription"` |
 |---|---|---|---|
 | `codex` | `codex-acp` | `npm i -g @agentclientprotocol/codex-acp` (bundles codex), then `codex login` | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `CODEX_API_KEY` |
@@ -116,9 +132,9 @@ turn on the same session, and cost. Codex and Gemini are covered only by protoco
 - `total_cost_usd` is notional on subscription.
 - CC also loads the user's own claude.ai MCPs unless `strictMcpConfig: true`.
 
-## Knowhow as an ACP agent (`knowhow acp`)
+## Knowhow as an ACP agent (`knowhow acp`) — requires `@tyvm/knowhow-module-acp`
 
-`knowhow acp` runs Knowhow as an [Agent Client Protocol](https://agentclientprotocol.com) (v1) agent over stdio, so ACP clients such as Zed can drive a Knowhow agent. The server is `src/acp/server.ts` (`KnowhowAcpServer`) on top of `src/acp/jsonRpc.ts`; the CLI wiring is `src/commands/acp.ts`.
+`knowhow acp` runs Knowhow as an [Agent Client Protocol](https://agentclientprotocol.com) (v1) agent over stdio, so ACP clients such as Zed can drive a Knowhow agent. The server is `packages/knowhow-module-acp/src/server.ts` (`KnowhowAcpServer`) on top of `src/jsonRpc.ts`; the CLI wiring is `src/command.ts`, registered by the module's `register()`. Core still redirects stdout to stderr early for `knowhow acp` (before modules load) so stdout stays pure JSON-RPC.
 
 ```json
 {
