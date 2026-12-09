@@ -4,7 +4,7 @@ import path from "path";
 import { includedTools } from "../agents/tools/list";
 import * as allTools from "../agents/tools";
 import { LazyToolsService, services, MinimalToolsService, TracingService } from "../services";
-import { agents } from "../agents";
+import { agents, createAgent } from "../agents";
 import { defaultClaudeCodeAgent } from "../agents/external";
 import { ModulesService } from "../services/modules";
 import { getConfig, getConfigSync } from "../config";
@@ -69,13 +69,15 @@ export async function setupServices() {
     ...agentContext,
   });
 
-  Agents.registerAgent(Researcher);
-  Agents.registerAgent(Patcher);
-  Agents.registerAgent(Developer);
-  Agents.registerAgent(Setup);
+  // Register each built-in with a factory so every task gets its own instance
+  // (Agents.createAgentInstance); the instance passed here is the template.
+  Agents.registerAgent(Researcher, (ctx) => createAgent("Researcher", ctx));
+  Agents.registerAgent(Patcher, (ctx) => createAgent("Patcher", ctx));
+  Agents.registerAgent(Developer, (ctx) => createAgent("Developer", ctx));
+  Agents.registerAgent(Setup, (ctx) => createAgent("Setup", ctx));
   // External runtime: Claude Code CLI with the user's own login (see agents/external).
   // Config agents with the same name (agents[].runtime = "claude-code") override it.
-  Agents.registerAgent(defaultClaudeCodeAgent());
+  Agents.registerAgent(defaultClaudeCodeAgent(), () => defaultClaudeCodeAgent());
   Agents.loadAgentsFromConfig(agentContext);
 
   Tools.defineTools(includedTools, allTools);

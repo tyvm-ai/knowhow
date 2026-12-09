@@ -14,9 +14,15 @@ import {
   isInteractiveAgent,
 } from "./InteractiveAgentRuntime";
 
+/** Builds a fresh agent instance for one task/session. */
+export type AgentFactory = (context: AgentContext) => IAgent;
+
 @TraceAll()
 export class AgentService {
+  /** Template instances: used for listing, descriptions and legacy callers. */
   private agents: Map<string, IAgent> = new Map();
+  /** Factories: every task/session gets its own instance (no shared state). */
+  private factories: Map<string, AgentFactory> = new Map();
   private interactiveAgents = new Set<string>();
   private agentContext: AgentContext | null = null;
 
@@ -61,12 +67,54 @@ export class AgentService {
     });
   }
 
-  public registerAgent(agent: IAgent): void {
-    this.registerAgentByName(agent.name, agent);
+  /**
+   * Register an agent. Pass a factory so each task gets its own instance;
+   * without one (e.g. module agents registered as plain instances) the single
+   * registered instance is shared by every task.
+   */
+  public registerAgent(agent: IAgent, factory?: AgentFactory): void {
+    this.registerAgentByName(agent.name, agent, factory);
   }
 
-  public registerAgentByName(name: string, agent: IAgent): void {
+  public registerAgentByName(
+    name: string,
+    agent: IAgent,
+    factory?: AgentFactory
+  ): void {
     this.agents.set(name, agent);
+    if (factory) this.factories.set(name, factory);
+    else this.factories.delete(name);
+  }
+
+  /** Register an agent by factory only; a template instance is built for listing. */
+  public registerAgentFactory(factory: AgentFactory): IAgent {
+    const template = factory(this.getAgentContext());
+    this.registerAgent(template, factory);
+    return template;
+  }
+
+  public hasAgent(name: string): boolean {
+    return this.agents.has(name);
+  }
+
+  /** True when createAgentInstance(name) returns a new instance per call. */
+  public hasAgentFactory(name: string): boolean {
+    return this.factories.has(name);
+  }
+
+  /**
+   * Create a fresh instance of a registered agent for one task/session.
+   * Config agents (knowhow.json agents[]) and external runtimes are built from
+   * their config each time, so any number of sessions can run concurrently.
+   * Agents registered without a factory fall back to the shared instance.
+   */
+  public createAgentInstance<T extends IAgent = IAgent>(
+    name: string,
+    context: AgentContext = this.getAgentContext()
+  ): T {
+    const factory = this.factories.get(name);
+    if (factory) return factory(context) as T;
+    return this.getAgent<T>(name);
   }
 
   /**
@@ -100,7 +148,7 @@ export class AgentService {
   }
 
   public getAgentDescriptions() {
-    return Object.keys(this.agents).map((key) => {
+    return this.listAgents().map((key) => {
       const agent = this.getAgent(key);
       return `name: ${agent.name} \n description: ${agent.description}`;
     });
@@ -111,12 +159,11 @@ export class AgentService {
     const agents = config.agents || [];
 
     for (const agent of agents) {
-      const external = createExternalAgent(agent);
-      if (external) {
-        this.registerAgent(external);
-      } else {
-        this.registerAgent(new ConfigAgent(agent, context));
-      }
+      // The config is the agent's definition: each task builds its own
+      // instance from it (createAgentInstance), never one shared instance.
+      const factory: AgentFactory = (ctx) =>
+        createExternalAgent(agent) ?? new ConfigAgent(agent, ctx);
+      this.registerAgent(factory(context), factory);
     }
   }
 
@@ -128,17 +175,20 @@ export class AgentService {
     name: string,
     options: StartInteractiveAgentOptions
   ): Promise<InteractiveAgentHandle> {
-    const agent = this.getAgent(name);
+    // Agents with a factory get a fresh instance per interactive task, so any
+    // number can run at once. Shared (factory-less) instances allow only one.
+    const shared = !this.hasAgentFactory(name);
+    const agent = this.createAgentInstance(name);
     if (!isInteractiveAgent(agent)) {
       throw new Error(`Agent ${name} does not support interactive tasks`);
     }
-    if (this.interactiveAgents.has(name)) {
+    if (shared && this.interactiveAgents.has(name)) {
       throw new Error(
         `Agent ${name} already has an interactive task. Wait for it to finish before starting another.`
       );
     }
 
-    this.interactiveAgents.add(name);
+    if (shared) this.interactiveAgents.add(name);
     try {
       // Voice/attached sessions run the same agent loop as the CLI, so they
       // need the same message processors. Without them, tool results carrying
@@ -147,6 +197,7 @@ export class AgentService {
       if ((agent as any).messageProcessor && (agent as any).tools) {
         applyDefaultMessageProcessors(agent as any);
       }
+      options.configure?.(agent);
       return new BaseInteractiveAgentHandle(agent, options, () => {
         this.interactiveAgents.delete(name);
       });
@@ -167,12 +218,16 @@ export class AgentService {
     name: string,
     query: string
   ): Promise<{ answer: string; costUsd: number }> {
-    const agent = this.agents.get(name);
-    if (!agent) {
+    if (!this.agents.has(name)) {
       return {
         answer: `Agent ${name} not found. Options are: ${this.listAgents()}`,
         costUsd: 0,
       };
+    }
+    // A fresh instance per call, so concurrent agentCalls don't share state.
+    const agent = this.createAgentInstance(name);
+    if (this.hasAgentFactory(name) && (agent as any).messageProcessor && (agent as any).tools) {
+      applyDefaultMessageProcessors(agent as any);
     }
     const answer = await agent.call(query);
     const costUsd =

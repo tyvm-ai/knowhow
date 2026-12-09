@@ -471,7 +471,8 @@ export class AgentModule extends BaseChatModule {
       } else if (this.agentService.listAgents().includes(agentName)) {
         // Config agent from knowhow.json
         if (context) {
-          const configAgent = this.agentService.getAgent<BaseAgent>(agentName);
+          const configAgent =
+            this.agentService.createAgentInstance<BaseAgent>(agentName);
           context.selectedAgent = configAgent;
           context.agentMode = true;
           context.currentAgent = agentName;
@@ -955,9 +956,13 @@ export class AgentModule extends BaseChatModule {
     if (agentConstructors[options.agentName as AgentName]) {
       agent = createAgent(options.agentName as AgentName, agentContext) as BaseAgent;
     } else {
-      // Try to find a ConfigAgent registered via loadAgentsFromConfig (from knowhow.json agents[])
+      // Config agents (knowhow.json agents[]) and external runtimes: build a
+      // fresh instance from the config so concurrent tasks don't share one.
       try {
-        const configAgent = this.agentService.getAgent(options.agentName);
+        const configAgent = this.agentService.createAgentInstance(
+          options.agentName,
+          agentContext
+        );
         agent = configAgent as unknown as BaseAgent;
       } catch {
         throw new Error(

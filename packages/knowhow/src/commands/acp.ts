@@ -70,10 +70,10 @@ async function serveAcp(opts: AcpOptions) {
       if ((agentConstructors as any)[agentName]) {
         agent = createAgent(agentName as any, ctx);
       } else {
-        // Config agents are singletons: only one active session is supported for them.
-        agent = Agents.getAgent(agentName);
+        // Config agents / external runtimes: a fresh instance per session.
+        agent = Agents.createAgentInstance(agentName, ctx);
       }
-      applyDefaultMessageProcessors(agent);
+      if (agent.messageProcessor && agent.tools) applyDefaultMessageProcessors(agent);
       if (opts.model) {
         agent.setModel(opts.model);
         agent.setModelPreferences([{ model: opts.model, provider: opts.provider as any }]);

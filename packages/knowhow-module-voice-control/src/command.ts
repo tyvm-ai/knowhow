@@ -78,13 +78,28 @@ export interface VoiceAgentCommandOptions {
 }
 
 export class KnowhowAgentRuntime implements VoiceAgentRuntime {
-  constructor(private readonly agents: AgentService) {}
+  constructor(
+    private readonly agents: AgentService,
+    /** Applied to each task's agent instance (e.g. --model/--provider). */
+    private readonly configure?: (agent: any) => void,
+  ) {}
 
   start(options: { agent: string; initialInput: AgentInput; signal?: AbortSignal }) {
     return this.agents.startInteractive(options.agent, {
       initialInput: options.initialInput,
       signal: options.signal,
-    });
+      ...(this.configure ? { configure: this.configure } : {}),
+    } as any);
+  }
+}
+
+/** Apply --model/--provider to an agent instance. */
+function applyModelOverride(agent: any, model: string, provider: string) {
+  if (typeof agent.setModelPreferences === "function") {
+    agent.setModelPreferences([{ model, provider }]);
+  } else {
+    agent.setModel(model);
+    agent.setProvider(provider);
   }
 }
 
@@ -418,6 +433,7 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
     );
   }
   const selectedAgent = Agents.getAgent(options.agent) as any;
+  let configureAgent: ((agent: any) => void) | undefined;
   if (options.model || options.provider) {
     if (typeof selectedAgent.setModel !== "function" ||
         typeof selectedAgent.setProvider !== "function") {
@@ -428,12 +444,10 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
     if (!model || !provider) {
       throw new Error(`Both model and provider must be resolvable for agent ${options.agent}`);
     }
-    if (typeof selectedAgent.setModelPreferences === "function") {
-      selectedAgent.setModelPreferences([{ model, provider }]);
-    } else {
-      selectedAgent.setModel(model);
-      selectedAgent.setProvider(provider);
-    }
+    // Applied to the template (older cores share it) and to each task's own
+    // instance (cores that create a fresh agent per task).
+    applyModelOverride(selectedAgent, model, provider);
+    configureAgent = (agent) => applyModelOverride(agent, model, provider);
   }
 
   const transcripts = once
@@ -462,7 +476,7 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
   const speech = speechOutput(options);
   const controller = new AbortController();
   const session = new VoiceSession(
-    new KnowhowAgentRuntime(Agents),
+    new KnowhowAgentRuntime(Agents, configureAgent),
     transcripts,
     speech,
     {

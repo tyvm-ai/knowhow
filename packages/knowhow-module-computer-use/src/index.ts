@@ -150,12 +150,13 @@ const computerUseModule: KnowhowModule = {
         !params.context.Agents.listAgents().includes("ComputerUseAgent")
       ) {
         const configured = getAgentCliOptions(params.config);
-        params.context.Agents.registerAgent(
-          new ComputerUseAgent(
-            params.context.Agents.getAgentContext(),
-            configured.agentModel,
-            configured.agentProvider
-          )
+        const make = (ctx: any) =>
+          new ComputerUseAgent(ctx, configured.agentModel, configured.agentProvider);
+        // The factory gives each task its own instance (cores that support
+        // it); older cores ignore the 2nd argument and share the template.
+        (params.context.Agents.registerAgent as any)(
+          make(params.context.Agents.getAgentContext()),
+          make
         );
       }
       const driver = await service!.getDriver();

@@ -241,4 +241,87 @@ describe("AgentService.startInteractive", () => {
     });
     await expect(second.done).resolves.toMatchObject({ answer: "finished" });
   });
+  test("agents with a factory get a fresh instance per task (no lock)", async () => {
+    const agents = service();
+    const created: FakeAgent[] = [];
+    const factory = () => {
+      const a = new FakeAgent();
+      created.push(a);
+      return a as any;
+    };
+    agents.registerAgentFactory(factory);
+    const name = created[0].name;
+    const configure = jest.fn();
+
+    const first = await agents.startInteractive(name, {
+      initialInput: input("first"),
+      configure,
+    });
+    const second = await agents.startInteractive(name, {
+      initialInput: input("second"),
+      configure,
+    });
+
+    // template + one per task
+    expect(created).toHaveLength(3);
+    expect(configure).toHaveBeenCalledTimes(2);
+    expect(configure.mock.calls[0][0]).toBe(created[1]);
+    expect(configure.mock.calls[1][0]).toBe(created[2]);
+
+    created[1].completion.resolve("one");
+    created[2].completion.resolve("two");
+    await expect(first.done).resolves.toMatchObject({ answer: "one" });
+    await expect(second.done).resolves.toMatchObject({ answer: "two" });
+  });
 });
+
+describe("AgentService.createAgentInstance", () => {
+  const svc = () =>
+    new AgentService({ addTool: jest.fn() } as any, new EventService());
+
+  test("returns a new instance per call when registered with a factory", () => {
+    const agents = svc();
+    let n = 0;
+    agents.registerAgent({ name: "A", description: "", call: jest.fn() } as any, () => ({
+      name: "A",
+      description: "",
+      id: ++n,
+      call: jest.fn(),
+    }) as any);
+    const a = agents.createAgentInstance<any>("A");
+    const b = agents.createAgentInstance<any>("A");
+    expect(a).not.toBe(b);
+    expect([a.id, b.id]).toEqual([1, 2]);
+    expect(agents.hasAgentFactory("A")).toBe(true);
+  });
+
+  test("falls back to the shared instance without a factory", () => {
+    const agents = svc();
+    const shared = { name: "B", description: "", call: jest.fn() } as any;
+    agents.registerAgent(shared);
+    expect(agents.createAgentInstance("B")).toBe(shared);
+    expect(agents.hasAgentFactory("B")).toBe(false);
+  });
+
+  test("re-registering without a factory drops the old factory", () => {
+    const agents = svc();
+    agents.registerAgent({ name: "C" } as any, () => ({ name: "C", fresh: true }) as any);
+    const plain = { name: "C" } as any;
+    agents.registerAgent(plain);
+    expect(agents.createAgentInstance("C")).toBe(plain);
+  });
+
+  test("callAgent runs a fresh instance each time", async () => {
+    const agents = svc();
+    const calls: number[] = [];
+    let n = 0;
+    agents.registerAgent({ name: "D" } as any, () => {
+      const id = ++n;
+      return { name: "D", call: async () => { calls.push(id); return `r${id}`; } } as any;
+    });
+    await expect(agents.callAgent("D", "q")).resolves.toMatchObject({ answer: "r1" });
+    await expect(agents.callAgent("D", "q")).resolves.toMatchObject({ answer: "r2" });
+    expect(calls).toEqual([1, 2]);
+  });
+});
+

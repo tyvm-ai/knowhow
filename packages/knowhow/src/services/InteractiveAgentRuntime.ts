@@ -50,6 +50,13 @@ export interface StartInteractiveAgentOptions {
    * another terminal.
    */
   channels?: AgentChannel[];
+  /**
+   * Configure the task's agent instance before it starts (e.g. model/provider
+   * overrides). Each interactive task gets its own instance when the agent is
+   * registered with a factory, so settings applied to the registered template
+   * would not reach it.
+   */
+  configure?: (agent: InteractiveAgent) => void;
 }
 
 /** The subset of BaseAgent used by the interactive transport. */
