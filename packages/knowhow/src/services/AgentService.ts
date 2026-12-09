@@ -163,7 +163,15 @@ export class AgentService {
       // instance from it (createAgentInstance), never one shared instance.
       const factory: AgentFactory = (ctx) =>
         createExternalAgent(agent) ?? new ConfigAgent(agent, ctx);
-      this.registerAgent(factory(context), factory);
+      try {
+        this.registerAgent(factory(context), factory);
+      } catch (err: any) {
+        // e.g. an external runtime whose module isn't loaded: skip that agent
+        // rather than failing the whole session.
+        process.stderr.write(
+          `⚠️  Skipping agent "${agent.name}": ${err?.message || err}\n`
+        );
+      }
     }
   }
 

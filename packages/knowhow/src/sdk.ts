@@ -53,6 +53,79 @@ export function ensureDefaultMic(): ReturnType<typeof import("./microphone").ens
   return require("./microphone").ensureDefaultMic();
 }
 
+/** Fresh instance of a built-in agent (Patcher, Developer, ...) by name. */
+export function createAgent(
+  ...args: Parameters<typeof import("./agents").createAgent>
+): ReturnType<typeof import("./agents").createAgent> {
+  return require("./agents").createAgent(...args);
+}
+/** Whether `name` is a built-in agent class (see createAgent). */
+export function isBuiltinAgent(name: string): boolean {
+  return Boolean((require("./agents").agentConstructors as Record<string, unknown>)[name]);
+}
+/** Attach the default message processors (CLI chat behavior) to an agent. */
+export function applyDefaultMessageProcessors(
+  ...args: Parameters<typeof import("./processors/defaultProcessors").applyDefaultMessageProcessors>
+): void {
+  require("./processors/defaultProcessors").applyDefaultMessageProcessors(...args);
+}
+/**
+ * For commands whose stdout is a protocol channel (stdio JSON-RPC / MCP):
+ * route console + logger output to stderr; returns a writer for real stdout.
+ */
+export function redirectStdoutToStderr(): ReturnType<
+  typeof import("./logger").logger.redirectStdoutToStderr
+> {
+  return require("./logger").logger.redirectStdoutToStderr();
+}
+/** The installed @tyvm/knowhow version. */
+export function knowhowVersion(): string {
+  return require("../package.json").version;
+}
+
+// ── external runtimes (agents whose loop runs in another program) ───────────
+
+/** Register a factory for a knowhow.json agent `runtime` name. Returns an unregister fn. */
+export function registerExternalRuntime(
+  ...args: Parameters<typeof import("./agents/external").registerExternalRuntime>
+): () => void {
+  return require("./agents/external").registerExternalRuntime(...args);
+}
+export function unregisterExternalRuntime(name: string): boolean {
+  return require("./agents/external").unregisterExternalRuntime(name);
+}
+export function listExternalRuntimes(): string[] {
+  return require("./agents/external").listExternalRuntimes();
+}
+/** Build the agent for a knowhow.json `agents[]` entry with an external `runtime` (undefined for normal agents). */
+export function createExternalAgent(
+  ...args: Parameters<typeof import("./agents/external").createExternalAgent>
+): ReturnType<typeof import("./agents/external").createExternalAgent> {
+  return require("./agents/external").createExternalAgent(...args);
+}
+/** `{command, args}` that launches this knowhow CLI (for `knowhow mcp serve` bridges). */
+export function resolveKnowhowCommand(): ReturnType<
+  typeof import("./agents/external/ClaudeCodeAgent").resolveKnowhowCommand
+> {
+  return require("./agents/external/ClaudeCodeAgent").resolveKnowhowCommand();
+}
+/** Claude-style `mcpServers` config exposing Knowhow's MCP bridge plus extra servers. */
+export function buildClaudeMcpConfig(
+  ...args: Parameters<typeof import("./agents/external/ClaudeCodeAgent").buildClaudeMcpConfig>
+): ReturnType<typeof import("./agents/external/ClaudeCodeAgent").buildClaudeMcpConfig> {
+  return require("./agents/external/ClaudeCodeAgent").buildClaudeMcpConfig(...args);
+}
+export function toToolCall(
+  ...args: Parameters<typeof import("./agents/external/claudeStream").toToolCall>
+): ReturnType<typeof import("./agents/external/claudeStream").toToolCall> {
+  return require("./agents/external/claudeStream").toToolCall(...args);
+}
+export function historyAsContext(
+  ...args: Parameters<typeof import("./agents/external/claudeStream").historyAsContext>
+): string {
+  return require("./agents/external/claudeStream").historyAsContext(...args);
+}
+
 // ── classes / values ────────────────────────────────────────────────────────
 
 export { ExtensionsService } from "./services/ExtensionsService";
@@ -62,6 +135,14 @@ export type { CredentialProvider, SecretRef, ResolveOptions, PassphraseSource, G
 export { ToolsService } from "./services/Tools";
 export { BaseAgent } from "./agents/base/base";
 export { BaseInteractiveAgentHandle, isInteractiveAgent } from "./services/InteractiveAgentRuntime";
+export { ExternalCliAgent, EXTERNAL_AGENT_EVENT_TYPES } from "./agents/external/ExternalCliAgent";
+export type { ExternalCliAgentBaseOptions } from "./agents/external/ExternalCliAgent";
+export type {
+  ExternalRuntimeOptions,
+  ExternalRuntimeFactory,
+} from "./agents/external";
+export type { ExternalRuntimeEvent, ExternalUsage } from "./agents/external/claudeStream";
+export type { IAgent } from "./agents/interface";
 
 // ── new primitives ──────────────────────────────────────────────────────────
 

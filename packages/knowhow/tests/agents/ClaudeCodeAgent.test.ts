@@ -12,7 +12,7 @@ import {
   claudeInterruptLine,
   historyAsContext,
 } from "../../src/agents/external/claudeStream";
-import { createExternalAgent } from "../../src/agents/external";
+import { createExternalAgent, listExternalRuntimes, registerExternalRuntime } from "../../src/agents/external";
 import {
   selectBridgeTools,
   publicToolName,
@@ -197,6 +197,24 @@ describe("ClaudeCodeAgent env + MCP bridge config", () => {
     expect(a).toBeInstanceOf(ClaudeCodeAgent);
     expect(a.name).toBe("CC");
     expect(a.getModel()).toBe("sonnet");
+  });
+
+  it("resolves runtimes from the external-runtime registry", () => {
+    expect(listExternalRuntimes()).toEqual(["claude-code"]);
+    // ACP runtimes live in @tyvm/knowhow-module-acp: helpful error when not loaded
+    expect(() => createExternalAgent({ name: "C", instructions: "", runtime: "codex" })).toThrow(
+      /@tyvm\/knowhow-module-acp/
+    );
+    expect(() => createExternalAgent({ name: "C", instructions: "", runtime: "nope" })).toThrow(
+      /Unknown agent runtime "nope".*Known: knowhow, claude-code/
+    );
+    const unregister = registerExternalRuntime("custom", (cfg) => new ClaudeCodeAgent({ ...cfg, name: "Custom" }));
+    try {
+      expect(createExternalAgent({ name: "Z", instructions: "", runtime: "custom" })!.name).toBe("Custom");
+    } finally {
+      unregister();
+    }
+    expect(listExternalRuntimes()).toEqual(["claude-code"]);
   });
 });
 

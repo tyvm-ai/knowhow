@@ -240,11 +240,12 @@ export type Assistant = {
   /**
    * Agent runtime. Default "knowhow" (Knowhow's own loop). "claude-code" runs
    * the Claude Code CLI (`claude -p`) with the user's own login instead.
-   * ACP runtimes run an Agent Client Protocol agent: "codex" (codex-acp),
+   * Modules can register more runtimes (registerExternalRuntime). The ACP
+   * runtimes come from @tyvm/knowhow-module-acp: "codex" (codex-acp),
    * "claude-code-acp" (claude-agent-acp), "gemini" (gemini --acp), or "acp"
    * with your own `command`/`args`.
    */
-  runtime?: "knowhow" | "claude-code" | "acp" | "codex" | "claude-code-acp" | "gemini";
+  runtime?: "knowhow" | "claude-code" | "acp" | "codex" | "claude-code-acp" | "gemini" | (string & {});
   /** acp runtimes: executable of the ACP agent (overrides the preset) */
   command?: string;
   /** acp runtimes: args for `command` */

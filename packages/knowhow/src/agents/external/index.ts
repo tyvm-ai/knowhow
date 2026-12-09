@@ -1,90 +1,76 @@
 import type { Assistant } from "../../types";
+import type { IAgent } from "../interface";
 import { ClaudeCodeAgent, ClaudeCodeAgentOptions } from "./ClaudeCodeAgent";
-import { AcpAgent, AcpAgentOptions } from "./AcpAgent";
 
 export * from "./ExternalCliAgent";
 export * from "./ClaudeCodeAgent";
-export * from "./AcpAgent";
-export * from "./acpMapping";
 export * from "./claudeStream";
 
-/** Options common to every external runtime (built from a knowhow.json agents[] entry). */
-export type ExternalRuntimeOptions = ClaudeCodeAgentOptions &
-  Partial<Omit<AcpAgentOptions, keyof ClaudeCodeAgentOptions>> & { command?: string };
-
 /**
- * ACP presets: well-known ACP agents. Each runs the vendor's own CLI with the
- * user's own login (`stripEnv` keys are removed unless `auth: "api-key"`).
+ * Options handed to an external-runtime factory (built from a knowhow.json
+ * `agents[]` entry). The Claude options plus the generic process fields used
+ * by other runtimes (e.g. the ACP runtimes from `@tyvm/knowhow-module-acp`).
  */
-export const acpPresets: Record<
-  string,
-  Pick<AcpAgentOptions, "command" | "args" | "stripEnv" | "installHint"> & { description: string }
-> = {
-  codex: {
-    command: "codex-acp",
-    args: [],
-    stripEnv: ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"],
-    installHint: "npm i -g @agentclientprotocol/codex-acp  (then `codex login`, or use the ChatGPT login offered on first run)",
-    description: "Runs OpenAI Codex (via codex-acp) as the agent loop, using the user's ChatGPT plan login.",
-  },
-  "claude-code-acp": {
-    command: "claude-agent-acp",
-    args: [],
-    stripEnv: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"],
-    installHint: "npm i -g @agentclientprotocol/claude-agent-acp  (then `claude auth login`)",
-    description: "Runs Claude Code via the ACP adapter (claude-agent-acp), using the user's Claude login.",
-  },
-  gemini: {
-    command: "gemini",
-    args: ["--acp"],
-    stripEnv: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"],
-    installHint: "npm i -g @google/gemini-cli  (then run `gemini` once to log in with Google)",
-    description: "Runs Gemini CLI in ACP mode (gemini --acp), using the user's Google login.",
-  },
+export type ExternalRuntimeOptions = ClaudeCodeAgentOptions & {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  mode?: string;
+  authMethod?: string;
+  stripEnv?: string[];
+  installHint?: string;
+  runtime?: string;
 };
 
-function acpFactory(runtime: string) {
-  return (cfg: ExternalRuntimeOptions) => {
-    const preset = acpPresets[runtime];
-    const command = cfg.command ?? preset?.command;
-    if (!command) {
-      throw new Error(`Agent ${cfg.name ?? runtime}: runtime "acp" needs a "command" (e.g. "codex-acp", "gemini").`);
-    }
-    return new AcpAgent({
-      ...cfg,
-      runtime,
-      command,
-      args: cfg.args ?? (cfg.command ? [] : preset?.args),
-      stripEnv: cfg.stripEnv ?? preset?.stripEnv,
-      installHint: cfg.installHint ?? preset?.installHint,
-      description: cfg.description ?? preset?.description,
-    });
+export type ExternalRuntimeFactory = (cfg: ExternalRuntimeOptions) => IAgent;
+
+/**
+ * External runtimes: agents whose loop runs in another program. Core ships
+ * `claude-code` (Claude's stream-json); modules add more via
+ * `registerExternalRuntime` (e.g. `@tyvm/knowhow-module-acp` registers
+ * `acp`, `codex`, `claude-code-acp`, `gemini`). Each adapter maps the
+ * runtime's events onto Knowhow's agent events.
+ */
+const externalRuntimes = new Map<string, ExternalRuntimeFactory>();
+
+/** Register (or replace) the factory for an agent `runtime` name. Returns an unregister fn. */
+export function registerExternalRuntime(name: string, factory: ExternalRuntimeFactory): () => void {
+  if (!name || name === "knowhow") throw new Error(`Invalid external runtime name "${name}"`);
+  externalRuntimes.set(name, factory);
+  return () => {
+    if (externalRuntimes.get(name) === factory) externalRuntimes.delete(name);
   };
 }
 
-/**
- * External runtimes: agents whose loop runs in another program. ClaudeCode
- * speaks Claude's stream-json; the rest speak the Agent Client Protocol. Each
- * adapter maps the runtime's events onto Knowhow's agent events, and gets
- * Knowhow's MCPs via `knowhow mcp serve`.
- */
-export const externalRuntimes: Record<string, (cfg: ExternalRuntimeOptions) => ClaudeCodeAgent | AcpAgent> = {
-  "claude-code": (cfg) => new ClaudeCodeAgent(cfg),
-  acp: acpFactory("acp"),
-  codex: acpFactory("codex"),
-  "claude-code-acp": acpFactory("claude-code-acp"),
-  gemini: acpFactory("gemini"),
-};
+export function unregisterExternalRuntime(name: string): boolean {
+  return externalRuntimes.delete(name);
+}
 
-export type ExternalRuntimeName = "claude-code" | "acp" | "codex" | "claude-code-acp" | "gemini";
+export function listExternalRuntimes(): string[] {
+  return [...externalRuntimes.keys()];
+}
+
+export function getExternalRuntime(name: string): ExternalRuntimeFactory | undefined {
+  return externalRuntimes.get(name);
+}
+
+registerExternalRuntime("claude-code", (cfg) => new ClaudeCodeAgent(cfg));
+
+/** Runtimes provided by `@tyvm/knowhow-module-acp`, for a helpful error when it isn't loaded. */
+const ACP_MODULE_RUNTIMES = ["acp", "codex", "claude-code-acp", "gemini"];
 
 /** Build an external-runtime agent from a knowhow.json `agents[]` entry, or undefined for normal agents. */
 export function createExternalAgent(agent: Assistant) {
   const runtime = agent.runtime as string | undefined;
   if (!runtime || runtime === "knowhow") return undefined;
-  const factory = externalRuntimes[runtime];
+  const factory = externalRuntimes.get(runtime);
   if (!factory) {
-    throw new Error(`Unknown agent runtime "${runtime}" for agent ${agent.name}. Known: knowhow, ${Object.keys(externalRuntimes).join(", ")}`);
+    const hint = ACP_MODULE_RUNTIMES.includes(runtime)
+      ? ` Runtime "${runtime}" is provided by @tyvm/knowhow-module-acp: run \`knowhow modules install @tyvm/knowhow-module-acp\` and add it to "modules" in knowhow.json.`
+      : "";
+    throw new Error(
+      `Unknown agent runtime "${runtime}" for agent ${agent.name}. Known: knowhow, ${listExternalRuntimes().join(", ")}.${hint}`
+    );
   }
   return factory({
     name: agent.name,
