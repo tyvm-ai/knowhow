@@ -4,6 +4,7 @@ import {
   isFinalAnswerReuse,
   resolveFinalAnswerReuse,
   messageText,
+  findReusableAssistantContent,
 } from "../../src/agents/base/continuation";
 
 describe("shouldNagForRequiredTool", () => {
@@ -144,5 +145,66 @@ describe("truncation detection vs finalAnswer reuse", () => {
   it("still flags tiny args when output tokens were not spent on text", () => {
     const response = { usage: { completion_tokens: 3000 }, choices: [] };
     expect(detect([fa("short")], response)).not.toBeNull();
+  });
+});
+
+describe("findReusableAssistantContent", () => {
+  const faCall = (id: string, answer = "final_answer") => ({
+    role: "assistant",
+    content: "",
+    tool_calls: [
+      { id, type: "function", function: { name: "finalAnswer", arguments: JSON.stringify({ answer }) } },
+    ],
+  });
+
+  it("recovers text across a truncation warning and retry (the real failure)", () => {
+    const msgs: any[] = [
+      { role: "user", content: "q" },
+      { role: "assistant", content: "The real answer" },
+      { role: "user", content: "<Workflow>nag</Workflow>" },
+      faCall("1"),
+      { role: "user", content: "Output limit warning" },
+      faCall("2"),
+    ];
+    expect(findReusableAssistantContent(msgs)).toBe("The real answer");
+  });
+
+  it("prefers text written alongside the finalAnswer call", () => {
+    const msgs: any[] = [
+      { role: "assistant", content: "old" },
+      { ...faCall("1"), content: "inline answer" },
+    ];
+    expect(findReusableAssistantContent(msgs)).toBe("inline answer");
+  });
+
+  it("prefers text after the last tool work, falling back to older text", () => {
+    const work = {
+      role: "assistant",
+      content: "",
+      tool_calls: [{ id: "x", type: "function", function: { name: "execCommand", arguments: "{}" } }],
+    };
+    expect(
+      findReusableAssistantContent([
+        { role: "assistant", content: "stale" },
+        work,
+        { role: "tool", content: "out" },
+        { role: "assistant", content: "fresh" },
+        faCall("1"),
+      ] as any)
+    ).toBe("fresh");
+    expect(
+      findReusableAssistantContent([
+        { role: "assistant", content: "stale" },
+        work,
+        { role: "tool", content: "out" },
+        faCall("1"),
+      ] as any)
+    ).toBe("stale");
+  });
+
+  it("never returns the sentinel itself", () => {
+    expect(
+      findReusableAssistantContent([{ role: "assistant", content: "final_answer" }] as any)
+    ).toBeNull();
   });
 });

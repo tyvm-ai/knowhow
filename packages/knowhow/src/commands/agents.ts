@@ -32,6 +32,10 @@ import {
 } from "../clients/types";
 import { getConfig } from "../config";
 import {
+  isFinalAnswerReuse,
+  findReusableAssistantContent,
+} from "../agents/base/continuation";
+import {
   agentsTableLayout,
   clipLine,
   formatAgentsHeader,
@@ -765,6 +769,16 @@ async function cmdAnswer(
     typeof meta.result === "string" && meta.result.trim()
       ? meta.result
       : undefined;
+
+  // Tasks finished with finalAnswer("final_answer") before the reuse swap
+  // worked stored the bare sentinel; recover the real text from the thread.
+  if (answer && isFinalAnswerReuse(answer)) {
+    const threads: any[][] = meta.threads ?? [];
+    answer =
+      (threads.length > 0 &&
+        findReusableAssistantContent(threads[threads.length - 1])) ||
+      undefined;
+  }
 
   if (!answer) {
     const threads: any[][] = meta.threads ?? [];

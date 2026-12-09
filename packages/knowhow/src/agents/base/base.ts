@@ -24,6 +24,8 @@ import {
   buildRequiredToolNag,
   resolveFinalAnswerReuse,
   isFinalAnswerReuseCall,
+  isFinalAnswerReuse,
+  findReusableAssistantContent,
   messageText,
 } from "./continuation";
 import { ToolsService } from "../../services/Tools";
@@ -1637,6 +1639,12 @@ export abstract class BaseAgent implements IAgent {
 
           this.updateCurrentThread(messages);
 
+          // Resolve "final_answer" from the thread itself as a fallback, so it
+          // still works after truncation retries, resumes or restarts that
+          // lose the in-memory lastAssistantContent.
+          const resolvedReuse =
+            reuseContent || findReusableAssistantContent(messages);
+
           const truncationWarning = this.detectTruncatedToolCalls(
             toolCalls,
             response,
@@ -1659,7 +1667,7 @@ export abstract class BaseAgent implements IAgent {
             }
 
             const toolMessages = await this.processToolMessages(
-              resolveFinalAnswerReuse(toolCall, reuseContent)
+              resolveFinalAnswerReuse(toolCall, resolvedReuse)
             );
             // Add the tool responses to the thread
             messages.push(...(toolMessages as Message[]));
@@ -1674,6 +1682,15 @@ export abstract class BaseAgent implements IAgent {
             );
 
             if (finalMessage) {
+              // Last line of defence: never complete a task with the bare
+              // "final_answer" sentinel as its result.
+              if (isFinalAnswerReuse(finalMessage.content)) {
+                const recovered = findReusableAssistantContent(messages);
+                if (recovered) {
+                  finalMessage.content = recovered;
+                }
+              }
+
               // If user added pending messages after finalAnswer was called,
               // continue running to respond to that feedback instead of returning
               if (this.pendingUserMessages.length > 0) {

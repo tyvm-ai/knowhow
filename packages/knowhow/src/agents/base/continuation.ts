@@ -76,6 +76,40 @@ export function isFinalAnswerReuse(answer: unknown): boolean {
   return typeof answer === "string" && REUSE_PATTERN.test(answer.trim());
 }
 
+/**
+ * Find the text the "final_answer" sentinel should resolve to, straight from
+ * the thread (no mutable agent state, so it survives retries, truncation
+ * warnings, resumes and process restarts).
+ *
+ * Walks back from the end and returns the newest assistant text that isn't
+ * itself a sentinel. Text from before later (non-finalAnswer) tool work is
+ * only used as a last resort, so we never return the bare sentinel.
+ */
+export function findReusableAssistantContent(
+  messages: Pick<Message, "role" | "content" | "tool_calls">[]
+): string | null {
+  let fallback: string | null = null;
+  let crossedToolWork = false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i] as any;
+    if (msg?.role === "tool") {
+      // A previous finalAnswer attempt doesn't count as intervening work.
+      continue;
+    }
+    if (msg?.role !== "assistant") continue;
+    const onlyFinalAnswerCalls =
+      !msg.tool_calls?.length ||
+      msg.tool_calls.every((tc: any) => isFinalAnswerTool(tc?.function?.name));
+    const text = messageText(msg);
+    if (text && !isFinalAnswerReuse(text)) {
+      if (!crossedToolWork) return text;
+      if (!fallback) fallback = text;
+    }
+    if (!onlyFinalAnswerCalls) crossedToolWork = true;
+  }
+  return fallback;
+}
+
 function isFinalAnswerTool(name: string | undefined): boolean {
   return !!name && (name === "finalAnswer" || name.endsWith("finalAnswer"));
 }
