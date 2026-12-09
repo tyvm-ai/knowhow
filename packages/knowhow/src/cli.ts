@@ -31,6 +31,7 @@ import { services as coreServices } from "./services";
 // Command registrars
 import { addModulesCommand } from "./commands/modules";
 import { addMcpCommands } from "./commands/mcp";
+import { addAcpCommand } from "./commands/acp";
 import {
   addWorkerCommand,
   addWorkersCommand,
@@ -93,7 +94,10 @@ async function main() {
   // `knowhow mcp serve` speaks MCP on stdout: every log line must go to stderr,
   // starting before any module/config loading can print.
   const earlyArgs = process.argv.slice(2);
-  if (earlyArgs[0] === "mcp" && earlyArgs[1] === "serve") {
+  if (
+    (earlyArgs[0] === "mcp" && earlyArgs[1] === "serve") ||
+    earlyArgs[0] === "acp"
+  ) {
     logger.redirectStdoutToStderr();
   }
 
@@ -150,6 +154,7 @@ async function main() {
   addGithubCredentialsCommand(program);
   addModulesCommand(program);
   addMcpCommands(program);
+  addAcpCommand(program);
   addConvertCommand(program);
   addReplayCommand(program);
   addBehaviorsCommand(program);
