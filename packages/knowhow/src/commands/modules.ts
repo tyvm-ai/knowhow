@@ -31,12 +31,12 @@ export { validateModuleSpec };
 export const BUILTIN_MODULES = [
   "@tyvm/knowhow-module-script",
   "@tyvm/knowhow-module-terminal",
-  // `knowhow acp` + ACP agent runtimes (codex, claude-code-acp, gemini, acp)
-  "@tyvm/knowhow-module-acp",
 ];
 
 // Built-ins whose install failure only warns during `modules setup` (they are not needed to run agents).
-export const OPTIONAL_BUILTIN_MODULES = ["@tyvm/knowhow-module-acp"];
+// (Opt-in modules such as @tyvm/knowhow-module-acp are NOT built-ins: users install them with
+// `knowhow modules install <name>`.)
+export const OPTIONAL_BUILTIN_MODULES: string[] = [];
 
 /**
  * Returns the path to the .knowhow directory (used as npm install prefix).

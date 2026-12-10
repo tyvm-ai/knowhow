@@ -14,7 +14,7 @@ knowhow modules install @tyvm/knowhow-module-acp          # project (.knowhow/)
 knowhow modules install @tyvm/knowhow-module-acp --global # or ~/.knowhow/
 ```
 
-`knowhow modules setup` installs it too, along with the other built-in modules. Then list it in `modules`:
+It is opt-in (not a built-in module), so `knowhow modules setup` does not install it. Then list it in `modules`:
 
 ```jsonc
 // .knowhow/knowhow.json (or ~/.knowhow/knowhow.json)

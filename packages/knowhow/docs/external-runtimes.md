@@ -11,7 +11,7 @@
 > knowhow modules install @tyvm/knowhow-module-acp      # add --global for ~/.knowhow
 > ```
 > then add `"@tyvm/knowhow-module-acp"` to `"modules"` in `.knowhow/knowhow.json` (or the global config).
-> `knowhow modules setup` also installs it (it is in `BUILTIN_MODULES`).
+> It is opt-in: `knowhow modules setup` does **not** install it.
 > Without the module, `runtime: "codex"` etc. fail with an install hint (the agent is skipped with a
 > warning rather than crashing startup) and `knowhow acp` prints the same hint and exits 1.
 >
