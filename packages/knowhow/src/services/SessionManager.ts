@@ -13,6 +13,42 @@ function redactSession<T>(session: T): T {
   return getDefaultRedactor().redactDeep(session).value;
 }
 
+const SUMMARY_CACHE_VERSION = 1;
+type SummaryCache = Record<
+  string,
+  { mtimeMs: number; size: number; summary?: ChatSession }
+>;
+
+/**
+ * Write via temp file + rename so a concurrent writer/reader never sees a
+ * half-written or interleaved file (that produced "Unexpected non-whitespace
+ * character after JSON" corruption in session files).
+ */
+function writeFileAtomic(filePath: string, data: string): void {
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, filePath);
+  } catch (error) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // ignore
+    }
+    throw error;
+  }
+}
+
+/** Session without its (potentially huge) threads, for listings. */
+function toSessionSummary(session: ChatSession): ChatSession {
+  const { threads: _threads, ...rest } = session;
+  const initialInput =
+    typeof rest.initialInput === "string" && rest.initialInput.length > 2000
+      ? rest.initialInput.slice(0, 2000)
+      : rest.initialInput;
+  return { ...rest, initialInput, threads: [] };
+}
+
 /**
  * SessionManager handles saving, loading, and managing agent sessions
  */
@@ -80,10 +116,7 @@ export class SessionManager {
         enabledTools: taskInfo.enabledTools,
       };
 
-      fs.writeFileSync(
-          sessionPath,
-          JSON.stringify(redactSession(session), null, 2)
-        );
+      writeFileAtomic(sessionPath, JSON.stringify(redactSession(session), null, 2));
     } catch (error) {
       console.error(`Error saving session ${taskId}:`, error);
     }
@@ -131,10 +164,7 @@ export class SessionManager {
             session.enabledTools = taskInfo.enabledTools;
         }
 
-        fs.writeFileSync(
-          sessionPath,
-          JSON.stringify(redactSession(session), null, 2)
-        );
+        writeFileAtomic(sessionPath, JSON.stringify(redactSession(session), null, 2));
       }
     } catch (error) {
       console.error(`Error updating session ${taskId}:`, error);
@@ -158,7 +188,14 @@ export class SessionManager {
   }
 
   /**
-   * List available session files
+   * List available sessions as lightweight summaries (no `threads`).
+   *
+   * Session files can be tens of MB each and a project can have thousands of
+   * them (GBs total). Holding every parsed session in memory blew the default
+   * ~4GB heap on /resume, so we only keep summary fields, and cache them in
+   * `session-summaries.json` (next to the sessions dir) keyed by file
+   * mtime+size so unchanged files are never re-parsed.
+   * Use loadSession(id) to get the full session including threads.
    */
   listAvailableSessions(): ChatSession[] {
     try {
@@ -168,16 +205,41 @@ export class SessionManager {
       const sessions: ChatSession[] = [];
       const thresholdTime = 15 * 60 * 1000; // 15 minutes
 
+      const cache = this.readSummaryCache();
+      const nextCache: SummaryCache = {};
+      let cacheChanged = false;
+
       for (const file of sessionFiles) {
         const filePath = path.join(this.sessionsDir, file);
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(filePath);
+        } catch {
+          cacheChanged = true;
+          continue;
+        }
+
+        const cached = cache[file];
+        if (
+          cached &&
+          cached.mtimeMs === stat.mtimeMs &&
+          cached.size === stat.size
+        ) {
+          nextCache[file] = cached;
+          if (cached.summary) sessions.push(cached.summary);
+          continue;
+        }
+
+        cacheChanged = true;
         try {
           const content = fs.readFileSync(filePath, "utf8");
-          const session = JSON.parse(content) as ChatSession;
+          let session = JSON.parse(content) as ChatSession;
 
           // Cleanup check: mark stale running sessions as failed
           const isStale = Date.now() - session.lastUpdated > thresholdTime;
           const isRunning = session.status === "running";
 
+          let finalStat = stat;
           if (isRunning && isStale) {
             console.log(
               `🧹 Marking stale session ${
@@ -188,12 +250,21 @@ export class SessionManager {
             );
             session.status = "failed";
             // Preserve original lastUpdated so sessions don't all get the same timestamp
-            // Update the session file with failed status
-            fs.writeFileSync(filePath, JSON.stringify(session, null, 2));
+            writeFileAtomic(filePath, JSON.stringify(session, null, 2));
+            finalStat = fs.statSync(filePath);
           }
 
-          sessions.push(session);
+          const summary = toSessionSummary(session);
+          session = null as any; // let the full parse be collected
+          nextCache[file] = {
+            mtimeMs: finalStat.mtimeMs,
+            size: finalStat.size,
+            summary,
+          };
+          sessions.push(summary);
         } catch (error) {
+          // Remember the failure for this mtime/size so we only warn once
+          nextCache[file] = { mtimeMs: stat.mtimeMs, size: stat.size };
           console.warn(
             `Failed to read session file ${file}:`,
             (error as Error).message
@@ -201,10 +272,46 @@ export class SessionManager {
         }
       }
 
+      if (
+        cacheChanged ||
+        Object.keys(cache).length !== Object.keys(nextCache).length
+      ) {
+        this.writeSummaryCache(nextCache);
+      }
+
       return sessions.sort((a, b) => b.lastUpdated - a.lastUpdated);
     } catch (error) {
       console.warn("Failed to list sessions:", (error as Error).message);
       return [];
+    }
+  }
+
+  private get summaryCachePath(): string {
+    return path.join(path.dirname(this.sessionsDir), "session-summaries.json");
+  }
+
+  private readSummaryCache(): SummaryCache {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.summaryCachePath, "utf8"));
+      if (parsed?.version === SUMMARY_CACHE_VERSION && parsed.files) {
+        return parsed.files as SummaryCache;
+      }
+    } catch {
+      // missing or corrupt cache: rebuild
+    }
+    return {};
+  }
+
+  private writeSummaryCache(files: SummaryCache): void {
+    try {
+      const tmp = `${this.summaryCachePath}.${process.pid}.tmp`;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({ version: SUMMARY_CACHE_VERSION, files })
+      );
+      fs.renameSync(tmp, this.summaryCachePath);
+    } catch {
+      // cache is best-effort
     }
   }
 

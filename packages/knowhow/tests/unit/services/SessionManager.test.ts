@@ -40,4 +40,29 @@ describe("SessionManager persisted run settings", () => {
       "finalAnswer",
     ]);
   });
+
+  test("lists sessions as summaries without threads, cached by mtime", () => {
+    const manager = new SessionManager(sessionsDir);
+    const taskInfo = {
+      taskId: "big-task",
+      agentName: "Developer",
+      initialInput: "hi",
+      status: "completed",
+      startTime: Date.now(),
+      totalCost: 0,
+    } as TaskInfo;
+    manager.saveSession(taskInfo.taskId, taskInfo, [[{ role: "user", content: "x".repeat(1000) }]]);
+
+    const first = manager.listAvailableSessions();
+    expect(first).toHaveLength(1);
+    expect(first[0].sessionId).toBe("big-task");
+    expect(first[0].threads).toEqual([]);
+    expect(fs.existsSync(path.join(path.dirname(sessionsDir), "session-summaries.json"))).toBe(true);
+
+    // Second listing comes from the cache and still matches
+    expect(manager.listAvailableSessions()[0].sessionId).toBe("big-task");
+    // Full load still has the threads
+    expect(manager.loadSession("big-task")?.threads[0]).toHaveLength(1);
+    fs.rmSync(path.join(path.dirname(sessionsDir), "session-summaries.json"), { force: true });
+  });
 });
