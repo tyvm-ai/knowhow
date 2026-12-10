@@ -35,6 +35,9 @@ export const BUILTIN_MODULES = [
   "@tyvm/knowhow-module-acp",
 ];
 
+// Built-ins whose install failure only warns during `modules setup` (they are not needed to run agents).
+export const OPTIONAL_BUILTIN_MODULES = ["@tyvm/knowhow-module-acp"];
+
 /**
  * Returns the path to the .knowhow directory (used as npm install prefix).
  * For global: ~/.knowhow
@@ -649,11 +652,21 @@ export function addModulesCommand(program: Command): void {
             // is "already installed" would silently do nothing — which is
             // exactly the confusing "Nothing to do" case we want to avoid.
             if (!isModuleInstalled(mod, knowhowDir) || allowScripts) {
-              const installTarget = await fetchLatestCompatibleVersion(mod);
-              console.log(`📦 Installing ${installTarget}...`);
-              npmInstallToKnowhow(installTarget, knowhowDir, { allowScripts });
-              console.log(`✅ Installed ${mod}`);
-              anyChanges = true;
+              try {
+                const installTarget = await fetchLatestCompatibleVersion(mod);
+                console.log(`📦 Installing ${installTarget}...`);
+                npmInstallToKnowhow(installTarget, knowhowDir, { allowScripts });
+                console.log(`✅ Installed ${mod}`);
+                anyChanges = true;
+              } catch (installError: any) {
+                // An optional built-in (e.g. one not yet published to npm) must not fail the whole setup:
+                // image builds and worker boot run `modules setup` non-interactively under `set -e`.
+                if (!OPTIONAL_BUILTIN_MODULES.includes(mod)) throw installError;
+                console.warn(
+                  `⚠️  Skipped optional module ${mod}: ${installError?.message ?? installError}`
+                );
+                continue;
+              }
             }
           }
           if (!cfg.modules.includes(mod)) {
