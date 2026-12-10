@@ -6,8 +6,12 @@ import { getConfig, getGlobalConfig, updateConfig, updateGlobalConfig } from "..
 import * as readline from "readline";
 import {
   assertModuleSpec,
+  classifyModuleSpec,
+  dedupeModuleSpecsByName,
+  findConfiguredModuleSpec,
   moduleSpecName,
   runNpm,
+  upsertModuleSpec,
   validateModuleSpec,
 } from "../services/modules/npmSpec";
 import {
@@ -338,16 +342,21 @@ function warnIfInstallScriptsSkipped(knowhowDir: string): void {
 
 /**
  * Returns true if a module package is already installed in the given knowhow dir.
+ * `mod` may be a full spec ("name@1.2.3"): the package is looked up by NAME, and an exact pin additionally
+ * requires that exact version to be the installed one.
  */
-function isModuleInstalled(mod: string, knowhowDir: string): boolean {
+export function isModuleInstalled(mod: string, knowhowDir: string): boolean {
+  const name = moduleSpecName(mod);
   try {
-    require.resolve(mod, {
+    require.resolve(name, {
       paths: [path.join(knowhowDir, "node_modules"), knowhowDir],
     });
-    return true;
   } catch {
     return false;
   }
+  const pin = classifyModuleSpec(mod);
+  if (pin.kind === "exact") return getInstalledVersion(name, knowhowDir) === pin.version;
+  return true;
 }
 
 interface NpmRegistryInfo {
@@ -356,14 +365,16 @@ interface NpmRegistryInfo {
 }
 
 /**
- * Fetch the latest version and publish time from the npm registry for a package.
+ * Fetch the latest version and publish time from the npm registry for a package (by NAME: a version suffix on
+ * `mod` is ignored). When `version` is given, `publishedAt` is that version's publish time instead.
  * Returns null if the package info can't be fetched.
  */
-async function fetchNpmRegistryInfo(mod: string): Promise<NpmRegistryInfo | null> {
+export async function fetchNpmRegistryInfo(mod: string, version?: string): Promise<NpmRegistryInfo | null> {
   try {
     assertModuleSpec(mod);
+    const name = moduleSpecName(mod);
     // npm view <pkg> version time --json returns either a single value or array
-    const output = runNpm(["view", mod, "version", "time", "--json"], {
+    const output = runNpm(["view", name, "version", "time", "--json"], {
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     }) as unknown as string;
@@ -379,7 +390,7 @@ async function fetchNpmRegistryInfo(mod: string): Promise<NpmRegistryInfo | null
     } else {
       latestVersion = String(parsed);
     }
-    const publishedAt = timestamps[latestVersion] || timestamps["modified"] || "";
+    const publishedAt = timestamps[version ?? latestVersion] || timestamps["modified"] || "";
     return { latestVersion, publishedAt };
   } catch {
     return null;
@@ -461,8 +472,10 @@ function nodeSatisfiesRange(nodeVersion: string, range: string): boolean {
  *
  * Uses the npm registry API to get per-version engine requirements.
  */
-async function fetchLatestCompatibleVersion(mod: string): Promise<string> {
-  assertModuleSpec(mod);
+export async function fetchLatestCompatibleVersion(spec: string): Promise<string> {
+  assertModuleSpec(spec);
+  // Works on the package NAME: any @version/@range/@tag suffix on `spec` is ignored (callers decide what to do with pins).
+  const mod = moduleSpecName(spec);
   const currentNode = process.version; // e.g. "v20.17.0"
   try {
     // Encode scoped package names for URL (e.g. @tyvm/pkg -> @tyvm%2Fpkg)
@@ -514,11 +527,31 @@ async function fetchLatestCompatibleVersion(mod: string): Promise<string> {
 }
 
 /**
- * Get the currently installed version of a package in .knowhow/node_modules.
+ * Resolve a range/tag spec ("name@^1.2.0", "name@next") to the highest concrete version npm would install,
+ * by asking `npm view` (npm does the semver matching). Returns null when nothing matches / registry unreachable.
  */
-function getInstalledVersion(mod: string, knowhowDir: string): string | null {
+export function resolveModuleSpecVersion(spec: string): string | null {
   try {
-    const pkgJsonPath = path.join(knowhowDir, "node_modules", mod, "package.json");
+    assertModuleSpec(spec);
+    const output = runNpm(["view", spec, "version", "--json"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf-8",
+    }) as unknown as string;
+    const parsed = JSON.parse(String(output).trim());
+    // a range matching several versions prints them in ascending order
+    const v = Array.isArray(parsed) ? parsed[parsed.length - 1] : parsed;
+    return typeof v === "string" && v ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Get the currently installed version of a package in .knowhow/node_modules (by package NAME; a spec is accepted).
+ */
+export function getInstalledVersion(mod: string, knowhowDir: string): string | null {
+  try {
+    const pkgJsonPath = path.join(knowhowDir, "node_modules", moduleSpecName(mod), "package.json");
     const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8"));
     return pkgJson.version ?? null;
   } catch {
@@ -627,12 +660,15 @@ export function addModulesCommand(program: Command): void {
         // Even if modules are already in the config, they may not be installed.
         // Check and install any that are missing from .knowhow/node_modules.
         let anyChanges = false;
+        // A builtin that is already in the config (pinned or not) keeps the spec the user wrote: setup installs
+        // THAT spec and never adds a second entry for the same package.
+        const specFor = (m: string) => findConfiguredModuleSpec(cfg.modules, m) ?? m;
         const toInstall = BUILTIN_MODULES.filter(
           (m) =>
             !m.startsWith(".") &&
             !m.startsWith("/") &&
-            (!isModuleInstalled(m, knowhowDir) || allowScripts)
-        );
+            (!isModuleInstalled(specFor(m), knowhowDir) || allowScripts)
+        ).map(specFor);
         if (toInstall.length > 0) {
           const ok = await confirmModuleInstall(toInstall, {
             yes: opts.yes,
@@ -651,9 +687,15 @@ export function addModulesCommand(program: Command): void {
             // isolated-vm's node-gyp build), so skipping because the package
             // is "already installed" would silently do nothing — which is
             // exactly the confusing "Nothing to do" case we want to avoid.
-            if (!isModuleInstalled(mod, knowhowDir) || allowScripts) {
+            const configured = findConfiguredModuleSpec(cfg.modules, mod);
+            if (!isModuleInstalled(configured ?? mod, knowhowDir) || allowScripts) {
               try {
-                const installTarget = await fetchLatestCompatibleVersion(mod);
+                // pinned/ranged/tagged config entries install exactly what was configured; only an unpinned
+                // (or absent) entry gets the latest version compatible with this Node.
+                const installTarget =
+                  configured && classifyModuleSpec(configured).kind !== "unpinned"
+                    ? configured
+                    : await fetchLatestCompatibleVersion(mod);
                 console.log(`📦 Installing ${installTarget}...`);
                 npmInstallToKnowhow(installTarget, knowhowDir, { allowScripts });
                 console.log(`✅ Installed ${mod}`);
@@ -669,7 +711,7 @@ export function addModulesCommand(program: Command): void {
               }
             }
           }
-          if (!cfg.modules.includes(mod)) {
+          if (!findConfiguredModuleSpec(cfg.modules, mod) && !cfg.modules.includes(mod)) {
             cfg.modules.push(mod);
             console.log(`✅ Added ${mod} to ${configLabel}`);
             anyChanges = true;
@@ -696,10 +738,16 @@ export function addModulesCommand(program: Command): void {
     .command("install [module]")
     .description(
       "Install a module into .knowhow/node_modules and add it to your config. " +
-      "If no module name is given, installs all modules already in the config."
+      "<module> is an npm spec: `name` (latest), `name@1.2.3` (pins that exact version in the config), " +
+      "`name@^1.2.0` (range) or `name@tag`. An existing config entry for the same package is replaced, never duplicated. " +
+      "If no module is given, installs every module already in the config (pinned entries install their pinned version)."
     )
     .option("--global", "Use the global config (~/.knowhow/knowhow.json)")
-    .option("--latest", "Force install the latest version (bypasses package-lock)")
+    .option(
+      "--latest",
+      "Install the latest version compatible with this Node (bypasses package-lock). With no <module>, ignores " +
+        "version pins for this run only (the config is not rewritten). Cannot be combined with an explicit name@version."
+    )
     .option("-y, --yes", "Skip the install confirmation prompt")
     .option(
       "--allow-scripts",
@@ -721,8 +769,8 @@ export function addModulesCommand(program: Command): void {
 
         if (!moduleName) {
           // No module specified — install everything already in the config
-          const installable = cfg.modules.filter(
-            (m) => !m.startsWith(".") && !m.startsWith("/")
+          const installable = dedupeModuleSpecsByName(
+            cfg.modules.filter((m) => !m.startsWith(".") && !m.startsWith("/"))
           );
           if (installable.length === 0) {
             console.log(`ℹ No installable modules found in ${configLabel}.`);
@@ -738,6 +786,9 @@ export function addModulesCommand(program: Command): void {
           );
           for (const mod of installable) {
             console.log(`  📦 Installing ${mod}...`);
+            if (opts.latest && classifyModuleSpec(mod).kind !== "unpinned") {
+              console.log(`     --latest: ignoring the pin ${mod} for this run (config unchanged)`);
+            }
             const installTarget = opts.latest ? await fetchLatestCompatibleVersion(mod) : mod;
             npmInstallToKnowhow(installTarget, knowhowDir, { allowScripts });
             console.log(`  ✅ Installed ${mod}`);
@@ -748,6 +799,11 @@ export function addModulesCommand(program: Command): void {
 
         // Install the specified module
         assertModuleSpec(moduleName);
+        if (opts.latest && classifyModuleSpec(moduleName).kind !== "unpinned") {
+          throw new Error(
+            `--latest cannot be combined with ${moduleName}: drop the version (install ${moduleSpecName(moduleName)} --latest) or drop --latest.`
+          );
+        }
         if (!(await confirmModuleInstall([moduleName], { yes: opts.yes, allowScripts }))) {
           console.log("Cancelled. Nothing was installed.");
           return;
@@ -757,15 +813,21 @@ export function addModulesCommand(program: Command): void {
         npmInstallToKnowhow(installTarget, knowhowDir, { allowScripts });
         console.log(`✅ Installed ${moduleName}`);
 
-        // Add to config if not already there
-        if (!cfg.modules.includes(moduleName)) {
-          cfg.modules.push(moduleName);
+        // Save the spec exactly as given (so `name@1.2.3` pins the version). An entry for the same package
+        // (pinned or not) is REPLACED, never duplicated.
+        const upserted = upsertModuleSpec(cfg.modules, moduleName);
+        if (upserted.changed) {
+          cfg.modules = upserted.modules;
           if (isGlobal) {
             await updateGlobalConfig(cfg);
           } else {
             await updateConfig(cfg);
           }
-          console.log(`✅ Added ${moduleName} to ${configLabel}`);
+          if (upserted.previous) {
+            console.log(`✅ Replaced ${upserted.previous} with ${moduleName} in ${configLabel}`);
+          } else {
+            console.log(`✅ Added ${moduleName} to ${configLabel}`);
+          }
         } else {
           console.log(`ℹ ${moduleName} is already in ${configLabel}`);
         }
@@ -875,7 +937,9 @@ export function addModulesCommand(program: Command): void {
     .command("update")
     .description(
       "Check for updates to all modules in your config and update them. " +
-      "Shows installed vs latest version with publish date before updating."
+      "Shows installed vs latest version with publish date before updating. " +
+      "Modules pinned to an exact version (name@1.2.3) are skipped; range/tag entries (name@^1.2.0, name@next) update " +
+      "to the newest version matching them. The config is never rewritten."
     )
     .option("--global", "Use the global config (~/.knowhow/knowhow.json)")
     .option("-y, --yes", "Skip confirmation prompt and update all outdated modules automatically")
@@ -902,8 +966,8 @@ export function addModulesCommand(program: Command): void {
         ensureKnowhowPackageJson(knowhowDir);
 
         // Only check npm packages (not local paths)
-        const installable = cfg.modules.filter(
-          (m) => !m.startsWith(".") && !m.startsWith("/")
+        const installable = dedupeModuleSpecsByName(
+          cfg.modules.filter((m) => !m.startsWith(".") && !m.startsWith("/"))
         );
 
         if (installable.length === 0) {
@@ -925,16 +989,40 @@ export function addModulesCommand(program: Command): void {
         const updates: UpdateInfo[] = [];
 
         for (const mod of installable) {
-          const registryInfo = await fetchNpmRegistryInfo(mod);
+          const pin = classifyModuleSpec(mod);
+          const name = pin.name;
+          if (pin.kind === "exact") {
+            const have = getInstalledVersion(name, knowhowDir);
+            console.log(
+              `  📌 ${name}: pinned at ${pin.version} (skipping)` +
+                (have !== pin.version
+                  ? ` — installed: ${have ?? "(not installed)"}; run "knowhow modules install" to install the pinned version`
+                  : "")
+            );
+            continue;
+          }
+          let rangeTarget: string | undefined; // "name@x.y.z" for a range/tag entry
+          let rangeVersion: string | undefined;
+          if (pin.kind === "range" || pin.kind === "tag") {
+            const resolved = resolveModuleSpecVersion(mod);
+            if (!resolved) {
+              console.log(`  ⚠️  ${mod}: could not resolve ${pin.kind === "range" ? pin.range : pin.tag} (skipping)`);
+              continue;
+            }
+            rangeVersion = resolved;
+            rangeTarget = `${name}@${resolved}`;
+          }
+          const registryInfo = await fetchNpmRegistryInfo(name, rangeVersion);
           if (!registryInfo) {
             console.log(`  ⚠️  ${mod}: could not fetch registry info (skipping)`);
             continue;
           }
-          const installed = getInstalledVersion(mod, knowhowDir);
+          const installed = getInstalledVersion(name, knowhowDir);
           const { latestVersion, publishedAt } = registryInfo;
-          // Find the latest compatible version for the current Node.js engine
-          const compatibleInstallTarget = await fetchLatestCompatibleVersion(mod);
-          const compatibleVersion = compatibleInstallTarget.replace(/^[^@]+@/, ""); // strip "pkg@" prefix
+          // Unpinned: find the latest compatible version for the current Node.js engine.
+          // Range/tag: the newest version matching it (resolved by npm above).
+          const compatibleInstallTarget = rangeTarget ?? (await fetchLatestCompatibleVersion(name));
+          const compatibleVersion = compatibleInstallTarget.slice(name.length + 1); // strip "pkg@" prefix
           const needsUpdate = installed !== compatibleVersion;
           const timeAgo = formatRelativeTime(publishedAt);
 

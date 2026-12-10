@@ -6,7 +6,13 @@ import { getConfig, getGlobalConfig } from "../../config";
 import { KnowhowModule, ModuleContext } from "./types";
 import { services } from "../";
 import { toUniqueArray } from "../../utils";
-import { validateModuleSpec } from "./npmSpec";
+import {
+  classifyModuleSpec,
+  dedupeModuleSpecsByName,
+  isNpmModuleSpec,
+  moduleSpecName,
+  validateModuleSpec,
+} from "./npmSpec";
 import { isStrictModuleLock, readInstalledModuleInfo, recordModuleLock, verifyModuleLock } from "./moduleLock";
 import { verifyFirstPartyIntegrity } from "./firstParty";
 
@@ -39,6 +45,27 @@ function globalResolvePaths(): string[] {
     path.join(process.cwd(), ".knowhow", "node_modules"),
     path.join(process.cwd(), "node_modules"),
   ];
+}
+
+const warnedPins = new Set<string>();
+
+/**
+ * Non-fatal: when the config pins an EXACT version ("name@1.2.3") and the installed package is a different version,
+ * say so once per process. (Ranges/tags are not compared: that would need a semver implementation; `npm install`
+ * already resolved them.) The lock check still decides whether the installed package may load.
+ */
+function warnIfPinnedVersionDiffers(spec: string, knowhowDir: string | undefined, name: string | undefined): void {
+  if (!knowhowDir || !name || !isNpmModuleSpec(spec)) return;
+  const pin = classifyModuleSpec(spec);
+  if (pin.kind !== "exact" || warnedPins.has(spec)) return;
+  const installed = readInstalledModuleInfo(knowhowDir, name)?.version;
+  if (installed && installed !== pin.version) {
+    warnedPins.add(spec);
+    console.warn(
+      `⚠️  Module ${spec} is pinned to ${pin.version} in your config but ${installed} is installed. ` +
+        `Run "knowhow modules install" to install the pinned version.`
+    );
+  }
 }
 
 export interface LoadModulesOptions {
@@ -140,6 +167,9 @@ export class ModulesService {
       // back to the global install if a locally-symlinked (e.g. workspace dev)
       // build fails to load (wrong Node ABI, broken build, etc.).
       const candidates: string[] = [];
+      // A pinned spec ("name@1.2.3") is what the user configured, but the package is resolved by its NAME:
+      // require.resolve("name@1.2.3") can never succeed. The version is enforced at install time (and checked below).
+      const requestName = isNpmModuleSpec(modulePath) ? moduleSpecName(modulePath) : modulePath;
       if (modulePath.startsWith(".")) {
         candidates.push(path.resolve(process.cwd(), modulePath));
       } else {
@@ -147,7 +177,7 @@ export class ModulesService {
         // (in priority order) so each becomes its own fallback candidate.
         for (const searchPath of resolvePaths) {
           try {
-            const resolved = require.resolve(modulePath, {
+            const resolved = require.resolve(requestName, {
               paths: [searchPath],
             });
             if (!candidates.includes(resolved)) candidates.push(resolved);
@@ -157,12 +187,12 @@ export class ModulesService {
         }
         // Finally, normal require resolution as a last resort.
         try {
-          const resolved = require.resolve(modulePath);
+          const resolved = require.resolve(requestName);
           if (!candidates.includes(resolved)) candidates.push(resolved);
         } catch {
           // ignore — will fall through to the bare name below
         }
-        if (candidates.length === 0) candidates.push(modulePath);
+        if (candidates.length === 0) candidates.push(requestName);
       }
 
       // Try each candidate in order. Only if EVERY candidate fails to load do
@@ -171,7 +201,7 @@ export class ModulesService {
       // global install).
       let importedModule: KnowhowModule;
       let loaded = false;
-      let selectedResolvedPath = modulePath;
+      let selectedResolvedPath = requestName;
       const errors: { candidate: string; error: Error }[] = [];
       let adopt: { knowhowDir: string; name: string; source: "first-load" | "first-party-auto" } | undefined;
       for (const resolvedPath of candidates) {
@@ -224,6 +254,7 @@ export class ModulesService {
               adopt = { knowhowDir: verdict.knowhowDir!, name: verdict.name!, source: "first-load" };
             }
           }
+          if (!options.registerOnly) warnIfPinnedVersionDiffers(modulePath, verdict.knowhowDir, verdict.name);
           const rawModule = require(resolvedPath);
           importedModule = (rawModule.default || rawModule) as KnowhowModule;
           context.Events?.log(
@@ -397,12 +428,14 @@ export class ModulesService {
 
     const globalConfig = await getGlobalConfig();
 
-    const globalModules = toUniqueArray(globalConfig.modules || []);
+    const globalModules = dedupeModuleSpecsByName(toUniqueArray(globalConfig.modules || []));
+    const globalNames = new Set(globalModules.map((m) => (isNpmModuleSpec(m) ? moduleSpecName(m) : m)));
     // Local modules already loaded globally shouldn't be loaded again (a module
     // that adds a CLI command would throw "already have command"). De-dupe local
     // against global.
-    const localModules = toUniqueArray(config.modules || []).filter(
-      (m) => !globalModules.includes(m)
+    // (compared by package NAME so a pinned "x@1.0.0" and a plain "x" are the same module).
+    const localModules = dedupeModuleSpecsByName(toUniqueArray(config.modules || [])).filter(
+      (m) => !globalNames.has(isNpmModuleSpec(m) ? moduleSpecName(m) : m)
     );
 
     // Load global-config modules resolving against the global install's

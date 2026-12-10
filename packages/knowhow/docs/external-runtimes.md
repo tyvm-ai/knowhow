@@ -9,6 +9,7 @@
 > Enable it:
 > ```bash
 > knowhow modules install @tyvm/knowhow-module-acp      # add --global for ~/.knowhow
+> knowhow modules install @tyvm/knowhow-module-acp@1.2.3   # or pin a version (see docs/modules.md)
 > ```
 > then add `"@tyvm/knowhow-module-acp"` to `"modules"` in `.knowhow/knowhow.json` (or the global config).
 > It is opt-in: `knowhow modules setup` does **not** install it.
