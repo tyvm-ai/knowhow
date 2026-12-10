@@ -11,6 +11,7 @@ import { ensureIdentityKeyPair } from "../auth/keyManager";
 import { KnowhowSimpleClient } from "../services/KnowhowClient";
 import { startChat } from "../chat";
 import { getRemoteByName } from "../remotes";
+import { parseScopeOptions } from "../auth/scopeTokens";
 
 export function addInitCommand(program: Command): void {
   program
@@ -37,6 +38,7 @@ export function addLoginCommand(program: Command): void {
       "--org [name-or-id]",
       "Change organization: bare --org picks it in the browser; with a value logs in to that org"
     )
+    .option("--scope <scope>", "Request only these scopes for the login token (repeatable / comma-separated)", (v: string, p: string[] = []) => [...p, v])
     .option("--status", "chatgpt: show the ChatGPT sign-in status and exit")
     .option("--reconsent", "chatgpt: ask ChatGPT to show the consent screen again")
     .option("--port <port>", "chatgpt: loopback callback port (default 1455, 0 = random)")
@@ -48,6 +50,7 @@ export function addLoginCommand(program: Command): void {
       apiUrl?: string;
       remote?: string;
       org?: string | boolean;
+      scope?: string[];
       status?: boolean;
       reconsent?: boolean;
       port?: string;
@@ -107,7 +110,10 @@ export function addLoginCommand(program: Command): void {
         return;
       }
 
-      await login(options.jwt, options.identity, apiUrl, options.remote, { org: options.org });
+      await login(options.jwt, options.identity, apiUrl, options.remote, {
+        org: options.org,
+        ...(options.scope?.length ? { scopes: parseScopeOptions(options.scope) } : {}),
+      });
     });
 }
 

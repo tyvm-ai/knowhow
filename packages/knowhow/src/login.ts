@@ -45,7 +45,7 @@ export async function login(
   identityPath?: string,
   apiUrl: string = KNOWHOW_API_URL,
   remoteName?: string,
-  options: { org?: string | boolean } = {}
+  options: { org?: string | boolean; scopes?: string[] } = {}
 ): Promise<void> {
   const config = await getConfig();
   const remote = findRemoteForApi(config, apiUrl) ??
@@ -60,7 +60,7 @@ export async function login(
     // Reset the org: skip key auth (it is bound to the saved org) and let the user choose on the approval page.
     const selectedIdentityPath = identityPath ?? getDefaultPrivateKeyPath();
     console.log("Choose the organization on the browser approval page.");
-    await doBrowserLogin(remote, selectedIdentityPath, undefined, false);
+    await doBrowserLogin(remote, selectedIdentityPath, undefined, false, options.scopes);
     identityPath = selectedIdentityPath;
   } else {
     const selectedIdentityPath = identityPath ?? getDefaultPrivateKeyPath();
@@ -71,7 +71,8 @@ export async function login(
     // register it again.
     let keyAlreadyRegistered = false;
 
-    if (orgId && hasKeyPair(selectedIdentityPath)) {
+    // Key auth mints a full-session token, so a scope-limited login must go through the browser flow.
+    if (orgId && hasKeyPair(selectedIdentityPath) && !options.scopes?.length) {
       console.log("Found CLI identity — authenticating with public key...");
       try {
         const success = await authenticateWithKey(orgId, remote.apiUrl, selectedIdentityPath);
@@ -92,7 +93,7 @@ export async function login(
       }
     }
 
-    await doBrowserLogin(remote, selectedIdentityPath, orgId, keyAlreadyRegistered);
+    await doBrowserLogin(remote, selectedIdentityPath, orgId, keyAlreadyRegistered, options.scopes);
     identityPath = selectedIdentityPath;
   }
 
@@ -176,11 +177,14 @@ async function doBrowserLogin(
   remote: KnowhowRemote,
   identityPath?: string,
   orgId?: string,
-  skipKeyRegistration = false
+  skipKeyRegistration = false,
+  scopes: string[] = []
 ): Promise<void> {
   console.log("Starting browser-based authentication...");
   try {
-    const browserLoginService = new BrowserLoginService(remote.apiUrl, orgId);
+    const browserLoginService = scopes.length
+      ? new BrowserLoginService(remote.apiUrl, orgId, scopes)
+      : new BrowserLoginService(remote.apiUrl, orgId);
     await browserLoginService.login();
     console.log("✅ Successfully authenticated via browser!");
 

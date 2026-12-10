@@ -36,7 +36,7 @@ export class BrowserLoginService {
   private deviceConfirmationMaxAttempts = 120; // 10 minutes at 5-second intervals
   private deviceConfirmationTickMs = 500;
 
-  constructor(baseUrl: string = KNOWHOW_API_URL, private orgId?: string) {
+  constructor(baseUrl: string = KNOWHOW_API_URL, private orgId?: string, private scopes: string[] = []) {
     if (!baseUrl) {
       throw new BrowserLoginError(
         "KNOWHOW_API_URL environment variable not set"
@@ -202,7 +202,7 @@ export class BrowserLoginService {
       const challenge = crypto.createHash("sha256").update(this.verifier, "utf8").digest("hex");
       const response = await http.post<CreateSessionResponse>(
         `${this.baseUrl}/api/cli-login/session`,
-        { challenge },
+        { challenge, ...(this.scopes.length ? { scopes: this.scopes } : {}) },
         { headers: { "User-Agent": getCliUserAgent() } }
       );
       return response.data;

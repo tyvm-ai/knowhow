@@ -22,6 +22,19 @@ export class HttpError extends Error {
 }
 
 /**
+ * Friendly text for a scoped-token denial: 403 `{ code: "SCOPE_MISSING", requiredScope }`
+ * (the API may also wrap it as `{ error: { code, requiredScope } }`). Undefined for any other response.
+ */
+export function scopeMissingMessage(status: number, body: any): string | undefined {
+  if (status !== 403 || !body || typeof body !== "object") return undefined;
+  const inner = body.error && typeof body.error === "object" ? body.error : body;
+  const code = body.code ?? inner.code;
+  const scope = body.requiredScope ?? inner.requiredScope;
+  if (code !== "SCOPE_MISSING" || typeof scope !== "string" || !scope) return undefined;
+  return `missing scope ${scope}; run \`knowhow auth token --scope ${scope}\``;
+}
+
+/**
  * Optional, non-enumerable hook carried by an authenticated headers object.
  * The hook may replace an expired credential before one safe 401 retry.
  */
@@ -229,7 +242,13 @@ async function request<T = any>(
     } catch {
       parsedBody = { message: text };
     }
-    throw new HttpError(response.status, response, `HTTP ${response.status}: ${text}`, parsedBody);
+    const friendly = scopeMissingMessage(response.status, parsedBody);
+    throw new HttpError(
+      response.status,
+      response,
+      `HTTP ${response.status}: ${friendly ?? text}`,
+      parsedBody,
+    );
   }
 
   const data = await parseBody<T>(response, responseType);

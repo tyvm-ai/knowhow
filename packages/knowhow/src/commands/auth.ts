@@ -7,9 +7,10 @@ import { getOrgIdForApi } from "../auth/environmentAuth";
 import { loadJwtForRemote, loadJwtFromRef, sanitizeJwt } from "../auth/jwtStore";
 import { VaultLockedError, jwtRefForRemoteName, parseVaultRef } from "../auth/jwtVault";
 import { formatClaims, summarizeJwt } from "../auth/claims";
+import { SCOPE_EXIT, ScopeCommandError, addScopeSubcommands, runScopedTokenRequest, wrapError } from "./authScopes";
 
 /** Exit codes scripts (scripts/jwt.sh) can rely on. */
-export const AUTH_EXIT = { OK: 0, ERROR: 1, LOCKED: 3, NOT_LOGGED_IN: 4, EXPIRED: 5 } as const;
+export const AUTH_EXIT = { OK: 0, ERROR: 1, LOCKED: 3, NOT_LOGGED_IN: 4, EXPIRED: 5, APPROVAL_REQUIRED: 6, DENIED: 7, TIMEOUT: 8 } as const;
 
 class AuthError extends Error {
   constructor(message: string, public code: number) {
@@ -91,8 +92,10 @@ async function mintIdentityToken(remoteName?: string): Promise<ResolvedToken> {
   }
 }
 
-function fail(err: unknown): never {
+export function fail(err: unknown): never {
   const e = err as AuthError;
+  // Approval details were already printed to stderr by the request flow.
+  if (e instanceof ScopeCommandError && e.code === SCOPE_EXIT.APPROVAL_REQUIRED) process.exit(e.code);
   console.error(`✗ ${e?.message || err}`);
   process.exit(typeof e?.code === "number" ? e.code : AUTH_EXIT.ERROR);
 }
@@ -108,8 +111,20 @@ export function addAuthCommand(program: Command): void {
     .option("--claims", "Print the token's claims (org, user, scopes, expiry) instead; never the token")
     .option("--identity", "Mint a fresh short-lived token from the registered CLI identity (no vault; unattended machines)")
     .option("--allow-expired", "Print the token even when it is expired")
+    .option("--scope <scope>", "Request a new token with this scope (repeatable / comma-separated; org:<name> for org bundles)", (v: string, p: string[] = []) => [...p, v])
+    .option("--spend-limit <usd>", "Spend limit in USD for the new token (with --scope)")
+    .option("--ttl <duration>", "Lifetime of the new token, e.g. 30m, 2h (with --scope)")
+    .option("--reason <text>", "Why the scopes are needed (shown to approvers)")
+    .option("--wait", "When approval is required, poll until approved / denied / timeout")
+    .option("--wait-timeout <duration>", "Max time to wait with --wait (default 10m)")
+    .option("--json", "With --scope: print the token response (token, scopes, expiresAt) as one JSON line")
     .action(async (opts) => {
       try {
+        if (opts.scope && opts.scope.length) {
+          const granted = await runScopedTokenRequest(opts, { resolveAuthToken, fail });
+          process.stdout.write((opts.json ? JSON.stringify(granted) : granted.token) + "\n");
+          return;
+        }
         const { jwt, source } = await resolveAuthToken(opts);
         const claims = summarizeJwt(jwt);
         if (opts.claims) return printClaims(claims, source);
@@ -121,7 +136,7 @@ export function addAuthCommand(program: Command): void {
         }
         process.stdout.write(jwt + "\n");
       } catch (e) {
-        fail(e);
+        fail(wrapError(e));
       }
     });
 
@@ -141,6 +156,8 @@ export function addAuthCommand(program: Command): void {
         fail(e);
       }
     });
+
+  addScopeSubcommands(auth, { resolveAuthToken, fail });
 }
 
 function printClaims(claims: ReturnType<typeof summarizeJwt>, source: string, json = false) {
