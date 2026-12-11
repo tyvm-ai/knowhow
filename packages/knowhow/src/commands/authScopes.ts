@@ -7,6 +7,9 @@ import {
   canonicalScopesHash,
   denyRequest,
   deleteBundle,
+  diffScopes,
+  editGrant,
+  findGrant,
   getBundle,
   getRequestStatus,
   getTokenInfo,
@@ -17,6 +20,7 @@ import {
   parseSpendLimit,
   parseTtlMinutes,
   putBundle,
+  readScopesFile,
   requestScopedToken,
   revokeGrant,
   validateBundle,
@@ -157,7 +161,29 @@ export async function runTokenInfo(opts: CommonOpts, deps: ScopeCommandDeps) {
   ]);
 }
 
-export async function runGrants(opts: CommonOpts & { revoke?: string; status?: string }, deps: ScopeCommandDeps) {
+export interface GrantsCommandOpts extends CommonOpts {
+  revoke?: string;
+  status?: string;
+  /** Grant id, clientKey or a unique part of it: propose an edit setting the grant to exactly --file / --scope. */
+  edit?: string;
+  file?: string;
+  scope?: string[];
+  reason?: string;
+  spendLimit?: string;
+  dryRun?: boolean;
+}
+
+const grantRows = (data: any): any[] => (Array.isArray(data) ? data : data?.grants ?? data?.items ?? []);
+const plusMinus = (added: string[], removed: string[]) => [
+  ...added.map((s) => `  + ${s}`),
+  ...removed.map((s) => `  - ${s}`),
+];
+
+export async function runGrants(opts: GrantsCommandOpts, deps: ScopeCommandDeps) {
+  if (opts.edit !== undefined) return runGrantEdit(opts, deps);
+  if (opts.file || opts.scope?.length || opts.dryRun) {
+    throw new ScopeCommandError("--file / --scope / --dry-run need --edit <grant>");
+  }
   const { jwt } = await deps.resolveAuthToken(opts);
   const apiUrl = await resolveApiUrl(opts);
   if (opts.revoke) {
@@ -166,7 +192,7 @@ export async function runGrants(opts: CommonOpts & { revoke?: string; status?: s
     return;
   }
   const grants = await listGrants(apiUrl, jwt, opts.status);
-  const rows: any[] = Array.isArray(grants) ? grants : grants?.grants ?? grants?.items ?? [];
+  const rows = grantRows(grants);
   printJsonOrLines(grants, opts.json, () =>
     rows.length === 0
       ? ["(no grants)"]
@@ -174,13 +200,101 @@ export async function runGrants(opts: CommonOpts & { revoke?: string; status?: s
   );
 }
 
+/**
+ * `auth grants --edit <grant> --file scopes.json | --scope ...`: the file / scopes are the COMPLETE target list.
+ * Whether that narrows, widens or both is worked out here (and again server-side); the server records a PENDING
+ * edit request that changes nothing until an OWNER/ADMIN approves it (`auth requests --approve <id>` or the web page).
+ */
+async function runGrantEdit(opts: GrantsCommandOpts, deps: ScopeCommandDeps) {
+  if (opts.revoke) throw new ScopeCommandError("Use only one of --edit / --revoke");
+  if (!opts.edit) throw new ScopeCommandError("--edit needs a grant id or clientKey");
+  if (opts.file && opts.scope?.length) throw new ScopeCommandError("Use only one of --file / --scope");
+  // Validate input before any credential / network work.
+  let target: string[];
+  try {
+    target = opts.file ? readScopesFile(opts.file, (f) => fs.readFileSync(f, "utf8")) : parseScopeOptions(opts.scope);
+  } catch (e) {
+    throw new ScopeCommandError((e as Error).message);
+  }
+  if (target.length === 0) throw new ScopeCommandError("--edit needs the target scopes: --file <scopes.json> or --scope <scope> ...");
+  let maxSpendLimitUsd: number | undefined;
+  try {
+    if (opts.spendLimit !== undefined) maxSpendLimitUsd = parseSpendLimit(opts.spendLimit);
+  } catch (e) {
+    throw new ScopeCommandError((e as Error).message);
+  }
+
+  const { jwt } = await deps.resolveAuthToken(opts);
+  const apiUrl = await resolveApiUrl(opts);
+  let grant: any;
+  try {
+    grant = findGrant(grantRows(await listGrants(apiUrl, jwt)), opts.edit);
+  } catch (e) {
+    if (e instanceof Error && !(e as any).status) throw new ScopeCommandError(e.message);
+    throw e;
+  }
+  const current: string[] = grant.revokedAt ? [] : grant.scopes ?? [];
+
+  if (opts.dryRun) {
+    // local preview: bundle names / org: refs are only expanded by the server
+    const diff = diffScopes(current, target);
+    const unexpanded = target.filter((s) => s.startsWith("org:") || !s.includes(":"));
+    const preview = { grant: { id: grant.id, clientKey: grant.clientKey, version: grant.version }, ...diff, target, unexpanded };
+    printJsonOrLines(preview, opts.json, () => [
+      `Grant ${grant.id}  ${grant.clientKey ?? ""}${grant.revokedAt ? "  (REVOKED)" : ""}`,
+      diff.unchanged
+        ? `No change: the grant already holds exactly these ${target.length} scopes.`
+        : `Would propose: ${current.length} → ${target.length} scopes (+${diff.added.length} / -${diff.removed.length})`,
+      ...plusMinus(diff.added, diff.removed),
+      ...(unexpanded.length ? [`  (bundle entries expanded by the server: ${unexpanded.join(", ")})`] : []),
+      "(dry run: nothing was sent)",
+    ]);
+    return;
+  }
+
+  const res = await editGrant(apiUrl, jwt, grant.id, {
+    scopes: target,
+    ...(opts.reason ? { reason: opts.reason } : {}),
+    ...(maxSpendLimitUsd !== undefined ? { maxSpendLimitUsd } : {}),
+  });
+  const added: string[] = res?.added ?? [];
+  const removed: string[] = res?.removed ?? [];
+  printJsonOrLines(res, opts.json, () => {
+    const head = `Grant ${grant.id}  ${grant.clientKey ?? ""}`;
+    if (res?.unchanged) return [head, `No change: the grant already holds exactly these ${target.length} scopes. No request created.`];
+    const req = res?.request ?? {};
+    return [
+      head,
+      `Proposed edit: ${current.length} → ${(req.requestedScopes ?? target).length} scopes (+${added.length} / -${removed.length})`,
+      ...plusMinus(added, removed),
+      `Request ${req.id} is PENDING; the grant is unchanged until it is approved.`,
+      ...(res?.approveUrl ? [`  Review:  ${res.approveUrl}`] : []),
+      `  Approve: knowhow auth requests${opts.remote ? ` --remote ${opts.remote}` : ""} --approve ${req.id}`,
+    ];
+  });
+}
+
 export async function runRequests(opts: CommonOpts & { approve?: string; deny?: string; reason?: string }, deps: ScopeCommandDeps) {
   if (opts.approve && opts.deny) throw new ScopeCommandError("Use only one of --approve / --deny");
   const { jwt } = await deps.resolveAuthToken(opts);
   const apiUrl = await resolveApiUrl(opts);
   if (opts.approve) {
-    await approveRequest(apiUrl, jwt, opts.approve);
-    console.log(`Approved request ${opts.approve}`);
+    const res = await approveRequest(apiUrl, jwt, opts.approve);
+    printJsonOrLines(res, opts.json, () => {
+      const g = res?.grant;
+      const added: string[] = res?.added ?? [];
+      const removed: string[] = res?.removed ?? [];
+      return [
+        `Approved request ${opts.approve}`,
+        ...(g
+          ? [
+              `Grant ${g.id} is now version ${g.version} with ${(g.scopes ?? []).length} scopes` +
+                (added.length || removed.length ? ` (+${added.length} / -${removed.length})` : ""),
+              ...plusMinus(added, removed),
+            ]
+          : []),
+      ];
+    });
     return;
   }
   if (opts.deny) {
@@ -191,10 +305,19 @@ export async function runRequests(opts: CommonOpts & { approve?: string; deny?: 
   const data = await listGrants(apiUrl, jwt, "PENDING");
   const rows: any[] = Array.isArray(data) ? data : data?.requests ?? data?.items ?? [];
   printJsonOrLines(data, opts.json, () =>
-    rows.length === 0
-      ? ["(no pending requests)"]
-      : rows.map((r) => `${r.id}  ${r.clientKey ?? ""}  missing: ${(r.missingScopes ?? []).join(", ")}`)
+    rows.length === 0 ? ["(no pending requests)"] : rows.map(formatRequestLine)
   );
+}
+
+/** One line per pending request: a widen request lists what it is missing, an edit its +added / -removed. */
+export function formatRequestLine(r: any): string {
+  if (r?.kind === "replace") {
+    const added: string[] = r.missingScopes ?? [];
+    const removed: string[] = r.removedScopes ?? [];
+    const diff = [...added.map((s) => `+${s}`), ...removed.map((s) => `-${s}`)].join(", ") || "(spend limit only)";
+    return `${r.id}  edit  ${r.clientKey ?? ""}  → ${(r.requestedScopes ?? []).length} scopes: ${diff}`;
+  }
+  return `${r.id}  ${r.clientKey ?? ""}  missing: ${(r.missingScopes ?? []).join(", ")}`;
 }
 
 function printBundleResult(res: any, bundle: { name: string; scopes: string[] }) {
@@ -273,15 +396,24 @@ export function addScopeSubcommands(auth: Command, deps: ScopeCommandDeps): void
   common(
     auth
       .command("grants")
-      .description("List (or revoke) access grants for your org")
+      .description(
+        "List, revoke or edit access grants for your org. --edit <grant> --file scopes.json proposes setting the grant " +
+          "to exactly the file's scopes (narrowing and/or widening); approve it with: auth requests --approve <id>"
+      )
       .option("--status <status>", "Filter by status")
       .option("--revoke <id>", "Revoke this grant")
+      .option("--edit <grant>", "Propose an edit of this grant (id, clientKey, or a unique part of the clientKey)")
+      .option("--file <path>", "With --edit: scopes JSON {scopes: [...]} (e.g. .github/knowhow-scopes/*.json) = the full target")
+      .option("--scope <scope>", "With --edit: target scope (repeatable / comma-separated) instead of --file", collect, [])
+      .option("--reason <text>", "With --edit: why (shown to the approver)")
+      .option("--spend-limit <usd>", "With --edit: new max spend limit (USD)")
+      .option("--dry-run", "With --edit: only show the diff, do not create a request")
   ).action((opts) => run(() => runGrants(opts, deps)));
 
   common(
     auth
       .command("requests")
-      .description("List pending access requests, or --approve / --deny one")
+      .description("List pending access requests (CI widen requests and grant edits), or --approve / --deny one")
       .option("--approve <id>", "Approve this request")
       .option("--deny <id>", "Deny this request")
       .option("--reason <text>", "Reason (with --deny)")

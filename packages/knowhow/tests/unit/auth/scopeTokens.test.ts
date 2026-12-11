@@ -10,6 +10,9 @@ import {
   parseTtlMinutes,
   parseSpendLimit,
   validateBundle,
+  diffScopes,
+  readScopesFile,
+  findGrant,
 } from "../../../src/auth/scopeTokens";
 import { AUTH_EXIT } from "../../../src/commands/auth";
 import {
@@ -18,6 +21,8 @@ import {
   runScopedTokenRequest,
   runBundle,
   runGrants,
+  runRequests,
+  formatRequestLine,
 } from "../../../src/commands/authScopes";
 import { scopeMissingMessage, HttpError } from "../../../src/utils/http";
 
@@ -255,5 +260,133 @@ describe("knowhow auth bundle / grants (mock fetch)", () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe(`${API}/api/access-grants/g1/revoke`);
     expect(init.method).toBe("POST");
+  });
+});
+
+describe("grant edit helpers", () => {
+  it("diffScopes: narrowing, widening and both, order-insensitive", () => {
+    expect(diffScopes(["a:r", "b:r", "c:r"], ["a:r"])).toEqual({ added: [], removed: ["b:r", "c:r"], kept: ["a:r"], unchanged: false });
+    expect(diffScopes(["a:r"], ["b:r", "a:r"])).toEqual({ added: ["b:r"], removed: [], kept: ["a:r"], unchanged: false });
+    expect(diffScopes(["a:r", "b:r"], ["c:r", "a:r"])).toMatchObject({ added: ["c:r"], removed: ["b:r"] });
+    expect(diffScopes(["b:r", "a:r"], ["a:r", "b:r", "a:r"]).unchanged).toBe(true);
+  });
+
+  it("readScopesFile accepts {scopes} and bare arrays, rejects bad shapes", () => {
+    const read = (content: string) => () => content;
+    expect(readScopesFile("f", read(JSON.stringify({ name: "x", scopes: ["a:r", "b:r", "a:r"] })))).toEqual(["a:r", "b:r"]);
+    expect(readScopesFile("f", read(JSON.stringify(["a:r"])))).toEqual(["a:r"]);
+    expect(() => readScopesFile("f", read("{"))).toThrow(/Cannot read scopes file/);
+    expect(() => readScopesFile("f", read(JSON.stringify({ scopes: [] })))).toThrow(/non-empty/);
+    expect(() => readScopesFile("f", read(JSON.stringify({ scopes: [1] })))).toThrow(/non-empty/);
+  });
+
+  it("findGrant matches id, exact clientKey, then a unique clientKey substring", () => {
+    const grants = [
+      { id: "g1", clientKey: "org/repo|wf.yml|2. Sandbox adversarial" },
+      { id: "g2", clientKey: "org/repo|wf.yml|3. Sandbox handoff" },
+    ];
+    expect(findGrant(grants, "g2").id).toBe("g2");
+    expect(findGrant(grants, "org/repo|wf.yml|2. Sandbox adversarial").id).toBe("g1");
+    expect(findGrant(grants, "handoff").id).toBe("g2");
+    expect(() => findGrant(grants, "Sandbox")).toThrow(/matches 2 grants[\s\S]*g1[\s\S]*g2/);
+    expect(() => findGrant(grants, "nope")).toThrow(/No grant matches/);
+  });
+
+  it("formatRequestLine shows kind and +/- for edits, missing scopes for widen requests", () => {
+    expect(formatRequestLine({ id: "r1", clientKey: "k", kind: "widen", missingScopes: ["a:r"] })).toBe("r1  k  missing: a:r");
+    expect(
+      formatRequestLine({ id: "r2", clientKey: "k", kind: "replace", requestedScopes: ["a:r", "c:r"], missingScopes: ["c:r"], removedScopes: ["b:r"] })
+    ).toBe("r2  edit  k  → 2 scopes: +c:r, -b:r");
+  });
+});
+
+describe("knowhow auth grants --edit / requests --approve (mock fetch)", () => {
+  let fetchMock: jest.SpyInstance;
+  let logSpy: jest.SpyInstance;
+  let dir: string;
+  const grant = { id: "11111111-2222-3333-4444-555555555555", clientKey: "org/repo|wf.yml|3. Sandbox handoff", scopes: ["a:r", "b:r", "c:r"], version: 2 };
+  beforeEach(() => {
+    delete process.env.KNOWHOW_API_URL;
+    getConfig.mockResolvedValue({ activeRemote: "t", remotes: { t: { name: "t", apiUrl: API } } });
+    fetchMock = jest.spyOn(global, "fetch");
+    logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "edit-"));
+  });
+  afterEach(() => {
+    fetchMock.mockRestore();
+    logSpy.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const out = () => logSpy.mock.calls.map((c) => c.join(" ")).join("\n");
+  const scopesFile = (scopes: string[]) => {
+    const f = path.join(dir, "s.json");
+    fs.writeFileSync(f, JSON.stringify({ name: "sandbox-e2e", scopes }));
+    return f;
+  };
+
+  it("--edit <clientKey part> --file resolves the grant and POSTs the full target to /edit", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, { grants: [grant], requests: [] }))
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          unchanged: false,
+          added: ["d:r"],
+          removed: ["b:r", "c:r"],
+          request: { id: "req-1", kind: "replace", requestedScopes: ["a:r", "d:r"] },
+          approveUrl: "https://app.test/dashboard/access?request=req-1",
+        })
+      );
+    await runGrants({ edit: "handoff", file: scopesFile(["d:r", "a:r"]), reason: "least privilege" }, deps());
+    const [url, init] = fetchMock.mock.calls[1];
+    expect(String(url)).toBe(`${API}/api/access-grants/${grant.id}/edit`);
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual({ scopes: ["d:r", "a:r"], reason: "least privilege" });
+    const text = out();
+    expect(text).toMatch(/3 → 2 scopes \(\+1 \/ -2\)/);
+    expect(text).toMatch(/\+ d:r/);
+    expect(text).toMatch(/- b:r/);
+    expect(text).toMatch(/Request req-1 is PENDING/);
+    expect(text).toMatch(/knowhow auth requests --approve req-1/);
+  });
+
+  it("--edit reports an unchanged grant without a request", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, { grants: [grant] }))
+      .mockResolvedValueOnce(jsonResponse(200, { unchanged: true, added: [], removed: [] }));
+    await runGrants({ edit: grant.id, scope: ["a:r,b:r", "c:r"] }, deps());
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ scopes: ["a:r", "b:r", "c:r"] });
+    expect(out()).toMatch(/No change/);
+  });
+
+  it("--edit --dry-run only lists grants and prints the local diff", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { grants: [grant] }));
+    await runGrants({ edit: "handoff", scope: ["a:r", "z:r"], dryRun: true }, deps());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(out()).toMatch(/\+1 \/ -2/);
+    expect(out()).toMatch(/dry run/);
+  });
+
+  it("--edit validates input before any credential lookup", async () => {
+    const d = deps();
+    await expect(runGrants({ edit: "x" }, d)).rejects.toThrow(/--file <scopes.json> or --scope/);
+    await expect(runGrants({ edit: "x", file: path.join(dir, "missing.json") }, d)).rejects.toThrow(/Cannot read scopes file/);
+    await expect(runGrants({ edit: "x", file: scopesFile(["a:r"]), scope: ["a:r"] }, d)).rejects.toThrow(/only one of --file/);
+    await expect(runGrants({ file: scopesFile(["a:r"]) }, d)).rejects.toThrow(/need --edit/);
+    expect(d.resolveAuthToken).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("--edit with an unknown grant fails with a ScopeCommandError", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { grants: [grant] }));
+    await expect(runGrants({ edit: "nope", scope: ["a:r"] }, deps())).rejects.toBeInstanceOf(ScopeCommandError);
+  });
+
+  it("requests --approve prints the resulting grant and its diff", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, { grant: { id: "g", version: 3, scopes: ["a:r", "d:r"] }, added: ["d:r"], removed: ["b:r"] })
+    );
+    await runRequests({ approve: "req-1" }, deps());
+    expect(String(fetchMock.mock.calls[0][0])).toBe(`${API}/api/access-grants/requests/req-1/approve`);
+    expect(out()).toMatch(/Grant g is now version 3 with 2 scopes \(\+1 \/ -1\)/);
   });
 });

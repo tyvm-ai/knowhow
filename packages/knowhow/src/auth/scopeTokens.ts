@@ -125,6 +125,71 @@ export async function revokeGrant(apiUrl: string, jwt: string, id: string) {
   return (await http.post(`${base(apiUrl)}/api/access-grants/${encodeURIComponent(id)}/revoke`, {}, { headers: authHeaders(jwt) })).data;
 }
 
+/** Exact diff between a grant's scopes and a target list (both de-duplicated, sorted). Order-insensitive. */
+export function diffScopes(current: readonly string[], target: readonly string[]) {
+  const cur = new Set(current);
+  const tgt = new Set(target);
+  const added = [...tgt].filter((s) => !cur.has(s)).sort();
+  const removed = [...cur].filter((s) => !tgt.has(s)).sort();
+  const kept = [...tgt].filter((s) => cur.has(s)).sort();
+  return { added, removed, kept, unchanged: added.length === 0 && removed.length === 0 };
+}
+
+/**
+ * Target scope list from a scopes file: a bundle-shaped object `{ name?, description?, scopes: [...] }` (the
+ * `.github/knowhow-scopes/*.json` format) or a bare JSON array. Returns the de-duplicated list.
+ */
+export function readScopesFile(file: string, read: (f: string) => string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(read(file));
+  } catch (e) {
+    throw new Error(`Cannot read scopes file ${file}: ${(e as Error).message}`);
+  }
+  const list = Array.isArray(parsed) ? parsed : (parsed as { scopes?: unknown })?.scopes;
+  if (!Array.isArray(list) || list.length === 0 || !list.every((s) => typeof s === "string" && s.trim() !== "")) {
+    throw new Error(`Scopes file ${file} must hold a non-empty "scopes" array of strings`);
+  }
+  return parseScopeOptions(list as string[]);
+}
+
+export interface GrantRef {
+  id: string;
+  clientKey?: string;
+  scopes?: string[];
+  revokedAt?: string | null;
+  version?: number;
+}
+
+/**
+ * Find a grant by id, exact clientKey, or a substring of the clientKey that matches exactly one grant
+ * (e.g. a job name). Throws with the candidates when ambiguous / not found.
+ */
+export function findGrant<T extends GrantRef>(grants: readonly T[], ref: string): T {
+  const byId = grants.find((g) => g.id === ref);
+  if (byId) return byId;
+  const exact = grants.filter((g) => g.clientKey === ref);
+  if (exact.length === 1) return exact[0];
+  const needle = ref.toLowerCase();
+  const partial = grants.filter((g) => (g.clientKey ?? "").toLowerCase().includes(needle));
+  if (partial.length === 1) return partial[0];
+  if (partial.length === 0) throw new Error(`No grant matches '${ref}' (use a grant id or part of its clientKey; see: knowhow auth grants)`);
+  throw new Error(
+    `'${ref}' matches ${partial.length} grants, use the grant id:\n${partial.map((g) => `  ${g.id}  ${g.clientKey ?? ""}`).join("\n")}`
+  );
+}
+
+export interface GrantEditBody {
+  scopes: string[];
+  reason?: string;
+  maxSpendLimitUsd?: number;
+}
+
+/** Propose setting grant `id` to exactly `scopes`; creates a PENDING request (kind "replace") unless nothing changes. */
+export async function editGrant(apiUrl: string, jwt: string, id: string, body: GrantEditBody) {
+  return (await http.post(`${base(apiUrl)}/api/access-grants/${encodeURIComponent(id)}/edit`, body, { headers: authHeaders(jwt) })).data;
+}
+
 export async function approveRequest(apiUrl: string, jwt: string, id: string) {
   return (await http.post(`${base(apiUrl)}/api/access-grants/requests/${encodeURIComponent(id)}/approve`, {}, { headers: authHeaders(jwt) })).data;
 }
