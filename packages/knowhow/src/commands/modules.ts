@@ -627,6 +627,86 @@ export async function confirmModuleInstall(
   return promptConfirm("Only continue if you trust these packages. Install?");
 }
 
+/**
+ * Why `modules setup` must (re)install a builtin, or null when it is already converged.
+ * `spec` is the configured spec (or bare name); `target` is what setup would install
+ * (the pinned spec, or "name@<latest compatible>" / "name@latest" when the registry is unreachable).
+ */
+export function builtinSetupReason(
+  spec: string,
+  target: string,
+  knowhowDir: string,
+  opts: { allowScripts?: boolean } = {}
+): string | null {
+  const name = moduleSpecName(spec);
+  if (!isModuleInstalled(spec, knowhowDir)) {
+    return getInstalledVersion(name, knowhowDir) ? `installed version does not match ${spec}` : "not installed";
+  }
+  const installed = getInstalledVersion(name, knowhowDir);
+  const wanted = classifyModuleSpec(target);
+  if (wanted.kind === "exact" && wanted.version && installed !== wanted.version) {
+    return `outdated (${installed ?? "unknown"} -> ${wanted.version})`;
+  }
+  const locked = readModulesLock(knowhowDir).modules[name];
+  if (!locked) return "not recorded in " + MODULES_LOCK_FILE;
+  if (locked.version !== installed) {
+    return `${MODULES_LOCK_FILE} has ${locked.version}, installed is ${installed ?? "unknown"}`;
+  }
+  if (opts.allowScripts) return "--allow-scripts: re-running install scripts";
+  return null;
+}
+
+/** Version of the running knowhow CLI (null if it can't be determined). */
+function runningCliVersion(): string | null {
+  try {
+    // src/commands -> package root (also works from ts_build/src/commands, where package.json is copied)
+    for (const rel of ["../../package.json", "../../../package.json"]) {
+      const p = path.join(__dirname, rel);
+      if (fs.existsSync(p)) {
+        const pkg = JSON.parse(fs.readFileSync(p, "utf-8"));
+        if (pkg.name === "@tyvm/knowhow") return pkg.version ?? null;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+/**
+ * Older installs (before --omit=peer) left a nested copy of the CLI at <knowhowDir>/node_modules/@tyvm/knowhow.
+ * Modules resolve their `@tyvm/knowhow` peer to that copy before the running CLI, so a stale one breaks them.
+ * Removes it when its version differs from the running CLI. Returns true if something was removed.
+ */
+export function removeStalePeerCli(knowhowDir: string, cliVersion = runningCliVersion()): boolean {
+  const peerDir = path.join(knowhowDir, "node_modules", "@tyvm", "knowhow");
+  if (!cliVersion || !fs.existsSync(path.join(peerDir, "package.json"))) return false;
+  // never delete the CLI we are running from
+  const here = path.resolve(__dirname);
+  const peerReal = fs.realpathSync(peerDir);
+  if (here === peerReal || here.startsWith(peerReal + path.sep)) return false;
+  const peerVersion = getInstalledVersion("@tyvm/knowhow", knowhowDir);
+  if (peerVersion === cliVersion) return false;
+  console.log(
+    `🧹 Removing stale @tyvm/knowhow ${peerVersion ?? "?"} from ${path.join(knowhowDir, "node_modules")} ` +
+      `(running CLI is ${cliVersion}; modules use the running CLI)`
+  );
+  fs.rmSync(peerDir, { recursive: true, force: true });
+  // a hand-run `npm install @tyvm/knowhow` in the dir also recorded it as a dependency, which the next
+  // `npm install --prefix` would restore: drop it from package.json too.
+  try {
+    const pkgPath = path.join(knowhowDir, "package.json");
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
+    if (pkg.dependencies?.["@tyvm/knowhow"]) {
+      delete pkg.dependencies["@tyvm/knowhow"];
+      fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+    }
+  } catch {
+    // no/invalid package.json: nothing to clean
+  }
+  return true;
+}
+
 export function addModulesCommand(program: Command): void {
   const modulesCmd = program
     .command("modules")
@@ -643,6 +723,7 @@ export function addModulesCommand(program: Command): void {
       "--allow-scripts",
       "Allow modules' native install/build scripts to run (needed for native deps like isolated-vm under npm 11)"
     )
+    .option("--no-upgrade", "Only install missing/unlocked modules; don't upgrade installed ones to the latest release")
     .action(async (opts) => {
       try {
         const isGlobal: boolean = opts.global ?? false;
@@ -657,58 +738,56 @@ export function addModulesCommand(program: Command): void {
         const knowhowDir = getKnowhowDir(isGlobal);
         ensureKnowhowPackageJson(knowhowDir);
 
-        // Even if modules are already in the config, they may not be installed.
-        // Check and install any that are missing from .knowhow/node_modules.
+        // Converge: a builtin is (re)installed when it is missing, outdated (unpinned and older than the latest
+        // Node-compatible release / exact pin not the installed version), unlocked/lock-mismatched in
+        // modules.lock.json, or --allow-scripts was passed (to re-run native builds). This makes
+        // `knowhow modules setup --global --yes` the single idempotent command for CI/images.
         let anyChanges = false;
+        if (removeStalePeerCli(knowhowDir)) anyChanges = true;
         // A builtin that is already in the config (pinned or not) keeps the spec the user wrote: setup installs
         // THAT spec and never adds a second entry for the same package.
-        const specFor = (m: string) => findConfiguredModuleSpec(cfg.modules, m) ?? m;
-        const toInstall = BUILTIN_MODULES.filter(
-          (m) =>
-            !m.startsWith(".") &&
-            !m.startsWith("/") &&
-            (!isModuleInstalled(specFor(m), knowhowDir) || allowScripts)
-        ).map(specFor);
-        if (toInstall.length > 0) {
-          const ok = await confirmModuleInstall(toInstall, {
-            yes: opts.yes,
-            allowScripts,
-          });
+        const plans: { mod: string; target: string; reason: string }[] = [];
+        for (const mod of BUILTIN_MODULES) {
+          if (mod.startsWith(".") || mod.startsWith("/")) continue;
+          const configured = findConfiguredModuleSpec(cfg.modules, mod);
+          // pinned/ranged/tagged config entries install exactly what was configured; only an unpinned
+          // (or absent) entry gets the latest version compatible with this Node.
+          const pinned = configured && classifyModuleSpec(configured).kind !== "unpinned";
+          const target = pinned
+            ? (configured as string)
+            : opts.upgrade === false && isModuleInstalled(mod, knowhowDir)
+            ? mod
+            : await fetchLatestCompatibleVersion(mod);
+          const reason = builtinSetupReason(configured ?? mod, target, knowhowDir, { allowScripts });
+          if (reason) plans.push({ mod, target, reason });
+        }
+        if (plans.length > 0) {
+          for (const p of plans) console.log(`• ${p.mod}: ${p.reason}`);
+          const ok = await confirmModuleInstall(
+            plans.map((p) => p.target),
+            { yes: opts.yes, allowScripts }
+          );
           if (!ok) {
             console.log("Cancelled. Nothing was installed.");
             return;
           }
         }
         for (const mod of BUILTIN_MODULES) {
-          if (!mod.startsWith(".") && !mod.startsWith("/")) {
-            // Reinstall if the module isn't installed yet, OR if the user
-            // explicitly passed --allow-scripts. In the latter case the whole
-            // point is to (re-)run the native install/build scripts (e.g.
-            // isolated-vm's node-gyp build), so skipping because the package
-            // is "already installed" would silently do nothing — which is
-            // exactly the confusing "Nothing to do" case we want to avoid.
-            const configured = findConfiguredModuleSpec(cfg.modules, mod);
-            if (!isModuleInstalled(configured ?? mod, knowhowDir) || allowScripts) {
-              try {
-                // pinned/ranged/tagged config entries install exactly what was configured; only an unpinned
-                // (or absent) entry gets the latest version compatible with this Node.
-                const installTarget =
-                  configured && classifyModuleSpec(configured).kind !== "unpinned"
-                    ? configured
-                    : await fetchLatestCompatibleVersion(mod);
-                console.log(`📦 Installing ${installTarget}...`);
-                npmInstallToKnowhow(installTarget, knowhowDir, { allowScripts });
-                console.log(`✅ Installed ${mod}`);
-                anyChanges = true;
-              } catch (installError: any) {
-                // An optional built-in (e.g. one not yet published to npm) must not fail the whole setup:
-                // image builds and worker boot run `modules setup` non-interactively under `set -e`.
-                if (!OPTIONAL_BUILTIN_MODULES.includes(mod)) throw installError;
-                console.warn(
-                  `⚠️  Skipped optional module ${mod}: ${installError?.message ?? installError}`
-                );
-                continue;
-              }
+          const plan = plans.find((p) => p.mod === mod);
+          if (plan) {
+            try {
+              console.log(`📦 Installing ${plan.target}...`);
+              npmInstallToKnowhow(plan.target, knowhowDir, { allowScripts });
+              console.log(`✅ Installed ${mod}`);
+              anyChanges = true;
+            } catch (installError: any) {
+              // An optional built-in (e.g. one not yet published to npm) must not fail the whole setup:
+              // image builds and worker boot run `modules setup` non-interactively under `set -e`.
+              if (!OPTIONAL_BUILTIN_MODULES.includes(mod)) throw installError;
+              console.warn(
+                `⚠️  Skipped optional module ${mod}: ${installError?.message ?? installError}`
+              );
+              continue;
             }
           }
           if (!findConfiguredModuleSpec(cfg.modules, mod) && !cfg.modules.includes(mod)) {
@@ -720,7 +799,7 @@ export function addModulesCommand(program: Command): void {
 
         if (!anyChanges) {
           console.log(
-            `✅ All default modules are already in ${configLabel} and installed. Nothing to do.`
+            `✅ All default modules are in ${configLabel}, installed, up to date and locked. Nothing to do.`
           );
         } else {
           await (isGlobal ? updateGlobalConfig(cfg) : updateConfig(cfg));
@@ -947,6 +1026,7 @@ export function addModulesCommand(program: Command): void {
       "--allow-scripts",
       "Allow modules' native install/build scripts to run (needed for native deps like isolated-vm under npm 11)"
     )
+    .option("--no-upgrade", "Only install missing/unlocked modules; don't upgrade installed ones to the latest release")
     .action(async (opts) => {
       try {
         const isGlobal: boolean = opts.global ?? false;
