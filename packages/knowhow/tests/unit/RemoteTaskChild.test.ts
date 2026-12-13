@@ -1,4 +1,5 @@
 import { createRemoteTaskForAgent } from "../../src/services/RemoteTaskLink";
+import * as config from "../../src/config";
 
 const PARENT = "8ee8aa2d-a2fe-4468-ba74-36770af3be0a";
 
@@ -75,5 +76,39 @@ describe("createRemoteTaskForAgent child tasks", () => {
     expect(client.createChatTask).not.toHaveBeenCalled();
     expect(client.createSessionPlaceholder).not.toHaveBeenCalled();
     expect(link.sessionId).toBe("given-session");
+  });
+});
+
+describe("createRemoteTaskForAgent worker tagging", () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it("tags the session/message with an explicit workerId", async () => {
+    const client = mockClient();
+    await createRemoteTaskForAgent({ prompt: "hi", workerId: "w-explicit", client });
+    expect(client.createSessionPlaceholder.mock.calls[0][0].workerId).toBe("w-explicit");
+    expect(client.createMessagePlaceholder.mock.calls[0][1].metadata.worker).toBe("w-explicit");
+  });
+
+  it("falls back to the configured worker.workerId when none is passed", async () => {
+    jest.spyOn(config, "getConfig").mockResolvedValue({ worker: { workerId: "w-config" } } as any);
+    const client = mockClient();
+    await createRemoteTaskForAgent({ prompt: "hi", client });
+    expect(client.createSessionPlaceholder.mock.calls[0][0].workerId).toBe("w-config");
+    expect(client.createMessagePlaceholder.mock.calls[0][1].metadata.worker).toBe("w-config");
+  });
+
+  it("skips tagging when no worker id is available", async () => {
+    jest.spyOn(config, "getConfig").mockResolvedValue({} as any);
+    const client = mockClient();
+    await createRemoteTaskForAgent({ prompt: "hi", client });
+    expect(client.createSessionPlaceholder.mock.calls[0][0].workerId).toBeUndefined();
+    expect(client.createMessagePlaceholder.mock.calls[0][1].metadata.worker).toBeUndefined();
+  });
+
+  it("skips tagging when reading config throws", async () => {
+    jest.spyOn(config, "getConfig").mockRejectedValue(new Error("boom"));
+    const client = mockClient();
+    await createRemoteTaskForAgent({ prompt: "hi", client });
+    expect(client.createSessionPlaceholder.mock.calls[0][0].workerId).toBeUndefined();
   });
 });

@@ -83,6 +83,21 @@ export interface RemoteTaskLink {
 }
 
 /**
+ * The worker id registered for this machine (config `worker.workerId`), if any.
+ * Never throws: a missing/unreadable config simply means no worker tagging.
+ */
+export async function resolveConfiguredWorkerId(): Promise<string | undefined> {
+  try {
+    const { getConfig } = await import("../config");
+    const config = await getConfig();
+    const id = config?.worker?.workerId;
+    return typeof id === "string" && id.trim() ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Create the remote half of an agent task: a session placeholder + a message
  * placeholder (which carries the remote task stub). Shared by
  * RemoteWorkers.startRemoteAgentTask, RemoteSyncModule and the runtime
@@ -100,13 +115,18 @@ export async function createRemoteTaskForAgent(
     if (child) return child;
   }
 
+  // Tag the remote session/message as a worker thread. Prefer the explicit
+  // workerId; otherwise fall back to this machine's registered worker id from
+  // config. No worker id available -> skip tagging (graceful fallback).
+  const workerId = params.workerId ?? (await resolveConfiguredWorkerId());
+
   let sessionId = params.sessionId;
   if (!sessionId) {
     const session = await withRetry(
       () =>
         client.createSessionPlaceholder({
           title: (params.title ?? prompt).slice(0, 80) || "CLI Session",
-          workerId: params.workerId,
+          workerId,
           metadata: { source, createdAt: new Date().toISOString() },
         } as any),
       { maxRetries: 3, backoffMs: 500 }
@@ -122,7 +142,7 @@ export async function createRemoteTaskForAgent(
         modelName: params.model,
         metadata: {
           source,
-          ...(params.workerId ? { worker: params.workerId } : {}),
+          ...(workerId ? { worker: workerId } : {}),
           createdAt: new Date().toISOString(),
         },
       } as any),
