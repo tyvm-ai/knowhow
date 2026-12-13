@@ -1,4 +1,5 @@
 import { EventEmitter } from "events"; // kept for reference; agentEvents now uses EventService
+import { createHash } from "crypto";
 import {
   CompletionResponse,
   CompletionOptions,
@@ -455,9 +456,17 @@ export abstract class BaseAgent implements IAgent {
     );
   }
 
-  /** Stable per-task id that routes requests to the same cache server. */
+  /**
+   * Stable per-task id that routes requests to the same cache server.
+   * Capped at 64 chars (OpenAI's prompt_cache_key limit); long task ids are
+   * hashed so the key stays stable and unique per task.
+   */
   protected getCacheKey(): string | undefined {
-    return this.currentTaskId ? `knowhow-${this.currentTaskId}` : undefined;
+    if (!this.currentTaskId) return undefined;
+    const key = `knowhow-${this.currentTaskId}`;
+    if (key.length <= 64) return key;
+    const hash = createHash("sha256").update(this.currentTaskId).digest("hex");
+    return `knowhow-${hash.slice(0, 56)}`;
   }
 
   /**
@@ -1091,6 +1100,13 @@ export abstract class BaseAgent implements IAgent {
     return this.threads;
   }
 
+  getCurrentMessages(): Message[] {
+    return [
+      ...(this.threads[this.currentThread] || []),
+      ...this.pendingMessages,
+    ];
+  }
+
   getSummaries() {
     return this.summaries;
   }
@@ -1653,6 +1669,17 @@ export abstract class BaseAgent implements IAgent {
           if (truncationWarning) {
             // Keep the reusable answer for the retry's finalAnswer("final_answer").
             this.lastAssistantContent = reuseContent || null;
+            // Every tool_call needs a matching tool message or strict APIs
+            // (OpenAI, Meta) reject the next request with a 400.
+            for (const tc of toolCalls) {
+              messages.push({
+                role: "tool",
+                tool_call_id: tc.id,
+                name: tc.function?.name,
+                content:
+                  "Not executed: arguments looked incomplete/truncated. See the warning below and retry.",
+              } as Message);
+            }
             messages.push(truncationWarning as Message);
             this.updateCurrentThread(messages);
             return this.call(userInput, messages);
@@ -2186,9 +2213,13 @@ export abstract class BaseAgent implements IAgent {
     // Subtract thinking/reasoning tokens — they're billed as output tokens but
     // don't produce visible argument content, so including them inflates the heuristic.
     const rawOutputTokens: number = response?.usage?.completion_tokens || 0;
+    // OpenAI-compatible Chat Completions APIs (OpenAI, Meta, ...) report them
+    // under completion_tokens_details instead of output_tokens_details.
     const thinkingTokens: number =
       (response?.usage?.output_tokens_details?.thinking_tokens ?? 0) +
-      (response?.usage?.output_tokens_details?.reasoning_tokens ?? 0);
+      (response?.usage?.output_tokens_details?.reasoning_tokens ?? 0) +
+      ((response?.usage as any)?.completion_tokens_details?.reasoning_tokens ??
+        0);
     const outputTokens = Math.max(0, rawOutputTokens - thinkingTokens);
     // Use allToolCalls for the size heuristic so that parallel tool calls from
     // Anthropic (each mapped to a separate choice) are counted together. Without

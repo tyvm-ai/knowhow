@@ -936,6 +936,8 @@ export class AgentModule extends BaseChatModule {
     run?: boolean; // whether to run immediately
     taskId?: string; // optional pre-generated taskId
     parentTaskId?: string; // taskId of the parent agent that spawned this task
+    /** Explicit list of context plugins to run. Defaults to [] when parentTaskId is set, else config plugins. */
+    plugins?: string[];
     // Reasoning settings to restore (e.g. on resume). When provided these take
     // precedence over the module-level CLI defaults.
     reasoningEffort?: CompletionOptions["reasoning_effort"];
@@ -1033,17 +1035,25 @@ export class AgentModule extends BaseChatModule {
     let output = "Done";
 
     try {
-      // Get context for plugins
+      // Resolve context plugins: explicit override > empty for subagents > chat context default
       const context = this.chatService?.getContext();
-      const plugins = context?.plugins || [];
+      const plugins =
+        options.plugins !== undefined
+          ? options.plugins
+          : options.parentTaskId
+          ? []
+          : context?.plugins || [];
 
-      // Format the prompt with plugins and chat history
-      const formattedPrompt = await this.chatService.formatChatInput(
-        input,
-        plugins,
-        chatHistory,
-        { persistentHistory: !!options.persistentHistory }
-      );
+      // Format the prompt with plugins and chat history; skip wrapper bloat when neither is present
+      const formattedPrompt =
+        plugins.length === 0 && chatHistory.length === 0 && !options.persistentHistory
+          ? input
+          : await this.chatService.formatChatInput(
+              input,
+              plugins,
+              chatHistory,
+              { persistentHistory: !!options.persistentHistory }
+            );
 
       startAgentTaskCleanup();
 

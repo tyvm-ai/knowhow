@@ -37,6 +37,11 @@ export interface StartAgentTaskParams {
    * `host:folder`) instead of locally. See listWorkers.
    */
   worker?: string;
+  /**
+   * Optional list of context plugin names to run on the sub-agent's initial prompt.
+   * Omitted by default so sub-agents start with a clean prompt without plugin bloat.
+   */
+  plugins?: string[];
   /** Per-call context injected by ToolsService.callTool (contains caller + taskId). */
   _ctx?: { caller?: any; taskId?: string; [key: string]: any };
 }
@@ -342,6 +347,9 @@ export async function startAgentTask(params: StartAgentTaskParams): Promise<Star
     // Tell the child who spawned it so it can report back to the parent.
     args.push("--parent-task-id", parentTaskId);
   }
+  if (params.plugins && params.plugins.length > 0 && !isHistoryRun) {
+    args.push("--plugins", params.plugins.join(","));
+  }
   if (rollback > 0) {
     args.push("--rollback", String(rollback));
   }
@@ -524,6 +532,13 @@ export const startAgentTaskDefinition: Tool = {
             "The taskId of the parent that should be notified by this child (e.g. via replyToParent). " +
             "If omitted, it is auto-populated from the spawning agent's own taskId. A remote task UUID works too: with messageId " +
             "the new remote task is recorded as its child, and replyToParent / sendAgentMessage reach it through the backend.",
+        },
+        plugins: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional list of context plugin names to run on the sub-agent's initial prompt (e.g. ['embeddings', 'git']). " +
+            "Omitted by default so sub-agents start with a clean prompt without plugin bloat.",
         },
       },
       required: ["prompt"],

@@ -169,6 +169,11 @@ export function addAgentCommand(program: Command, getChatService: () => any): vo
       "--parent-task-id <taskId>",
       "The taskId of the parent agent that spawned this task (for reporting back)"
     )
+    .option(
+      "--plugins <plugins>",
+      "Comma-separated list of context plugins to run on the initial prompt (subagents with --parent-task-id default to none)"
+    )
+    .option("--no-plugins", "Disable all context plugins on the initial prompt")
     .option("--prompt-file <path>", "Custom prompt template file with {text}")
     .option("--input <text>", "Task input (fallback to stdin if not provided)")
     .option(
@@ -269,9 +274,6 @@ export function addAgentCommand(program: Command, getChatService: () => any): vo
             console.error(`❌ No behavior found with ID: ${options.behaviorId}`);
             process.exit(1);
           }
-        } else {
-          // Default: match by trigger text
-          matchedBehavior = behaviorsSvc.matchBehaviorLocal(input);
         }
 
         if (matchedBehavior) {
@@ -284,10 +286,28 @@ export function addAgentCommand(program: Command, getChatService: () => any): vo
           }
         }
 
+        // Resolve context plugins:
+        // - --no-plugins -> []
+        // - --plugins a,b -> ["a", "b"]
+        // - spawned subagent (--parent-task-id) -> [] (opt-in only)
+        // - top-level agent -> undefined (uses default enabled plugins from config)
+        let resolvedPlugins: string[] | undefined;
+        if (options.plugins === false) {
+          resolvedPlugins = [];
+        } else if (typeof options.plugins === "string") {
+          resolvedPlugins = options.plugins
+            .split(",")
+            .map((p: string) => p.trim())
+            .filter(Boolean);
+        } else if (options.parentTaskId) {
+          resolvedPlugins = [];
+        }
+
         const { taskCompleted } = await agentModule.setupAgent({
           ...options,
           agentName: options.agentName ?? config.chat?.defaultAgent ?? "Patcher",
           input,
+          plugins: resolvedPlugins,
           maxTimeLimit: parseInt(options.maxTimeLimit, 10),
           maxSpendLimit: parseFloat(options.maxSpendLimit),
           ...(options.reasoningEffort

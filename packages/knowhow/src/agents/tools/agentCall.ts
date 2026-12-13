@@ -1,6 +1,4 @@
-import { getConfig } from "../../config";
 import { services, ToolsService } from "../../services";
-import { getEnabledPlugins } from "../../types";
 
 /**
  * Ask another registered agent a question. Resolves with a structured
@@ -8,9 +6,12 @@ import { getEnabledPlugins } from "../../types";
  * importantly the script sandbox — can account the subagent's spend against a
  * budget. `answer` is the target agent's final response.
  */
-export async function agentCall(agentName: string, userInput: string) {
+export async function agentCall(
+  agentName: string,
+  userInput: string,
+  plugins?: string[]
+) {
   return new Promise(async (resolve, reject) => {
-    const config = await getConfig();
     const toolService = (
       this instanceof ToolsService ? this : services().Tools
     ) as ToolsService;
@@ -18,9 +19,8 @@ export async function agentCall(agentName: string, userInput: string) {
     const { Events, Plugins } = toolService.getContext();
 
     let fullPrompt = `${userInput}`;
-    const enabledPlugins = getEnabledPlugins(config.plugins);
-    if (enabledPlugins?.length) {
-      const pluginText = await Plugins.callMany(enabledPlugins, userInput);
+    if (Array.isArray(plugins) && plugins.length > 0) {
+      const pluginText = await Plugins.callMany(plugins, userInput);
       fullPrompt += `\n ${pluginText}`;
     }
 

@@ -80,10 +80,14 @@ export class LanguagePlugin extends PluginBase implements Plugin {
     const contexts = [];
 
     // Load the files for the matching terms
-    const filesToLoad = sources
-      .filter((f) => f.kind === "file")
-      .map((f) => f.data)
-      .flat();
+    const filesToLoad = Array.from(
+      new Set(
+        sources
+          .filter((f) => f.kind === "file")
+          .map((f) => f.data)
+          .flat()
+      )
+    );
 
     // Read the contents of the files
     const fileContents = await Promise.all(
@@ -102,11 +106,15 @@ export class LanguagePlugin extends PluginBase implements Plugin {
     );
     contexts.push(...fileContents);
 
-    const textContexts = matchingTerms
-      .flatMap((term) =>
-        languageConfig[term].sources.filter((s) => s.kind === "text")
+    const textContexts = Array.from(
+      new Set(
+        matchingTerms
+          .flatMap((term) =>
+            languageConfig[term].sources.filter((s) => s.kind === "text")
+          )
+          .map((s) => s.data)
       )
-      .map((s) => s.data);
+    );
     contexts.push(...textContexts);
 
     const plugins = this.context.Plugins.listPlugins();
@@ -128,6 +136,72 @@ export class LanguagePlugin extends PluginBase implements Plugin {
     }
 
     return contexts;
+  }
+
+  /**
+   * Collect the text content of all messages currently in active agent(s)'
+   * context so we can avoid re-injecting language sources that are already present.
+   */
+  private getAgentMessageContext(): string {
+    const activeAgents = this.context.Agents?.getActiveAgents?.() || [];
+    if (activeAgents.length === 0) return "";
+
+    const parts: string[] = [];
+    for (const agent of activeAgents) {
+      const anyAgent = agent as any;
+      const messages: any[] =
+        typeof anyAgent.getCurrentMessages === "function"
+          ? anyAgent.getCurrentMessages()
+          : typeof anyAgent.getThreads === "function"
+          ? (anyAgent.getThreads().slice(-1)[0] || [])
+          : [];
+      for (const msg of messages) {
+        if (!msg || !msg.content) continue;
+        if (typeof msg.content === "string") {
+          parts.push(msg.content);
+        } else if (Array.isArray(msg.content)) {
+          for (const block of msg.content) {
+            if (block && typeof block.text === "string") {
+              parts.push(block.text);
+            }
+          }
+        }
+      }
+    }
+    return parts.join("\n");
+  }
+
+  /**
+   * Filter out resolved sources that are already present in the agent's current
+   * message context (from initial <PluginContext> or an earlier trigger).
+   */
+  private filterAlreadyInjected(
+    resolvedSources: any[],
+    existingContext: string
+  ): any[] {
+    if (!existingContext) return resolvedSources;
+    return resolvedSources.filter((source) => {
+      if (source && typeof source === "object" && typeof source.filePath === "string") {
+        const fp = source.filePath;
+        if (
+          existingContext.includes(`"filePath":"${fp}"`) ||
+          existingContext.includes(`"filePath": "${fp}"`)
+        ) {
+          return false;
+        }
+        return true;
+      }
+      if (typeof source === "string" && source.length > 0) {
+        const jsonEscaped = JSON.stringify(source).slice(1, -1);
+        if (
+          existingContext.includes(source) ||
+          existingContext.includes(jsonEscaped)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
   }
 
   /**
@@ -169,12 +243,19 @@ export class LanguagePlugin extends PluginBase implements Plugin {
       if (matchingFileTerms.length > 0) {
         // Resolve sources for matching terms
         const resolvedSources = await this.resolveSources(matchingFileTerms);
+        const newSources = this.filterAlreadyInjected(
+          resolvedSources,
+          this.getAgentMessageContext()
+        );
+        if (newSources.length === 0) {
+          return;
+        }
 
         const message = `These terms are directly related to the file operation so be sure to contextualize your response to this information.`;
         this.emitAgentMessage(
           eventType,
           matchingFileTerms,
-          resolvedSources,
+          newSources,
           message
         );
       }
@@ -201,7 +282,6 @@ export class LanguagePlugin extends PluginBase implements Plugin {
         contextMessage: `LANGUAGE PLUGIN: Agent event ${eventType} triggered contextual expansions for terms: ${matchingTerms.join(
           ", "
         )}.
-            Expanded context: ${JSON.stringify(resolvedSources)}
             These terms are directly related to what the agent is discussing so be sure to contextualize your response to this information.
             ${context}
         `,
@@ -230,12 +310,19 @@ export class LanguagePlugin extends PluginBase implements Plugin {
       if (matchingTerms.length > 0) {
         // Resolve sources for matching terms
         const resolvedSources = await this.resolveSources(matchingTerms);
+        const newSources = this.filterAlreadyInjected(
+          resolvedSources,
+          this.getAgentMessageContext()
+        );
+        if (newSources.length === 0) {
+          return;
+        }
 
         const message = `These terms are directly related to the agent's message so be sure to contextualize your response to this information.`;
         this.emitAgentMessage(
           eventType,
           matchingTerms,
-          resolvedSources,
+          newSources,
           message
         );
       }

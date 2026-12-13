@@ -23,6 +23,8 @@ export class AgentService {
   private agents: Map<string, IAgent> = new Map();
   /** Factories: every task/session gets its own instance (no shared state). */
   private factories: Map<string, AgentFactory> = new Map();
+  /** Live per-session instances created via createAgentInstance(). */
+  private activeInstances = new Set<IAgent>();
   private interactiveAgents = new Set<string>();
   private agentContext: AgentContext | null = null;
 
@@ -48,6 +50,13 @@ export class AgentService {
             query: {
               type: "string",
               description: `The query to send to the agent`,
+            },
+            plugins: {
+              type: "array",
+              items: { type: "string" },
+              description:
+                "Optional list of context plugin names to run on the query. " +
+                "Omitted by default so agent-to-agent calls do not include plugin bloat.",
             },
           },
           required: ["agentName", "query"],
@@ -113,8 +122,36 @@ export class AgentService {
     context: AgentContext = this.getAgentContext()
   ): T {
     const factory = this.factories.get(name);
-    if (factory) return factory(context) as T;
+    if (factory) {
+      const instance = factory(context) as T;
+      this.activeInstances.add(instance);
+      const cleanup = () => this.activeInstances.delete(instance);
+      const events = (instance as any).agentEvents;
+      if (events && typeof events.once === "function") {
+        events.once("done", cleanup);
+        events.once("kill", cleanup);
+      }
+      return instance;
+    }
     return this.getAgent<T>(name);
+  }
+
+  /**
+   * Return all currently active (in_progress or paused) agent instances,
+   * including both factory-created session instances and shared agents.
+   */
+  public getActiveAgents(): IAgent[] {
+    const seen = new Set<IAgent>();
+    const active: IAgent[] = [];
+    for (const agent of [...this.activeInstances, ...this.agents.values()]) {
+      if (seen.has(agent)) continue;
+      seen.add(agent);
+      const status = (agent as any).status;
+      if (status === "in_progress" || status === "paused") {
+        active.push(agent);
+      }
+    }
+    return active;
   }
 
   /**
