@@ -24,23 +24,33 @@ pub enum Action {
 // 44px = 22pt menu-bar height at 2x; the OS downsamples elsewhere (Windows/Linux trays).
 pub const SIZE: u32 = 44;
 
-/// Knowhow "KH" outline badge (same geometry as knowhow-web `brand/knowhow-icon.svg`, 64x64 grid):
-/// white rounded tile, dark ring, dark KH strokes, plus an optional status dot (bottom-right).
+/// Knowhow "KH" mark (same geometry as knowhow-web `brand/knowhow-icon.svg`, 64x64 grid):
+/// white rounded tile (no border ring), dark flat-edged KH letters, plus an optional status dot (bottom-right).
 /// Rendered with 4x4 supersampling so it stays crisp on both light and dark menu bars.
 pub fn make_icon_rgba(dot: Option<[u8; 3]>) -> Vec<u8> {
     const INK: [f32; 3] = [15.0, 23.0, 42.0]; // #0f172a
     const PAPER: [f32; 3] = [255.0, 255.0, 255.0];
-    // KH strokes (64-grid): K stem, K upper arm, K lower arm, H left, H right, H bar.
-    const KH: [(f32, f32, f32, f32); 6] = [
-        (15.0, 18.0, 15.0, 46.0),
-        (29.0, 18.0, 16.5, 32.0),
-        (16.5, 32.0, 29.0, 46.0),
-        (35.0, 18.0, 35.0, 46.0),
-        (49.0, 18.0, 49.0, 46.0),
-        (35.0, 32.0, 49.0, 32.0),
+    // Flat-edged KH letterform (64-grid filled polygons; mirrors KH_PATH in knowhow-web brand/generate-icons.mjs):
+    // K stem, K arms (chevron), H.
+    const KH: [&[(f32, f32)]; 3] = [
+        &[(10.5, 18.0), (17.0, 18.0), (17.0, 46.0), (10.5, 46.0)],
+        &[(24.5, 18.0), (32.7, 18.0), (22.2, 32.0), (32.7, 46.0), (24.5, 46.0), (14.0, 32.0)],
+        &[
+            (35.5, 18.0),
+            (42.0, 18.0),
+            (42.0, 29.0),
+            (47.0, 29.0),
+            (47.0, 18.0),
+            (53.5, 18.0),
+            (53.5, 46.0),
+            (47.0, 46.0),
+            (47.0, 35.0),
+            (42.0, 35.0),
+            (42.0, 46.0),
+            (35.5, 46.0),
+        ],
     ];
-    const RING_HALF: f32 = 2.5; // ring stroke 5 units (thicker than the web 3 for tray legibility)
-    const GLYPH_HALF: f32 = 3.25; // glyph stroke 6.5 units
+    const GLYPH_GROW: f32 = 0.75; // letters are grown by this many units (mitre-free) so they stay bold at 22pt
     const DOT: (f32, f32, f32) = (52.0, 52.0, 10.0); // cx, cy, r
     const DOT_BORDER: f32 = 3.5;
 
@@ -48,6 +58,21 @@ pub fn make_icon_rgba(dot: Option<[u8; 3]>) -> Vec<u8> {
         let (dx, dy) = (bx - ax, by - ay);
         let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
         ((x - (ax + t * dx)).powi(2) + (y - (ay + t * dy)).powi(2)).sqrt()
+    }
+    /// Even-odd point-in-polygon, or within `GLYPH_GROW` of an edge.
+    fn in_glyph(x: f32, y: f32, poly: &[(f32, f32)]) -> bool {
+        let mut inside = false;
+        let mut near = false;
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 {
+                inside = !inside;
+            }
+            if seg(x, y, (a.0, a.1, b.0, b.1)) <= GLYPH_GROW {
+                near = true;
+            }
+        }
+        inside || near
     }
     /// Signed distance to the rounded square x,y in [2.75, 61.25], radius 14.
     fn rrect(x: f32, y: f32) -> f32 {
@@ -69,8 +94,8 @@ pub fn make_icon_rgba(dot: Option<[u8; 3]>) -> Vec<u8> {
                     let gy = (y as f32 + (sy as f32 + 0.5) / SS as f32) * scale;
                     let d = rrect(gx, gy);
                     let mut col: Option<[f32; 3]> = None;
-                    if d <= RING_HALF {
-                        col = Some(if d.abs() <= RING_HALF || KH.iter().any(|&s| seg(gx, gy, s) <= GLYPH_HALF) {
+                    if d <= 0.0 {
+                        col = Some(if KH.iter().any(|&poly| in_glyph(gx, gy, poly)) {
                             INK
                         } else {
                             PAPER
