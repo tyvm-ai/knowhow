@@ -1,5 +1,6 @@
 import { Models, EmbeddingModels } from "../types";
 import { FireworksModels } from "./pricing/fireworks";
+import { MetaModels, MetaContextLimit } from "./pricing/meta";
 
 /**
  * Context window limits (in tokens) for all supported models.
@@ -11,6 +12,7 @@ import { FireworksModels } from "./pricing/fireworks";
  */
 export const ContextLimits: Record<string, number> = {
   // ─── OpenAI ───────────────────────────────────────────────────────────────
+  [Models.openai.GPT_63_Astra]: 1_050_000,
   [Models.openai.GPT_62_Astra]: 1_050_000,
   [Models.openai.GPT_62_Sol]: 1_050_000,
   [Models.openai.GPT_6_Astra]: 1_050_000,
@@ -291,6 +293,9 @@ export const ContextLimits: Record<string, number> = {
   [FireworksModels.Qwen3p8Max]:                 262_144, // Qwen
   [FireworksModels.NemotronLightning3p530bA3b]: 262_144, // NVIDIA
   [FireworksModels.Inkling]:                    1_048_576, // Thinking Machines Lab
+
+  // ─── Meta Model API (https://dev.meta.ai/docs/models) ─────────────────────
+  ...Object.fromEntries(Object.values(MetaModels).map((id) => [id, MetaContextLimit])),
 
   // Fireworks embedding/reranker models — 40k context
   [FireworksModels.Qwen3Embedding8b]: 40_960,

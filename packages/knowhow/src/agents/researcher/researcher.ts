@@ -13,7 +13,7 @@ export class ResearcherAgent extends BaseAgent {
     // fallbacks, an unregistered "google" provider causes the health-check loop
     // to immediately throw "We have exhausted all model preferences."
     this.setModelPreferences([
-      { model: Models.openai.GPT_6_Sol, provider: "openai" },
+      { model: Models.openai.GPT_62_Sol, provider: "openai" },
       { model: Models.anthropic.Sonnet5_5, provider: "anthropic" },
       { model: Models.google.Gemini_35_Flash_Lite, provider: "google" },
     ]);

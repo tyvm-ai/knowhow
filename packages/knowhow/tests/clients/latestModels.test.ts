@@ -100,7 +100,7 @@ describe("real catalog", () => {
     const latest = new Set(getLatestModels(ALL_MODEL_CATALOG).map((e) => e.id));
     for (const id of [
       "gpt-6.2-sol",
-      "gpt-6.2-astra",
+      "gpt-6.3-astra",
       "gpt-6.1-terra",
       "claude-opus-5-5",
       "claude-sonnet-5-5",
@@ -115,6 +115,7 @@ describe("real catalog", () => {
       "gpt-5.4",
       "gpt-6.1-sol",
       "gpt-6-astra",
+      "gpt-6.2-astra",
       "gpt-4o",
       "claude-opus-4-6",
       "claude-sonnet-4-5-20250929",

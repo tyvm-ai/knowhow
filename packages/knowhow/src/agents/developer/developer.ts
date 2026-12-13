@@ -14,7 +14,7 @@ export class DeveloperAgent extends BaseAgent {
         provider: "anthropic",
       },
       {
-        model: Models.openai.GPT_6_Sol,
+        model: Models.openai.GPT_62_Sol,
         provider: "openai",
       },
     ]);

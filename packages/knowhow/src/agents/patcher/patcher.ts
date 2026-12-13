@@ -80,7 +80,7 @@ export class PatchingAgent extends BaseAgent {
 
     this.setModelPreferences([
       { model: Models.anthropic.Sonnet5_5, provider: "anthropic" },
-      { model: Models.openai.GPT_6_Sol, provider: "openai" },
+      { model: Models.openai.GPT_62_Sol, provider: "openai" },
       { model: Models.xai.Grok4_6, provider: "xai" },
     ]);
   }

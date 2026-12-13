@@ -18,6 +18,7 @@ import {
 // ─── Model IDs ────────────────────────────────────────────────────────────────
 
 export const OpenAiModels = {
+  GPT_63_Astra: "gpt-6.3-astra",
   GPT_62_Astra: "gpt-6.2-astra",
   GPT_62_Sol: "gpt-6.2-sol",
   GPT_6_Astra: "gpt-6-astra",
@@ -109,6 +110,7 @@ export const OpenAiEmbeddingModels: Record<string, string> = {
 // ─── Modality arrays ──────────────────────────────────────────────────────────
 
 export const OpenAiReasoningModels: string[] = [
+  OpenAiModels.GPT_63_Astra,
   OpenAiModels.GPT_62_Astra,
   OpenAiModels.GPT_62_Sol,
   OpenAiModels.GPT_6_Astra,
@@ -144,6 +146,7 @@ export const OpenAiReasoningModels: string[] = [
 ];
 
 export const OpenAiChatModels: string[] = [
+  OpenAiModels.GPT_63_Astra,
   OpenAiModels.GPT_62_Astra,
   OpenAiModels.GPT_62_Sol,
   OpenAiModels.GPT_6_Astra,
@@ -181,6 +184,7 @@ export const OpenAiEmbeddingModelsList: string[] = [
 ];
 
 export const OpenAiResponsesOnlyModels: string[] = [
+  OpenAiModels.GPT_63_Astra,
   OpenAiModels.GPT_62_Astra,
   OpenAiModels.GPT_62_Sol,
   OpenAiModels.GPT_6_Astra,
@@ -275,12 +279,22 @@ export const OpenAiSearchModels: string[] = [
 // Long context (>272K input) is 2× input / cached / cache-write and 1.5× output.
 // Deprecation dates + replacements follow https://developers.openai.com/api/docs/deprecations (2026-12-05).
 export const OpenAiTextPricing: Record<string, ModelPricing> = {
+  // gpt-6.3-astra (2026-12-11): same rates as 6.2 Astra; adds audio input. Verified on
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra
+  [OpenAiModels.GPT_63_Astra]: {
+    input: 8.0, cached_input: 0.4, cache_write: 10.0, output: 40.0,
+    input_gt_200k: 16.0, cached_input_gt_200k: 0.8,
+    cache_write_gt_200k: 20.0, output_gt_200k: 60.0,
+    long_context_threshold: 272_000,
+    reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+  },
   [OpenAiModels.GPT_62_Astra]: {
     input: 8.0, cached_input: 0.4, cache_write: 10.0, output: 40.0,
     input_gt_200k: 16.0, cached_input_gt_200k: 0.8,
     cache_write_gt_200k: 20.0, output_gt_200k: 60.0,
     long_context_threshold: 272_000,
     reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+    replacedBy: OpenAiModels.GPT_63_Astra,
   },
   [OpenAiModels.GPT_62_Sol]: {
     input: 2.0, cached_input: 0.1, cache_write: 2.5, output: 10.0,
@@ -295,7 +309,7 @@ export const OpenAiTextPricing: Record<string, ModelPricing> = {
     cache_write_gt_200k: 25.0, output_gt_200k: 75.0,
     long_context_threshold: 272_000,
     reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
-    replacedBy: OpenAiModels.GPT_62_Astra,
+    replacedBy: OpenAiModels.GPT_63_Astra,
   },
   [OpenAiModels.GPT_61_Sol]: {
     input: 2.0, cached_input: 0.1, cache_write: 2.5, output: 10.0,
@@ -557,6 +571,7 @@ const OpenAiExplicitCache: ModelInfo["promptCache"] = {
 };
 
 export const OpenAiExplicitCacheModels: string[] = [
+  OpenAiModels.GPT_63_Astra,
   OpenAiModels.GPT_62_Astra,
   OpenAiModels.GPT_62_Sol,
   OpenAiModels.GPT_6_Astra,

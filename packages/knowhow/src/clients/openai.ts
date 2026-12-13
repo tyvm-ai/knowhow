@@ -218,6 +218,19 @@ export class GenericOpenAiClient implements GenericClient {
   }
 
   /**
+   * Effort to send when the caller disables reasoning. Models whose catalog
+   * `reasoningLevels` omit "none" (e.g. gpt-6.3-astra) reject it with a 400,
+   * so fall back to the lowest level the model accepts.
+   */
+  resolveDisabledReasoningEffort(model: string): string {
+    const levels = OpenAiTextPricing[model]?.reasoningLevels;
+    if (!levels || levels.length === 0 || levels.includes("none")) {
+      return "none";
+    }
+    return levels[0];
+  }
+
+  /**
    * OpenAI only permits image parts on user messages. A Chat Completions
    * `tool` message may contain text parts, but not `image_url` parts. Keep the
    * required tool result and attach images in a following user message.
@@ -687,7 +700,7 @@ export class GenericOpenAiClient implements GenericClient {
           ...(OpenAiReasoningModels.includes(options.model) && {
             reasoning: {
               ...(this.isReasoningDisabled(options)
-                ? { effort: "none" }
+                ? { effort: this.resolveDisabledReasoningEffort(options.model) }
                 : {
                     effort: this.resolveReasoningEffortForModel(options),
                     ...(options.reasoning_summary && { summary: "auto" }),

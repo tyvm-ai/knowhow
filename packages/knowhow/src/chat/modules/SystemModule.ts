@@ -6,7 +6,7 @@ import { ask } from "../../utils";
 import { services } from "../../services";
 import { Models } from "../../types";
 import {
-  formatModelLabel,
+  isModelDeprecated,
   warnIfModelDeprecated,
 } from "../../clients/deprecation";
 
@@ -53,8 +53,15 @@ export class SystemModule extends BaseChatModule {
     const currentProvider = context?.currentProvider || "openai";
     const currentModel = context?.currentModel || "gpt-5.4-nano";
 
-    const models = Clients.getRegisteredModels(currentProvider);
-    console.log(models.map(formatModelLabel));
+    // Hide deprecated models from the list; typing one by name still works
+    // (and prints the deprecation warning below).
+    const allModels = Clients.getRegisteredModels(currentProvider);
+    const models = allModels.filter((m) => !isModelDeprecated(m));
+    console.log(models);
+    const hidden = allModels.length - models.length;
+    if (hidden > 0) {
+      console.log(`(${hidden} deprecated model${hidden === 1 ? "" : "s"} hidden)`);
+    }
 
     const selectedModel = await ask(
       `\n\nCurrent Provider: ${currentProvider}\nCurrent Model: ${currentModel}\n\nWhich model would you like to use: `,
@@ -110,9 +117,9 @@ export class SystemModule extends BaseChatModule {
 
     // Get default model for new provider
     const ChatModelDefaults = {
-      openai: Models.openai.GPT_56_Sol,
+      openai: Models.openai.GPT_62_Sol,
       anthropic: Models.anthropic.Sonnet5_5,
-      google: Models.google.Gemini_35_Flash_Lite,
+      google: Models.google.Gemini_4_Neon,
       xai: Models.xai.Grok4_5,
       knowhow: "anthropic/" + Models.anthropic.Sonnet5_5,
       fireworks: Models.fireworks.KimiK3,

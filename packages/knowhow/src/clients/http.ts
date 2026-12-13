@@ -321,6 +321,11 @@ export class HttpClient implements GenericClient {
         maxRetries,
         backoffMs,
         onResponseMetadata,
+        // knowhow-internal options: strict OpenAI-compatible APIs (e.g. Meta)
+        // reject unknown body params with a 400.
+        cache_key,
+        long_ttl_cache,
+        reasoning_summary,
         ...requestOptions
       } = options;
       const body = {
@@ -399,6 +404,10 @@ export class HttpClient implements GenericClient {
       maxRetries,
       backoffMs,
       onResponseMetadata,
+      // knowhow-internal options (see createChatCompletion)
+      cache_key,
+      long_ttl_cache,
+      reasoning_summary,
       ...requestOptions
     } = options;
     const body = {
