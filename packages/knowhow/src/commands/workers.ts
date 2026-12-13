@@ -15,6 +15,7 @@ export function addWorkerCommand(program: Command): void {
     .description(
       "Start worker process and optionally register current directory"
     )
+    .option("--identity", "Mint a short-lived token from the registered machine identity on every connection (no vault; also KNOWHOW_OWNER_IDENTITY=1)")
     .option("--register", "Register current directory as a worker path")
     .option(
       "--share",

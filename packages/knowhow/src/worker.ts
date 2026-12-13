@@ -5,6 +5,7 @@ import { WebSocket } from "ws";
 import { TunnelHandler } from "@tyvm/knowhow-tunnel";
 import { includedTools } from "./agents/tools/list";
 import { loadJwt } from "./login";
+import { workerIdentityTokenSource } from "./workers/identityToken";
 import { services } from "./services";
 import {
   resolveWorkerToolNames,
@@ -159,6 +160,7 @@ async function runWorkerInSandbox(
 
 export async function worker(options?: {
   register?: boolean;
+  identity?: boolean;
   share?: boolean;
   unshare?: boolean;
   sandbox?: boolean;
@@ -172,6 +174,10 @@ export async function worker(options?: {
   acceptRemoteControl?: boolean;
 }) {
   const config = await getConfig();
+  const identityMode = options?.identity || process.env.KNOWHOW_OWNER_IDENTITY === "1";
+  if (identityMode && (options?.passkey || options?.register || options?.sandbox)) {
+    throw new Error("Worker identity mode requires a direct, non-registration worker");
+  }
 
   // Handle --passkey-reset: remove passkey from config
   if (options?.passkeyReset) {
@@ -251,6 +257,7 @@ export async function worker(options?: {
   }
 
   if (shouldUseSandbox) {
+    if (identityMode) throw new Error("Worker identity mode requires --no-sandbox");
     console.log(`🐳 Using sandbox mode (${sandboxSource})`);
     // --sandbox keeps automatic consent (the container is the isolation), but host mounts are listed every time.
     const home = os.homedir();
@@ -478,8 +485,9 @@ export async function worker(options?: {
     );
   }
 
-  async function connectWebSocket() {
-    const jwt = await loadJwt();
+  const mintToken = identityMode ? workerIdentityTokenSource(config, API_URL) : undefined;
+
+  async function connectWebSocket(jwt: string) {
     console.log(`Connecting to ${API_URL}`);
 
     // Reset the MCP server to avoid "Already connected to a transport" error on reconnects
@@ -727,7 +735,7 @@ export async function worker(options?: {
       // A registered CLI identity can renew an expired JWT without requiring an
       // interactive login. Attempt this once per rejected token; if it fails,
       // continue watching the JWT file so `knowhow login` in another shell works.
-      if (unauthorizedJwt !== null) {
+      if (!mintToken && unauthorizedJwt !== null) {
         let currentJwt = await loadJwt().catch(() => null);
         if (currentJwt === unauthorizedJwt) {
           let attemptedRefreshNow = false;
@@ -787,7 +795,25 @@ export async function worker(options?: {
       }
 
       console.log("Attempting to connect...");
-      connection = await connectWebSocket();
+      let token: string;
+      if (mintToken) {
+        // Never enter the login refresh path: it persists tokens in the vault.
+        try {
+          token = await mintToken();
+        } catch {
+          console.error("Worker identity exchange failed; check API, organization and registered key. Retrying in 30s.");
+          await wait(30000);
+          continue;
+        }
+        if (token === unauthorizedJwt) {
+          await wait(5000);
+          continue;
+        }
+        unauthorizedJwt = null;
+      } else {
+        token = await loadJwt();
+      }
+      connection = await connectWebSocket(token);
     }
 
     if (connection && connected) {
