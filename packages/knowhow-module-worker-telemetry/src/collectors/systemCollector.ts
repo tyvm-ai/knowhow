@@ -10,6 +10,9 @@ export type SystemSample = {
   diskBytesPerSecond?: number;
   diskCapacityBytes?: number;
   diskUsedBytes?: number;
+  scratchCapacityBytes?: number;
+  scratchUsedBytes?: number;
+  scratchAvailableBytes?: number;
   osUptimeMs?: number;
 };
 
@@ -78,11 +81,24 @@ function readDiskBytes(): number | undefined {
   }
 }
 
-function readDiskCapacity(): { total: number; used: number } | undefined {
+function readDiskCapacity(path: string) {
   try {
-    const stats = statfsSync(process.cwd());
+    const stats = statfsSync(path);
     const total = stats.blocks * stats.bsize;
-    return { total, used: total - stats.bfree * stats.bsize };
+    return { total, available: stats.bavail * stats.bsize, used: total - stats.bfree * stats.bsize };
+  } catch {
+    return undefined;
+  }
+}
+
+// Only report the DLAMI ephemeral mount, never the underlying root directory.
+function readDlamiScratch() {
+  if (process.platform !== "linux") return;
+  const path = "/opt/dlami/nvme";
+  try {
+    const mounted = readFileSync("/proc/self/mountinfo", "utf8").split("\n")
+      .some(line => line.split(" ")[4] === path && line.includes(" /dev/mapper/vg.01-lv_ephemeral "));
+    if (mounted) return readDiskCapacity(path);
   } catch {
     return undefined;
   }
@@ -137,7 +153,8 @@ export function createSystemCollector() {
     }
     if (diskBytes !== undefined) state.lastDiskBytes = diskBytes;
 
-    const diskCapacity = readDiskCapacity();
+    const diskCapacity = readDiskCapacity(process.cwd());
+    const scratch = readDlamiScratch();
     const load1 = os.loadavg?.()?.[0];
 
     return {
@@ -153,6 +170,9 @@ export function createSystemCollector() {
         : undefined,
       diskCapacityBytes: diskCapacity?.total,
       diskUsedBytes: diskCapacity?.used,
+      scratchCapacityBytes: scratch?.total,
+      scratchUsedBytes: scratch?.used,
+      scratchAvailableBytes: scratch?.available,
       osUptimeMs: Math.floor(os.uptime() * 1000),
     };
   };

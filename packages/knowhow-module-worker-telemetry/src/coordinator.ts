@@ -35,6 +35,9 @@ const RESOURCE_ALLOWLIST = {
   gpuPowerWatts: true,
   diskCapacityBytes: true,
   diskUsedBytes: true,
+  scratchCapacityBytes: true,
+  scratchUsedBytes: true,
+  scratchAvailableBytes: true,
   osUptimeMs: true,
 } as const;
 
