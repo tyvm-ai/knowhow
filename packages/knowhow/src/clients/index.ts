@@ -351,6 +351,7 @@ export class AIClient {
       "video",
       "decision",
     ];
+    let loggedProviderError = false;
     for (const modality of modalities) {
       try {
         const result = await client.getModels(modality);
@@ -379,8 +380,14 @@ export class AIClient {
             break;
         }
         this._mergeModels(this.clientModels, provider, models);
-      } catch {
-        // modality not supported by this client — skip silently
+      } catch (err: any) {
+        if (!loggedProviderError) {
+          loggedProviderError = true;
+          const msg = err?.message || String(err);
+          console.warn(
+            `⚠️  Failed to fetch models from provider "${provider}": ${msg}`
+          );
+        }
       }
     }
   }

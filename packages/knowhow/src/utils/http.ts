@@ -35,6 +35,23 @@ export function scopeMissingMessage(status: number, body: any): string | undefin
 }
 
 /**
+ * Collapse raw HTML error pages (e.g. 502/503 proxy/CDN pages) into a concise
+ * single-line summary instead of dumping the full HTML into error messages/logs.
+ */
+export function summarizeErrorBody(text: string, statusText?: string): string {
+  const trimmed = text.trim();
+  if (/^<!doctype\s+html\b|^<html\b/i.test(trimmed) || (/<html\b/i.test(trimmed) && /<\/html>/i.test(trimmed))) {
+    const titleMatch = trimmed.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const title = titleMatch?.[1]?.replace(/\s+/g, " ").trim();
+    if (title) {
+      return `HTML error page (${title})`;
+    }
+    return statusText ? `HTML error page (${statusText})` : "HTML error page";
+  }
+  return text;
+}
+
+/**
  * Optional, non-enumerable hook carried by an authenticated headers object.
  * The hook may replace an expired credential before one safe 401 retry.
  */
@@ -246,7 +263,7 @@ async function request<T = any>(
     throw new HttpError(
       response.status,
       response,
-      `HTTP ${response.status}: ${friendly ?? text}`,
+      `HTTP ${response.status}: ${friendly ?? summarizeErrorBody(text, response.statusText)}`,
       parsedBody,
     );
   }

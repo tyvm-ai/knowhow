@@ -138,7 +138,7 @@ export class HttpClient implements GenericClient {
         }
         const delay = 1000 * Math.pow(2, attempt);
         console.warn(
-          `HTTP request failed (attempt ${
+          `HTTP request to ${this.baseUrl} failed (attempt ${
             attempt + 1
           }/${retries}), retrying in ${delay}ms...`,
           e.message
