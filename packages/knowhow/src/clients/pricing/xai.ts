@@ -209,12 +209,22 @@ export const XaiDefaultModelInfo: ModelInfo = {
   promptCache: { mode: "automatic", routingKey: "x-grok-conv-id" },
 };
 
+/**
+ * Video inputs (see GenericXAIClient.createVideoGeneration): `image_url` is the first frame; only the 1.5
+ * models take a last frame, and only grok-imagine-video edits an input video (`video_url`).
+ */
+export const XaiVideoModelInfo: Record<string, ModelInfo> = {
+  [XaiModels.GrokImagineVideo1_5]: { mediaInputs: { textOnly: true, image: "first_frame", lastFrame: true } },
+  [XaiModels.GrokImagineVideo1_5Lite]: { mediaInputs: { textOnly: true, image: "first_frame", lastFrame: true } },
+  [XaiModels.GrokImagineVideo]: { mediaInputs: { textOnly: true, image: "first_frame", video: "edit" } },
+};
+
 export const XAI_MODEL_CATALOG: ModelCatalogEntry[] = [
   ...withModelInfo(
     completions([...XaiTextModels, ...XaiDeprecatedTextModels], "xai", XaiTextPricing),
     XaiDefaultModelInfo
   ),
-  ...images(XaiImageModels, "xai", XaiImagePricing),
-  ...videos(XaiVideoModels, "xai", XaiVideoPricing),
+  ...withModelInfo(images(XaiImageModels, "xai", XaiImagePricing), { mediaInputs: { textOnly: true, imageEdit: true } }),
+  ...withModelInfo(videos(XaiVideoModels, "xai", XaiVideoPricing), {}, XaiVideoModelInfo),
   ...audios(XaiTTSModels, "xai", XaiTTSPricing),
 ];

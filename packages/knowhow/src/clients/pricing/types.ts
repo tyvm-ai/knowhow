@@ -64,6 +64,31 @@ export interface ModelInfo {
   /** Must be called via the OpenAI-style Responses API. */
   useResponsesApi?: boolean;
   promptCache?: PromptCacheInfo;
+  /** Image / video models: which inputs a generation accepts (text-to-X, edit, image-to-video, ...). */
+  mediaInputs?: MediaInputs;
+}
+
+/** How a video model uses an input image (`image_url`). */
+export type MediaImageRole = "first_frame" | "reference_image";
+
+/**
+ * Inputs an image or video model accepts, so callers (CLI, backend, Studio) can tell which models fit a
+ * request without matching model names:
+ * - text-to-image / text-to-video: `textOnly`
+ * - image edit (`createImageEdit`): `imageEdit`
+ * - image-to-video: `image` set (required when `textOnly` is false, optional otherwise)
+ */
+export interface MediaInputs {
+  /** A text prompt alone is enough. False when the model needs an input image or video. */
+  textOnly: boolean;
+  /** Image models: edits / composes input images (`createImageEdit`). */
+  imageEdit?: boolean;
+  /** Video models: accepts an input image (`image_url`) and uses it as this role. */
+  image?: MediaImageRole;
+  /** Video models: accepts a last frame (`last_frame_url`). */
+  lastFrame?: boolean;
+  /** Video models: accepts an input video (`video_url`): "edit" rewrites it, "reference" conditions on it. */
+  video?: "edit" | "reference";
 }
 
 export type ModelType =

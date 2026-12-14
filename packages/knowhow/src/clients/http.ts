@@ -355,7 +355,7 @@ export class HttpClient implements GenericClient {
         if (error instanceof HttpError) {
           emitResponseMetadata(options, {
             statusCode: error.status,
-            headers: error.response.headers,
+            headers: error.response?.headers,
           });
         }
         throw normalizeProviderError("http", error);

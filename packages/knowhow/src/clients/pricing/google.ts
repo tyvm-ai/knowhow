@@ -568,6 +568,21 @@ export const GoogleDefaultModelInfo: ModelInfo = {
   promptCache: { mode: "automatic" },
 };
 
+/**
+ * Media inputs: Gemini image models edit / compose input images (geminiImageEdit); Imagen only generates.
+ * Omni video models take an optional input image (createOmniVideoGeneration); Veo is shut down.
+ */
+export const GoogleMediaModelInfo: Record<string, ModelInfo> = Object.fromEntries([
+  ...GoogleImageModels.map((id) => [
+    id,
+    { mediaInputs: { textOnly: true, imageEdit: !id.includes("imagen") } },
+  ]),
+  ...GoogleVideoModels.map((id) => [
+    id,
+    { mediaInputs: id.startsWith("gemini-omni-") ? { textOnly: true, image: "reference_image" } : { textOnly: true } },
+  ]),
+]);
+
 export const GOOGLE_MODEL_CATALOG: ModelCatalogEntry[] = [
   ...withModelInfo(
     completions([...GoogleTextModels, ...GoogleLimitedModels, ...GoogleAllDeprecatedModels], "google", GeminiPricing),
@@ -575,8 +590,8 @@ export const GOOGLE_MODEL_CATALOG: ModelCatalogEntry[] = [
   ),
   ...liveApi(GoogleLiveApiModels,      "google", GeminiPricing),
   ...embeddings(GoogleEmbeddingModelsList, "google", GeminiPricing),
-  ...images(GoogleImageModels,         "google", GeminiPricing),
-  ...videos(GoogleVideoModels,         "google", GeminiPricing),
+  ...withModelInfo(images(GoogleImageModels, "google", GeminiPricing), {}, GoogleMediaModelInfo),
+  ...withModelInfo(videos(GoogleVideoModels, "google", GeminiPricing), {}, GoogleMediaModelInfo),
   ...completions(GemmaTextModels,      "google", GemmaPricing),
   ...decisions(GoogleDecisionModels,   "google", GeminiPricing),
   ...audios(GoogleTTSModels,           "google", GeminiPricing),

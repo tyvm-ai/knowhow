@@ -13,7 +13,7 @@
  *   API default resolution (1080P); per-resolution prices are in QwenVideoResolutionPricing.
  * - Image prices are USD per output image (1K).
  */
-import { completions, images, videos, ModelCatalogEntry, ModelPricing } from "./types";
+import { completions, images, videos, ModelCatalogEntry, ModelInfo, ModelPricing, withModelInfo } from "./types";
 
 // ─── Model IDs ────────────────────────────────────────────────────────────────
 
@@ -177,8 +177,27 @@ export const QwenVideoModels: string[] = [
 
 // ─── Catalog ──────────────────────────────────────────────────────────────────
 
+/**
+ * Inputs of the media models (see QwenClient.createVideoGeneration): `image_url` is the first frame,
+ * except for HappyHorse r2v which takes it as a reference image. HappyWan / Wan 3 also take a reference
+ * video (billed per input second, see QwenVideoInputResolutionPricing). Image editing is not wired up.
+ */
+export const QwenMediaModelInfo: Record<string, ModelInfo> = {
+  ...Object.fromEntries(
+    QwenImageModels.map((id) => [id, { mediaInputs: { textOnly: true, imageEdit: false } }])
+  ),
+  ...Object.fromEntries(
+    [QwenModels.HappyWan, QwenModels.HappyWanPrime, QwenModels.Wan3Video, QwenModels.Wan3VideoPrime].map(
+      (id) => [id, { mediaInputs: { textOnly: true, image: "first_frame", video: "reference" } }]
+    )
+  ),
+  [QwenModels.HappyHorse1_1_T2V]: { mediaInputs: { textOnly: true } },
+  [QwenModels.HappyHorse1_1_I2V]: { mediaInputs: { textOnly: false, image: "first_frame" } },
+  [QwenModels.HappyHorse1_1_R2V]: { mediaInputs: { textOnly: false, image: "reference_image" } },
+};
+
 export const QWEN_MODEL_CATALOG: ModelCatalogEntry[] = [
   ...completions(QwenTextModels, "qwen", QwenTextPricing),
-  ...images(QwenImageModels, "qwen", QwenImagePricing),
-  ...videos(QwenVideoModels, "qwen", QwenVideoPricing),
+  ...withModelInfo(images(QwenImageModels, "qwen", QwenImagePricing), {}, QwenMediaModelInfo),
+  ...withModelInfo(videos(QwenVideoModels, "qwen", QwenVideoPricing), {}, QwenMediaModelInfo),
 ];

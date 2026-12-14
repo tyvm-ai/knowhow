@@ -596,6 +596,14 @@ for (const id of OpenAiExplicitCacheModels) {
 }
 
 // ─── Catalog ──────────────────────────────────────────────────────────────────
+
+/** Image inputs: gpt-image / chatgpt-image and dall-e-2 (one image) edit via /v1/images/edits; dall-e-3 only generates. */
+export const OpenAiImageModelInfo: Record<string, ModelInfo> = Object.fromEntries(
+  OpenAiAllImageModels.map((id) => [
+    id,
+    { mediaInputs: { textOnly: true, imageEdit: id !== OpenAiModels.DALL_E_3 } },
+  ])
+);
 // Metadata (deprecated, deprecationDate, limitedAvailability, replacedBy) is
 // read directly from the OpenAiTextPricing entries — no need for separate groups.
 
@@ -606,8 +614,8 @@ export const OPENAI_MODEL_CATALOG: ModelCatalogEntry[] = [
     OpenAiModelInfo
   ),
   ...embeddings(OpenAiEmbeddingModelsList,  "openai", OpenAiTextPricing),
-  ...images(OpenAiAllImageModels,           "openai", OpenAiTextPricing),
-  ...videos(OpenAiVideoModels,              "openai", OpenAiTextPricing),
+  ...withModelInfo(images(OpenAiAllImageModels, "openai", OpenAiTextPricing), {}, OpenAiImageModelInfo),
+  ...withModelInfo(videos(OpenAiVideoModels, "openai", OpenAiTextPricing), { mediaInputs: { textOnly: true } }),
   ...audios(OpenAiAllAudioModels,           "openai", OpenAiTextPricing),
   ...transactions(OpenAiSearchModels,       "openai", OpenAiTextPricing),
 ];
