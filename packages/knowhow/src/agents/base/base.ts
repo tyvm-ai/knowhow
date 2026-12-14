@@ -149,7 +149,7 @@ export abstract class BaseAgent implements IAgent {
   private status = "not_started";
   private lastHealthCheckTime: number = 0;
   protected provider = "openai";
-  protected modelName: string = Models.openai.GPT_4o;
+  protected modelName: string = Models.openai.GPT_6_Luna;
   protected client: null | GenericClient = null;
   protected modelPreferences: ModelPreference[] = [];
   protected currentModelPreferenceIndex = 0;

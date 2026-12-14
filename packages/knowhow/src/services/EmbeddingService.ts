@@ -279,7 +279,7 @@ export class EmbeddingService {
         console.log("Embedding", chunkId);
         const providerEmbeddings = await this.createEmbedding({
           input: textOfChunk,
-          model: model || EmbeddingModels.openai.EmbeddingAda2,
+          model: model || EmbeddingModels.openai.EmbeddingSmall3,
         });
 
         vector = providerEmbeddings.data[0].embedding;
@@ -322,7 +322,7 @@ export class EmbeddingService {
   async queryEmbedding<E>(
     query: string,
     embeddings: Embeddable<E>[],
-    model = EmbeddingModels.openai.EmbeddingAda2
+    model = EmbeddingModels.openai.EmbeddingSmall3
   ): Promise<EmbeddingBase<E>[]> {
     // Implementation of queryEmbedding method
     const providerEmbeddings = await this.createEmbedding({

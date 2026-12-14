@@ -300,7 +300,7 @@ export async function askGptVision(
   imageUrl: string,
   question: string,
   provider = "openai",
-  model = Models.openai.GPT_4o
+  model = Models.openai.GPT_6_Luna
 ) {
   const response = await Clients.createCompletion(provider, {
     model,

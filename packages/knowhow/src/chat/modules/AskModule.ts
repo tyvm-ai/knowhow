@@ -52,7 +52,7 @@ export class AskModule extends BaseChatModule {
     try {
       const { Clients } = services();
       const provider = context.currentProvider;
-      const model = context.currentModel || Models.openai.GPT_4o;
+      const model = context.currentModel || Models.openai.GPT_6_Luna;
 
       // Format the input with plugin context and chat history like original chat.ts
       const formattedPrompt = await this.chatService.formatChatInput(

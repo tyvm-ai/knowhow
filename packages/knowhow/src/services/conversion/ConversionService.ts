@@ -257,7 +257,7 @@ export class ConversionService {
       outputType: "text",
       async convert(input, ctx): Promise<ConvertResult> {
         const provider = (ctx.options?.provider as string) || "openai";
-        const model = (ctx.options?.model as string) || "gpt-4o";
+        const model = (ctx.options?.model as string) || "gpt-6-luna";
         const prompt =
           (ctx.options?.prompt as string) ||
           "Extract and transcribe all text from this image. If it is a document or scan, return the full text content verbatim. If there is no text, describe the image in detail.";

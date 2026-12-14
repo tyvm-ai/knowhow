@@ -78,7 +78,7 @@ export const defaultConfig = {
       chunkSize: 2000,
     },
   ],
-  embeddingModel: EmbeddingModels.openai.EmbeddingAda2,
+  embeddingModel: EmbeddingModels.openai.EmbeddingSmall3,
 
   agents: [
     {
@@ -278,7 +278,11 @@ export async function updateConfig(config: Config) {
     throw new Error("Invalid config object");
   }
 
-  await writeConfigFileSecure(".knowhow/knowhow.json", config);
+  await writeConfigFileSecure(".knowhow/knowhow.json", {
+    ...config,
+    sources: restoreSourceRefs(config.sources),
+    embedSources: restoreSourceRefs(config.embedSources),
+  });
 }
 
 async function copyTemplates(globalConfigDir: string) {
@@ -360,6 +364,32 @@ function isSourceRef(item: unknown): item is SourceRef {
   );
 }
 
+// Track expansions on the array so a shallow config copy keeps its refs.
+// Snapshot at load time: the external file may change before the next save.
+type Expansion = {
+  ref: SourceRef;
+  start: number;
+  count: number;
+  snapshot: string;
+};
+const expansions = new WeakMap<unknown[], Expansion[]>();
+
+function restoreSourceRefs(items: unknown[] | undefined) {
+  const refs = items && expansions.get(items);
+  if (!items || !refs) return items;
+
+  const result = items.slice();
+  // Work backwards to keep offsets stable, including consecutive empty refs.
+  for (let i = refs.length - 1; i >= 0; i--) {
+    const { ref, start, count, snapshot } = refs[i];
+    // Never discard edits to expanded entries or write into external files.
+    if (JSON.stringify(items.slice(start, start + count)) === snapshot) {
+      result.splice(start, count, ref);
+    }
+  }
+  return result;
+}
+
 /**
  * Resolves `{ from: "./path/to/file.json" }` entries in `sources` and
  * `embedSources` arrays. Each referenced file must contain a JSON array of
@@ -373,6 +403,7 @@ function resolveSourceRefs<T>(
   const resolved: T[] = [];
   for (const item of items) {
     if (isSourceRef(item)) {
+      const start = resolved.length;
       const refPath = path.resolve(".knowhow", item.from);
       try {
         const raw = fs.readFileSync(refPath, "utf8");
@@ -384,6 +415,13 @@ function resolveSourceRefs<T>(
         resolved.push(...(arr as T[]));
       } catch (e) {
         console.warn(`⚠️  Could not load ${label} ref "${item.from}": ${(e as Error).message}`);
+      } finally {
+        // Missing, invalid and empty files still need their original ref.
+        const refs = expansions.get(resolved) ?? [];
+        refs.push({
+          ref: item, start, count: resolved.length - start, snapshot: JSON.stringify(resolved.slice(start)),
+        });
+        expansions.set(resolved, refs);
       }
     } else {
       resolved.push(item as T);

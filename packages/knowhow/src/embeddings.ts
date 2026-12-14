@@ -25,6 +25,39 @@ import { Clients } from "./clients";
 
 export { cosineSimilarity };
 
+export function parseEmbeddingModel(model: string): {
+  provider?: string;
+  modelName: string;
+} {
+  const trimmed = model.trim();
+  const slashIndex = trimmed.indexOf("/");
+  if (slashIndex === -1) {
+    return { modelName: trimmed };
+  }
+  return {
+    provider: trimmed.slice(0, slashIndex).toLowerCase(),
+    modelName: trimmed.slice(slashIndex + 1),
+  };
+}
+
+export function embeddingModelsMatch(
+  localModel: string,
+  remoteModel: string
+): boolean {
+  const local = parseEmbeddingModel(localModel);
+  const remote = parseEmbeddingModel(remoteModel);
+
+  if (local.modelName !== remote.modelName) {
+    return false;
+  }
+
+  if (local.provider && remote.provider && local.provider !== remote.provider) {
+    return false;
+  }
+
+  return true;
+}
+
 export async function loadEmbedding(filePath: string) {
   if (await fileExists(filePath)) {
     try {
@@ -253,7 +286,7 @@ export async function embed(
       console.log("Embedding", chunkId);
       const providerEmbeddings = await Clients.createEmbedding("", {
         input: textOfChunk,
-        model: model || EmbeddingModels.openai.EmbeddingAda2,
+        model: model || EmbeddingModels.openai.EmbeddingSmall3,
       });
 
       vector = providerEmbeddings.data[0].embedding;
@@ -473,7 +506,7 @@ export function pruneMetadata(embeddings: Embeddable[], characterLimit = 5000) {
 export async function queryEmbedding<E>(
   query: string,
   embeddings: Embeddable<E>[],
-  model = EmbeddingModels.openai.EmbeddingAda2
+  model = EmbeddingModels.openai.EmbeddingSmall3
 ) {
   const providerEmbeddings = await Clients.createEmbedding("", {
     input: takeFirstNWords(query, 5000).slice(0, 16000),

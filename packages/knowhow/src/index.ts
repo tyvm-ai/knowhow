@@ -29,6 +29,7 @@ import {
   saveEmbedding,
   embedSource,
   getConfiguredEmbeddingMap,
+  embeddingModelsMatch,
 } from "./embeddings";
 
 import { convertToText } from "./conversion";
@@ -90,7 +91,7 @@ export async function embed() {
   const ignorePattern = await getIgnorePattern();
 
   const defaultModel =
-    config.embeddingModel || EmbeddingModels.openai.EmbeddingAda2;
+    config.embeddingModel || EmbeddingModels.openai.EmbeddingSmall3;
 
   if (!config.embedSources) {
     return;
@@ -168,9 +169,9 @@ export async function upload() {
       }
       try {
         const remoteEmbedding = await knowhowApiClient.getOrgEmbedding(source.remoteId);
-        const localModel = config.embeddingModel || EmbeddingModels.openai.EmbeddingAda2;
+        const localModel = config.embeddingModel || EmbeddingModels.openai.EmbeddingSmall3;
         const remoteModel = remoteEmbedding?.modelName;
-        if (remoteModel && remoteModel !== localModel) {
+        if (remoteModel && !embeddingModelsMatch(localModel, remoteModel)) {
           console.warn(
             `⚠️  WARNING: Embedding model mismatch for "${remoteEmbedding.name}" (remoteId: ${source.remoteId}).\n` +
             `   Local config.embeddingModel:  ${localModel}\n` +

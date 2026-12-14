@@ -6,7 +6,7 @@ export async function visionTool(
   imageUrl: string,
   question: string,
   provider = "openai",
-  model = Models.openai.GPT_4o
+  model = Models.openai.GPT_6_Luna
 ) {
   const toolService =
     this instanceof ToolsService ? (this as ToolsService) : services().Tools;

@@ -520,7 +520,7 @@ export class MediaProcessorService {
     });
     const image = `data:image/jpeg;base64,${base64}`;
     return this.clients.createCompletion("openai", {
-      model: Models.openai.GPT_4o,
+      model: Models.openai.GPT_6_Luna,
       max_tokens: 2500,
       timeout: 20000,
       messages: [
