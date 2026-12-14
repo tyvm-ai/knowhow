@@ -39,6 +39,7 @@ import type ivm from "isolated-vm";
 import type { Artifact, QuotaUsage } from "./types";
 import { WORKER_HELPERS_JS } from "./workerHelpers";
 import { PHONE_HELPERS_JS } from "./phoneHelpers";
+import { installToolGlobals } from "./toolGlobals";
 
 let _ivmRuntime: typeof ivm | null = null;
 function getIvm(): typeof ivm {
@@ -342,31 +343,9 @@ async function setupIsolatedContext(
     };
   `);
 
-  // Shorthand tool globals (same pattern as SandboxContext)
-  const reserved = new Set([
-    "callTool", "llm", "decide", "noul", "choice", "score", "agent", "sleep", "createArtifact",
-    "getQuotaUsage", "console", "globalThis", "executeScript",
-    "scriptArgs", "scriptState", "runInfo", "setState", "checkpoint", "emit", "waitForMessage", "onMessage", "offMessage", "isCancelled", "untilCancelled", "workers", "remoteAgent", "phone",
-  ]);
-  const safeToolNames = availableTools.filter(
-    (n) =>
-      typeof n === "string" &&
-      /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n) &&
-      !reserved.has(n)
-  );
-  if (safeToolNames.length) {
-    await globalRef.set(
-      "__tool_names",
-      new ivm.ExternalCopy(safeToolNames).copyInto()
-    );
-    await vmContext.eval(`
-      for (const __name of globalThis.__tool_names) {
-        if (typeof globalThis[__name] === "undefined") {
-          globalThis[__name] = ((__n) => (params) => callTool(__n, params || {}))(__name);
-        }
-      }
-    `);
-  }
+  // Shorthand tool globals + `tools[name]` map (shared with ScriptExecutor)
+  const installed = await installToolGlobals(vmContext, ivm, availableTools);
+  send({ type: "event", event: { type: "tool_globals_registered", data: installed.event } });
 
   // workers.* / remoteAgent() convenience helpers (built on callTool)
   await vmContext.eval(WORKER_HELPERS_JS);

@@ -10,6 +10,7 @@ import { promises as fs } from "fs";
 import * as path from "path";
 import { ToolsService } from "@tyvm/knowhow/ts_build/src/services/Tools";
 import { services } from "@tyvm/knowhow/ts_build/src/services";
+import { isToolsService } from "./toolsServiceGuard";
 import { getScriptRunService, ScriptRunRecord, ScriptRunStatus } from "./ScriptRunService";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -19,7 +20,7 @@ function getContext(toolService: ToolsService | void) {
   // enabled for that agent, which may not exist in the process-wide singleton.
   // Falling back to the singleton is only appropriate for unbound/direct calls.
   const sessionTools = services().Tools as ToolsService;
-  const boundTools = toolService instanceof ToolsService ? toolService : undefined;
+  const boundTools = isToolsService(toolService) ? toolService : undefined;
   const Tools = boundTools?.getToolNames?.().length ? boundTools : sessionTools;
   if (!Tools) throw new Error("Tools not available in tool context");
   const ctx = Tools.getContext();

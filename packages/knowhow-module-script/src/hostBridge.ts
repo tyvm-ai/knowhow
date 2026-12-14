@@ -12,6 +12,7 @@ import type { ChildProcess } from "child_process";
 import type { ToolsService } from "@tyvm/knowhow/ts_build/src/services/Tools";
 import type { AIClient } from "@tyvm/knowhow/ts_build/src/clients";
 import type { ScriptPolicyEnforcer } from "./ScriptPolicy";
+import { throwIfToolError } from "./toolGlobals";
 
 export interface HostBridgeOptions {
   toolsService: ToolsService;
@@ -78,6 +79,7 @@ export async function callToolUnwrapped(
     toolsService.getFunctionNames(),
     taskId ? ({ taskId } as any) : undefined
   );
+  throwIfToolError(raw, name);
   return unwrap(raw);
 }
 
@@ -98,6 +100,14 @@ export function createHostBridge(opts: HostBridgeOptions) {
   async function answer(msg: any): Promise<unknown> {
     switch (msg.type) {
       case "tool_call": {
+        // Same gates as SandboxContext.callTool so in-process and worker runs
+        // enforce identical policy (allow/deny lists, maxToolCalls, no nesting).
+        if (opts.policyEnforcer && !opts.policyEnforcer.checkToolCall(msg.toolName)) {
+          throw new Error(`Tool call '${msg.toolName}' blocked by policy`);
+        }
+        if (msg.toolName === "executeScript") {
+          throw new Error("Nested script execution is not allowed in sandbox");
+        }
         opts.policyEnforcer?.recordToolCall();
         opts.onToolStart?.(msg.toolName, msg.params);
         try {

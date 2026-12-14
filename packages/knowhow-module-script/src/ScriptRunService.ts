@@ -76,7 +76,8 @@ export class ScriptRunService {
 
   private defaultPolicy: SecurityPolicy = {
     allowlistedTools: [],
-    denylistedTools: ["executeScript", "execCommand", "writeFileChunk", "patchFile"],
+    // Only nested script execution is denied by default; every other tool is callable.
+    denylistedTools: ["executeScript"],
     maxScriptLength: 50000,
     allowNetworkAccess: false,
     allowFileSystemAccess: false,

@@ -86,6 +86,7 @@ import { AIClient } from "@tyvm/knowhow/ts_build/src/clients";
 import { SandboxContext } from "./SandboxContext";
 import { WORKER_HELPERS_JS } from "./workerHelpers";
 import { PHONE_HELPERS_JS } from "./phoneHelpers";
+import { installToolGlobals, throwIfToolError } from "./toolGlobals";
 import { ScriptTracer } from "./ScriptTracer";
 import { fork } from "child_process";
 import { createHostBridge } from "./hostBridge";
@@ -108,11 +109,11 @@ export class ScriptExecutor {
 
   private defaultPolicy: SecurityPolicy = {
     allowlistedTools: [], // Empty means all tools allowed
+    // Only nested script execution is denied by default so every other tool is
+    // callable (directly or via callTool). Callers can still pass an explicit
+    // `policy.denylistedTools` / `allowlistedTools` to restrict a run.
     denylistedTools: [
       "executeScript", // Circular script execution
-      "execCommand", // Dangerous system commands
-      "writeFileChunk", // File system write access
-      "patchFile", // File system modification
     ],
     maxScriptLength: 50000, // 50KB
     allowNetworkAccess: false,
@@ -385,6 +386,7 @@ export class ScriptExecutor {
     await exposeAsync("callTool", async (tool, params) => {
       try {
         const result = await sandboxContext.callTool(tool as string, params);
+        throwIfToolError(result, tool as string);
         const { functionResp } = result;
         return functionResp !== undefined ? functionResp : null;
       } catch (err) {
@@ -416,56 +418,18 @@ export class ScriptExecutor {
     );
     await exposeSync("getQuotaUsage", () => sandboxContext.getQuotaUsage());
 
-    // Generic function resolver: for every available tool that isn't already a
-    // reserved global, expose a top-level function of the same name that routes
-    // to callTool(<name>, params). This lets scripts write `textSearch({...})`
-    // instead of `callTool('textSearch', {...})`. Reserved globals (callTool,
-    // llm, agent, sleep, console, etc.) are never shadowed.
-    const reserved = new Set([
-      "callTool",
-      "llm",
-      "decide",
-      "noul",
-      "choice",
-      "score",
-      "agent",
-      "sleep",
-      "createArtifact",
-      "getQuotaUsage",
-      "console",
-      "globalThis",
-      "executeScript",
-      "workers",
-      "remoteAgent",
-      "phone",
-    ]);
+    // Generic function resolver: every registered tool (including ones hidden
+    // from the LLM prompt) becomes a top-level function and a `tools[name]`
+    // entry, both routed through callTool. See toolGlobals.ts for the shared
+    // reserved-name / collision rules (also used by script-worker).
     let toolNames: string[] = [];
     try {
-      toolNames = sandboxContext
-        .listToolNames()
-        .filter(
-          (n) =>
-            typeof n === "string" &&
-            /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n) &&
-            !reserved.has(n)
-        );
+      toolNames = sandboxContext.listToolNames();
     } catch {
       toolNames = [];
     }
-    if (toolNames.length) {
-      await globalRef.set(
-        "__tool_names",
-        new ivm.ExternalCopy(toolNames).copyInto()
-      );
-      await vmContext.eval(`
-        for (const __name of globalThis.__tool_names) {
-          if (typeof globalThis[__name] === "undefined") {
-            globalThis[__name] = ((__n) => (params) => callTool(__n, params || {}))(__name);
-          }
-        }
-      `);
-      tracer.emitEvent("tool_globals_registered", { count: toolNames.length });
-    }
+    const installed = await installToolGlobals(vmContext, ivm, toolNames);
+    tracer.emitEvent("tool_globals_registered", installed.event);
 
     // workers.* / remoteAgent() convenience helpers (built on callTool)
     await vmContext.eval(WORKER_HELPERS_JS);

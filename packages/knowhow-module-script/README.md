@@ -345,7 +345,7 @@ rather than throwing; tool `{ error }` results from the other helpers throw).
 
 The same tools are also callable via `callTool('forkCloudWorker', {...})` or as top-level
 functions (`forkCloudWorker({...})`). No allowlist change is required (the default policy only
-denies `executeScript`, `execCommand`, `writeFileChunk`, `patchFile`).
+denies `executeScript`).
 See `scripts/demos/remote-worker-demo.script.js` in knowhow-web for a full example.
 
 ## Return Value
@@ -365,7 +365,13 @@ return { success: true };  // SyntaxError: Unexpected token 'return'
 ## Policy & Quotas
 
 By default scripts:
-- Cannot call `executeScript`, `execCommand`, `writeFileChunk`, `patchFile`
+- Cannot call `executeScript` (nested scripts). Every other tool, including `execCommand`,
+  `writeFileChunk` and `patchFile`, is callable. Restrict a run with an explicit
+  `policy.denylistedTools` / `policy.allowlistedTools`.
+- Every registered tool (even prompt-hidden ones) is a top-level function AND `tools["name"]`;
+  use `tools[...]` for names that aren't JS identifiers (MCP `server.tool`) or that collide with
+  a reserved global/builtin. The `tool_globals_registered` trace event lists skipped names.
+- A failing tool throws instead of returning `null`.
 - Have no wall-clock deadline
 - Have no tool-call, token, or cost limit
 - No network access (use `--allow-network` to enable)

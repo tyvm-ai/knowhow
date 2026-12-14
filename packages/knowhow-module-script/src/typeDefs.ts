@@ -111,6 +111,7 @@ const RESERVED_GLOBALS = new Set([
   "workers",
   "phone",
   "remoteAgent",
+  "tools",
 ]);
 
 /**
@@ -197,6 +198,13 @@ export function generateScriptTypeDefs(tools: Tool[]): string {
   lines.push("/** Call any tool by name with arbitrary arguments. */");
   lines.push(
     "declare function callTool(toolName: string, args?: Record<string, any>): Promise<any>;"
+  );
+  lines.push("");
+  lines.push(
+    "/** Every registered tool by exact name (also names that are not valid identifiers, e.g. MCP `server.tool`). */"
+  );
+  lines.push(
+    "declare const tools: Readonly<Record<string, (args?: Record<string, any>) => Promise<any>>>;"
   );
   lines.push("");
 

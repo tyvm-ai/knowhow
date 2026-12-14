@@ -1,5 +1,5 @@
 import { ToolsService } from "@tyvm/knowhow/ts_build/src/services/Tools";
-import { services } from "@tyvm/knowhow/ts_build/src/services";
+import { resolveToolsService } from "./toolsServiceGuard";
 import { ScriptExecutor } from "./ScriptExecutor";
 
 export async function executeScript(
@@ -26,9 +26,7 @@ export async function executeScript(
 ) {
   try {
     // Get context from bound ToolsService
-    const toolService = (
-      this instanceof ToolsService ? this : services().Tools
-    ) as ToolsService;
+    const toolService = resolveToolsService(this);
     const toolContext = toolService.getContext();
     const { Clients, Tools } = toolContext;
 
