@@ -146,10 +146,11 @@ export function warnUnpinnedMcpPackages(
   }
   if (warned.has(label)) return [];
   warned.add(label);
+  const pin = label === "~/.knowhow/knowhow.json" ? "knowhow mcp pin --global" : "knowhow mcp pin";
   console.warn(
-    `⚠️  ${label}: MCP server(s) run an unpinned package via npx/bunx (executes the newest published release on every start): ` +
+    `⚠️  ${label}: Unpinned MCP packages may run new code on startup: ` +
       unpinned.map((u) => `${u.name} (${u.spec})`).join(", ") +
-      `. Pin an exact version (e.g. "${PLAYWRIGHT_MCP_PACKAGE}@${PLAYWRIGHT_MCP_VERSION}") and consider "autoConnect": false. ` +
+      `.\n  Review and pin only these packages: ${pin}\n  Consider "autoConnect": false. ` +
       `Silence with KNOWHOW_SUPPRESS_MCP_PIN_WARNING=1.`
   );
   return unpinned.map((u) => u.name);

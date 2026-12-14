@@ -71,6 +71,10 @@ describe("CLI-2 unpinned warning", () => {
     expect(warnUnpinnedMcpPackages(mcps, "cfg")).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toMatch(/a \(foo-mcp@latest\)/);
+    expect(warn.mock.calls[0][0]).toContain("knowhow mcp pin\n");
+    expect(warn.mock.calls[0][0]).not.toContain("@playwright");
+    warnUnpinnedMcpPackages(mcps, "~/.knowhow/knowhow.json");
+    expect(warn.mock.calls[1][0]).toContain("knowhow mcp pin --global");
     expect(warn.mock.calls[0][0]).not.toMatch(/good/);
   });
   it("can be suppressed by env", () => {

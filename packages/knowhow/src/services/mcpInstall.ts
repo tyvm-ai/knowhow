@@ -225,7 +225,7 @@ export interface UpdatePlanItem {
  */
 export function planUpdates(
   mcps: McpConfig[],
-  opts: { name?: string; to?: string } = {},
+  opts: { name?: string; to?: string; pinOnly?: boolean } = {},
   registry: NpmRegistry = npmRegistry
 ): UpdatePlanItem[] {
   const items: UpdatePlanItem[] = [];
@@ -245,9 +245,9 @@ export function planUpdates(
     }
     const { name: pkg, version } = splitPackageSpec(spec);
     const from = isExactVersion(version) ? version : "unpinned";
+    if (opts.pinOnly && from !== "unpinned") continue;
     try {
-      // `--to` is only meaningful with a single named server.
-      const resolved = registry.resolve(pkg, opts.to);
+      const resolved = registry.resolve(pkg, opts.pinOnly ? version || undefined : opts.to);
       const entry: McpConfig = JSON.parse(JSON.stringify(mcp));
       replaceRunnerPackageSpec(entry, pinnedSpec(resolved));
       if (resolved.integrity) entry.integrity = resolved.integrity;

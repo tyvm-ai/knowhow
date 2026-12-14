@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { getConfig, updateConfig } from "../config";
+import { getConfig, getGlobalConfig, updateConfig, updateGlobalConfig } from "../config";
 import { McpConfig } from "../types";
 import * as fs from "fs";
 import { KnowhowSimpleClient, KNOWHOW_API_URL } from "../services/KnowhowClient";
@@ -507,6 +507,14 @@ export function addMcpCommands(program: Command): void {
       await installLocalMcp(pkg, opts);
     });
 
+  mcp
+    .command("pin [name]")
+    .description("Resolve floating npm tags/ranges to exact versions, leaving existing pins alone. Use mcp update to upgrade pins.")
+    .option("--global", "Edit ~/.knowhow/knowhow.json instead of project config")
+    .option("-y, --yes", "Apply without asking for confirmation")
+    .option("--dry-run", "Show planned pins without writing")
+    .action((name, opts) => updateLocalMcps(name, { ...opts, pinOnly: true }));
+
   // ── mcp update ─────────────────────────────────────────────────────────────
   mcp
     .command("update [name]")
@@ -733,7 +741,7 @@ async function installLocalMcp(pkg: string, opts: any) {
 }
 
 async function updateLocalMcps(name: string | undefined, opts: any) {
-  const config = await getConfig();
+  const config = opts.global ? await getGlobalConfig() : await getConfig();
   const mcps: McpConfig[] = config.mcps || [];
   if (opts.to && !name) {
     console.error("✗ --to needs a server name: knowhow mcp update <name> --to <version>");
@@ -741,13 +749,13 @@ async function updateLocalMcps(name: string | undefined, opts: any) {
   }
   let items;
   try {
-    items = planUpdates(mcps, { name, to: opts.to });
+    items = planUpdates(mcps, { name, to: opts.to, pinOnly: opts.pinOnly });
   } catch (e) {
     console.error(`✗ ${e instanceof Error ? e.message : e}`);
     process.exit(1);
   }
   if (items.length === 0) {
-    console.log("No npx-launched MCP servers found in local config.");
+    console.log(opts.pinOnly ? "No unpinned MCP packages found." : "No npx-launched MCP servers found in local config.");
     return;
   }
   for (const i of items) {
@@ -770,7 +778,8 @@ async function updateLocalMcps(name: string | undefined, opts: any) {
   }
   const changed = applyUpdates(mcps, items);
   config.mcps = mcps;
-  await updateConfig(config);
+  if (opts.global) await updateGlobalConfig(config);
+  else await updateConfig(config);
   console.log(`✓ Updated ${changed.length} MCP server(s): ${changed.join(", ")}`);
 }
 

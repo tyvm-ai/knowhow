@@ -192,6 +192,16 @@ describe("planUpdates / applyUpdates (mcp update)", () => {
     { name: "local-bin", command: "/usr/local/bin/server", args: [] },
   ];
 
+  it("pins floating specs within their ranges without querying existing pins", () => {
+    const mcps = base();
+    mcps.push({ name: "range", command: "bunx", args: ["@scope/mcp@^1"] });
+    const registry = fakeRegistry();
+    const plan = planUpdates(mcps, { pinOnly: true }, registry);
+    expect(registry.calls).toEqual(["other@latest", "@scope/mcp@^1"]);
+    expect(applyUpdates(mcps, plan)).toEqual(["unpinned", "range"]);
+    expect(mcps[5].args).toEqual(["@scope/mcp@1.4.2"]);
+  });
+
   it("classifies update / pin / current and ignores non-npx entries", () => {
     const items = planUpdates(base(), {}, fakeRegistry());
     expect(items.map((i) => [i.name, i.status])).toEqual([
