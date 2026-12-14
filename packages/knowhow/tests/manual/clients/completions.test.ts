@@ -18,6 +18,8 @@ import { AnthropicTextModels, AnthropicLimitedAvailabilityModels } from "../../.
 import { GoogleTextModels } from "../../../src/clients/pricing/google";
 import { XaiTextModels, XaiDeprecatedTextModels } from "../../../src/clients/pricing/xai";
 import { FireworksTextPricing } from "../../../src/clients/pricing/fireworks";
+import { QwenActiveTextModels } from "../../../src/clients/pricing/qwen";
+import { MetaTextPricing } from "../../../src/clients/pricing/meta";
 
 const OUTPUT_FILE = path.join(__dirname, "completions.json");
 const PROMPT = "Say hello in 5 words.";
@@ -78,6 +80,17 @@ const TEST_MODELS: ModelEntry[] = [
 
   // Fireworks — all active catalog models
   ...fireworksEntries(),
+
+  // Qwen Cloud (Alibaba Model Studio) — active text models
+  ...QwenActiveTextModels.map((model) => ({ provider: "qwen", model, envKey: "QWEN_CLOUD_API_KEY" })),
+
+  // Meta Model API — all Muse text models
+  ...Object.keys(MetaTextPricing).map((model) => ({
+    provider: "meta",
+    model,
+    envKey: "META_API_KEY",
+    reasoningEffort: "low" as const,
+  })),
 ];
 
 // ─── Persistence helpers ──────────────────────────────────────────────────────
@@ -125,8 +138,15 @@ describe("Text Completions – multi-provider model verification", () => {
   let client: AIClient;
   let results: CompletionsJSON;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     client = new AIClient();
+    // Default provider registration is fire-and-forget in the constructor;
+    // await the providers registered asynchronously so tests don't race it.
+    await client.registerModelProviders([
+      { provider: "fireworks", envKey: "FIREWORKS_API_KEY" },
+      { provider: "meta", envKey: "META_API_KEY" },
+      { provider: "qwen", envKey: "QWEN_CLOUD_API_KEY" },
+    ]);
     results = loadResults();
   });
 

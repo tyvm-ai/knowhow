@@ -33,6 +33,13 @@ export {
   JevDecisionPricing, JEV_MODEL_CATALOG,
 } from "./jev";
 
+export {
+  QwenModels,
+  QwenTextPricing, QwenImagePricing, QwenVideoPricing, QWEN_MODEL_CATALOG,
+  QwenVideoResolutionPricing, QwenVideoInputResolutionPricing, QwenVideoDurationLimits,
+  QwenTextModels, QwenActiveTextModels, QwenImageModels, QwenVideoModels,
+} from "./qwen";
+
 // ─── Other provider pricing ───────────────────────────────────────────────────
 export { GroqTextPricing } from "./groq";
 export { DeepSeekTextPricing } from "./deepseek";

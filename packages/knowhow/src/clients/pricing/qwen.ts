@@ -1,80 +1,184 @@
 /**
- * QWEN Cloud pricing (USD per 1M tokens)
- * Source: https://home.qwencloud.com/data/api.json?product=AliyunDeliveryService&action=ListModelSeries
- * International DashScope endpoint: https://dashscope-intl.aliyuncs.com/compatible-mode/v1
- * Last updated: 2026-08-03
+ * Qwen Cloud (Alibaba Cloud Model Studio / DashScope) model IDs, pricing, and catalog.
+ * International (Singapore) endpoint: https://dashscope-intl.aliyuncs.com
+ *  - Text: OpenAI-compatible  /compatible-mode/v1
+ *  - Video: native async      /api/v1/services/aigc/video-generation/video-synthesis
+ * Source: https://www.alibabacloud.com/help/en/model-studio/model-pricing (International deployment)
+ * Last updated: 2026-12-14
  *
  * Notes:
- * - Several Qwen models use tiered pricing based on input context length.
- *   We use the standard tier (≤256k) as the base price here.
- * - DeepSeek and GLM models are also available via QwenCloud's DashScope endpoint.
- * - Video/image/audio generation models have per-second/per-image pricing (not per-token)
- *   and are NOT included in QwenTextPricing.
+ * - Text prices are USD per 1M tokens (standard tier). Tiered models use the lowest tier.
+ * - `cached_input` is the implicit context-cache hit price (~10% of input when not published).
+ * - Video prices are USD per second of output video. `video_generation` is the price at the
+ *   API default resolution (1080P); per-resolution prices are in QwenVideoResolutionPricing.
+ * - Image prices are USD per output image (1K).
  */
+import { completions, images, videos, ModelCatalogEntry, ModelPricing } from "./types";
 
-export const QwenTextPricing: Record<string, { input: number; output: number; cached_input?: number }> = {
+// ─── Model IDs ────────────────────────────────────────────────────────────────
 
-  // ---------------------------------------------------------------------------
-  // Qwen3.8 series (newest flagship, released 2026-08)
-  // ---------------------------------------------------------------------------
-  // qwen3.8-max: $2/$6, implicit cache: $0.25, explicit cache creation: $2.5, explicit cache read: $0.17
-  "qwen3.8-max": { input: 2.00, output: 6.00, cached_input: 0.25 },
+export const QwenModels = {
+  // Text (latest flagships)
+  Qwen4Max: "qwen4-max",
+  Qwen4_35B_A3B: "qwen4-35b-a3b",
+  Qwen3_8Max: "qwen3.8-max",
+  Qwen3_8Max0902: "qwen3.8-max-0902",
+  Qwen3_8Flash: "qwen3.8-flash",
+  Qwen3_8_27B: "qwen3.8-27b",
+  Glm5_4: "glm-5.4",
+  Glm5_3Prime: "glm-5.3-prime",
+  DeepSeekV4_1Flash: "deepseek-v4.1-flash",
+  KimiK3: "kimi-k3",
+  // Image
+  QwenImage3Pro: "qwen-image-3.0-pro",
+  QwenImage3: "qwen-image-3.0",
+  Wan2_7ImagePro: "wan2.7-image-pro",
+  Wan2_7Image: "wan2.7-image",
+  // Video (HappyWan = Wan 3 generation)
+  HappyWan: "happywan",
+  HappyWanPrime: "happywan-prime",
+  HappyHorse1_1_T2V: "happyhorse-1.1-t2v",
+  HappyHorse1_1_I2V: "happyhorse-1.1-i2v",
+  HappyHorse1_1_R2V: "happyhorse-1.1-r2v",
+  Wan3Video: "wan3.0-video",
+  Wan3VideoPrime: "wan3.0-video-prime",
+} as const;
 
-  // ---------------------------------------------------------------------------
-  // Qwen3.7 series
-  // ---------------------------------------------------------------------------
-  // qwen3.7-plus: tiered — ≤256k: $0.4/$1.6, 256k-1M: $1.2/$4.8
-  // implicit cache: $0.08 (≤256k), explicit cache creation: $0.5, explicit cache read: $0.04
-  "qwen3.7-plus": { input: 0.40, output: 1.60, cached_input: 0.08 },
-  "qwen3.7-plus-2026-05-26": { input: 0.40, output: 1.60, cached_input: 0.08 },
+// ─── Text pricing (USD / 1M tokens) ──────────────────────────────────────────
 
-  // qwen3.7-flash: tiered — ≤32k: $0.03/$0.13, 32k-256k: $0.10/$0.40, 256k-1M: $0.20/$0.80
-  "qwen3.7-flash": { input: 0.03, output: 0.13, cached_input: 0.006 },
-  "qwen3.7-flash-2026-07-15": { input: 0.03, output: 0.13, cached_input: 0.006 },
+/** GLM on Model Studio only accepts these reasoning_effort values (verified live). */
+const GLM_REASONING_LEVELS = ["low", "high", "max"];
 
-  // qwen3.7-max: $2.50/$7.50, cache: $0.50
-  "qwen3.7-max": { input: 2.50, output: 7.50, cached_input: 0.50 },
-  "qwen3.7-max-2026-06-08": { input: 2.50, output: 7.50, cached_input: 0.50 },
-  "qwen3.7-max-2026-05-20": { input: 2.50, output: 7.50 },
+export const QwenTextPricing: Record<string, ModelPricing> = {
+  // Qwen4 (newest generation)
+  "qwen4-max": { input: 1.5, output: 4.5, cached_input: 0.15 },
+  "qwen4-35b-a3b": { input: 0.06, output: 0.36, cached_input: 0.006 },
 
-  // ---------------------------------------------------------------------------
-  // Qwen3.6 series
-  // ---------------------------------------------------------------------------
-  // qwen3.6-flash: tiered — ≤256k: $0.25/$1.50, 256k-1M: $1.00/$4.00
-  "qwen3.6-flash": { input: 0.25, output: 1.50, cached_input: 0.025 },
-  "qwen3.6-flash-2026-04-16": { input: 0.25, output: 1.50 },
-  // qwen3.6-plus: tiered — ≤256k: $0.50/$3.00, 256k-1M: $2.00/$6.00
-  "qwen3.6-plus": { input: 0.50, output: 3.00, cached_input: 0.05 },
-  "qwen3.6-plus-2026-04-02": { input: 0.50, output: 3.00 },
+  // Qwen3.8
+  "qwen3.8-max": { input: 2.0, output: 6.0, cached_input: 0.25, replacedBy: "qwen4-max" },
+  "qwen3.8-max-0902": { input: 2.0, output: 6.0, cached_input: 0.25, replacedBy: "qwen4-max" },
+  "qwen3.8-flash": { input: 0.15, output: 0.47, cached_input: 0.015 },
+  "qwen3.8-27b": { input: 0.5, output: 3.0, cached_input: 0.05 },
 
-  // ---------------------------------------------------------------------------
-  // Legacy alias models (qwen-turbo, qwen-plus, qwen-max, qwen-long)
-  // These are rolling aliases that point to the latest generation.
-  // ---------------------------------------------------------------------------
-  "qwen-turbo": { input: 0.05, output: 0.20, cached_input: 0.005 },
-  "qwen-turbo-latest": { input: 0.05, output: 0.20, cached_input: 0.005 },
-  "qwen-plus": { input: 0.40, output: 1.20, cached_input: 0.04 },
-  "qwen-plus-latest": { input: 0.40, output: 1.20, cached_input: 0.04 },
+  // Qwen3.7 (superseded)
+  "qwen3.7-plus": { input: 0.4, output: 1.6, cached_input: 0.08, replacedBy: "qwen3.8-flash" },
+  "qwen3.7-plus-2026-05-26": { input: 0.4, output: 1.6, cached_input: 0.08, replacedBy: "qwen3.8-flash" },
+  "qwen3.7-flash": { input: 0.03, output: 0.13, cached_input: 0.006, replacedBy: "qwen3.8-flash" },
+  "qwen3.7-flash-2026-07-15": { input: 0.03, output: 0.13, cached_input: 0.006, replacedBy: "qwen3.8-flash" },
+  "qwen3.7-max": { input: 2.5, output: 7.5, cached_input: 0.5, replacedBy: "qwen4-max" },
+  "qwen3.7-max-2026-06-08": { input: 2.5, output: 7.5, cached_input: 0.5, replacedBy: "qwen4-max" },
+  "qwen3.7-max-2026-05-20": { input: 2.5, output: 7.5, replacedBy: "qwen4-max" },
+
+  // Qwen3.6 (superseded)
+  "qwen3.6-flash": { input: 0.25, output: 1.5, cached_input: 0.025, replacedBy: "qwen3.8-flash" },
+  "qwen3.6-flash-2026-04-16": { input: 0.25, output: 1.5, replacedBy: "qwen3.8-flash" },
+  "qwen3.6-plus": { input: 0.5, output: 3.0, cached_input: 0.05, replacedBy: "qwen3.8-flash" },
+  "qwen3.6-plus-2026-04-02": { input: 0.5, output: 3.0, replacedBy: "qwen3.8-flash" },
+
+  // Rolling aliases (deprecated = no longer listed by the international endpoint)
+  "qwen-turbo": { input: 0.05, output: 0.2, cached_input: 0.005, deprecated: true, replacedBy: "qwen3.8-flash" },
+  "qwen-turbo-latest": { input: 0.05, output: 0.2, cached_input: 0.005, deprecated: true, replacedBy: "qwen3.8-flash" },
+  "qwen-plus": { input: 0.4, output: 1.2, cached_input: 0.04 },
+  "qwen-plus-latest": { input: 0.4, output: 1.2, cached_input: 0.04, replacedBy: "qwen3.8-flash" },
   "qwen-max": { input: 0.861, output: 3.44, cached_input: 0.086 },
-  "qwen-max-latest": { input: 0.861, output: 3.44, cached_input: 0.086 },
-  // qwen-long: extended context up to 10M tokens
-  "qwen-long": { input: 0.05, output: 0.20, cached_input: 0.005 },
+  "qwen-max-latest": { input: 0.861, output: 3.44, cached_input: 0.086, deprecated: true, replacedBy: "qwen4-max" },
+  "qwen-long": { input: 0.05, output: 0.2, cached_input: 0.005, deprecated: true, replacedBy: "qwen3.8-flash" },
 
-  // ---------------------------------------------------------------------------
-  // DeepSeek models (available via QwenCloud/DashScope endpoint)
-  // ---------------------------------------------------------------------------
-  // DeepSeek-V4-Flash: lightweight MoE, 284B params, 13B activated, 1M context
-  "deepseek-v4-flash": { input: 0.20, output: 0.40, cached_input: 0.04 },
-  "deepseek-v4-flash-0731": { input: 0.20, output: 0.40, cached_input: 0.04 },
-  // DeepSeek-V4-Pro: flagship MoE, 1.6T params, 49B activated, 1M context
-  "deepseek-v4-pro": { input: 2.40, output: 4.80, cached_input: 0.20 },
-  // DeepSeek-V3.2: sparse attention, 128k context
-  // explicit cache creation: $0.713, explicit cache read: $0.057
-  "deepseek-v3.2": { input: 0.57, output: 1.71, cached_input: 0.114 },
+  // DeepSeek (hosted by Model Studio). v4.1-flash peak price (off-peak: $0.15 / $0.60).
+  "deepseek-v4.1-flash": { input: 0.3, output: 1.2, cached_input: 0.03 },
+  // 404s on the international endpoint as of the manual suite run
+  "deepseek-v4-flash": { input: 0.2, output: 0.4, cached_input: 0.04, deprecated: true, replacedBy: "deepseek-v4.1-flash" },
+  "deepseek-v4-flash-0731": { input: 0.2, output: 0.4, cached_input: 0.04, replacedBy: "deepseek-v4.1-flash" },
+  "deepseek-v4-pro": { input: 2.4, output: 4.8, cached_input: 0.2 },
+  "deepseek-v3.2": { input: 0.57, output: 1.71, cached_input: 0.114, deprecated: true, replacedBy: "deepseek-v4.1-flash" },
 
-  // ---------------------------------------------------------------------------
-  // GLM models (Zhipu AI, available via QwenCloud/DashScope endpoint)
-  // ---------------------------------------------------------------------------
-  // GLM-5.2-Fast-Preview: 1M context, high-speed inference
-  "glm-5.2-fast-preview": { input: 2.80, output: 8.80, cached_input: 0.56 },
+  // GLM (Zhipu AI, hosted by Model Studio)
+  "glm-5.4": { input: 1.4, output: 4.4, cached_input: 0.14, reasoningLevels: GLM_REASONING_LEVELS },
+  "glm-5.3-prime": { input: 2.8, output: 8.8, cached_input: 0.28, reasoningLevels: GLM_REASONING_LEVELS },
+  "glm-5.3": { input: 1.4, output: 4.4, cached_input: 0.14, replacedBy: "glm-5.4", reasoningLevels: GLM_REASONING_LEVELS },
+  "glm-5.2": { input: 1.4, output: 4.4, cached_input: 0.14, replacedBy: "glm-5.4", reasoningLevels: GLM_REASONING_LEVELS },
+  "glm-5.2-fast-preview": { input: 2.8, output: 8.8, cached_input: 0.56, replacedBy: "glm-5.3-prime", reasoningLevels: GLM_REASONING_LEVELS },
+
+  // Kimi (Moonshot, hosted by Model Studio)
+  "kimi-k3": { input: 3.0, output: 15.0, cached_input: 0.3 },
 };
+
+// ─── Image pricing (USD / output image) ──────────────────────────────────────
+
+export const QwenImagePricing: Record<string, ModelPricing> = {
+  "qwen-image-3.0-pro": { image_generation: 0.04 },
+  "qwen-image-3.0": { image_generation: 0.03 },
+  "wan2.7-image-pro": { image_generation: 0.075 },
+  "wan2.7-image": { image_generation: 0.03 },
+};
+
+// ─── Video pricing (USD / second of video) ───────────────────────────────────
+
+export type QwenVideoResolution = "480P" | "720P" | "1080P";
+
+/** Output-video price per second by output resolution. */
+export const QwenVideoResolutionPricing: Record<string, Partial<Record<QwenVideoResolution, number>>> = {
+  "happywan-prime": { "480P": 0.068, "720P": 0.14, "1080P": 0.28 },
+  happywan: { "480P": 0.05, "720P": 0.1, "1080P": 0.2 },
+  "wan3.0-video-prime": { "480P": 0.068, "720P": 0.14, "1080P": 0.28 },
+  "wan3.0-video": { "480P": 0.05, "720P": 0.1, "1080P": 0.2 },
+  "happyhorse-1.1-t2v": { "480P": 0.07, "720P": 0.14, "1080P": 0.18 },
+  "happyhorse-1.1-i2v": { "480P": 0.07, "720P": 0.14, "1080P": 0.18 },
+  "happyhorse-1.1-r2v": { "480P": 0.07, "720P": 0.14, "1080P": 0.18 },
+};
+
+/**
+ * Input-video price per second (by OUTPUT resolution) for models that bill input video
+ * (reference / edit / extend). Models not listed don't bill input video.
+ */
+export const QwenVideoInputResolutionPricing: Record<string, Partial<Record<QwenVideoResolution, number>>> = {
+  "happywan-prime": { "480P": 0.0408, "720P": 0.084, "1080P": 0.168 },
+  happywan: { "480P": 0.05, "720P": 0.1, "1080P": 0.2 },
+  "wan3.0-video-prime": { "480P": 0.068, "720P": 0.14, "1080P": 0.28 },
+  "wan3.0-video": { "480P": 0.05, "720P": 0.1, "1080P": 0.2 },
+};
+
+/** Default (1080P) per-second price, in the shared `video_generation` field. */
+export const QwenVideoPricing: Record<string, ModelPricing> = Object.fromEntries(
+  Object.entries(QwenVideoResolutionPricing).map(([id, tiers]) => [
+    id,
+    { video_generation: tiers["1080P"] },
+  ])
+);
+
+/** Allowed output duration (seconds) per video model. */
+export const QwenVideoDurationLimits: Record<string, { min: number; max: number }> = {
+  happywan: { min: 2, max: 45 },
+  "happywan-prime": { min: 2, max: 45 },
+  "wan3.0-video": { min: 2, max: 30 },
+  "wan3.0-video-prime": { min: 2, max: 30 },
+  "happyhorse-1.1-t2v": { min: 3, max: 15 },
+  "happyhorse-1.1-i2v": { min: 3, max: 15 },
+  "happyhorse-1.1-r2v": { min: 3, max: 15 },
+};
+
+// ─── Modality arrays ──────────────────────────────────────────────────────────
+
+export const QwenTextModels: string[] = Object.keys(QwenTextPricing);
+/** Text models currently served (excludes deprecated ids that are only kept for cost tracking). */
+export const QwenActiveTextModels: string[] = QwenTextModels.filter(
+  (id) => !QwenTextPricing[id].deprecated
+);
+export const QwenImageModels: string[] = Object.keys(QwenImagePricing);
+export const QwenVideoModels: string[] = [
+  QwenModels.HappyWan,
+  QwenModels.HappyWanPrime,
+  QwenModels.HappyHorse1_1_T2V,
+  QwenModels.HappyHorse1_1_I2V,
+  QwenModels.HappyHorse1_1_R2V,
+  QwenModels.Wan3Video,
+  QwenModels.Wan3VideoPrime,
+];
+
+// ─── Catalog ──────────────────────────────────────────────────────────────────
+
+export const QWEN_MODEL_CATALOG: ModelCatalogEntry[] = [
+  ...completions(QwenTextModels, "qwen", QwenTextPricing),
+  ...images(QwenImageModels, "qwen", QwenImagePricing),
+  ...videos(QwenVideoModels, "qwen", QwenVideoPricing),
+];
