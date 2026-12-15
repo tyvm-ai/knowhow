@@ -1,6 +1,6 @@
 {
   "name": "@tyvm/knowhow-module-worker-telemetry",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "knowhow": {
     "capabilities": {
       "shell": true,

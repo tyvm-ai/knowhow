@@ -1,12 +1,12 @@
 {
   "name": "@tyvm/knowhow-module-prolog",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@tyvm/knowhow-module-prolog",
-      "version": "0.0.1",
+      "version": "0.0.2",
       "dependencies": {
         "tau-prolog": "^0.3.4"
       }
