@@ -109,7 +109,13 @@ export class McpServerService {
             response = await fn(args);
           }
 
-          if (response && typeof response === "object" && response.content) {
+          // Only pass through results that are already MCP tool results (content is an ARRAY of
+          // content blocks). A plain tool result that merely has a `content` field (e.g. kh_fs_read
+          // returns `{ path, content: "<file text>" }`) must be serialized as text, otherwise the
+          // client's CallToolResultSchema rejects it: "expected array, received string".
+          if (
+            response && typeof response === "object" && Array.isArray(response.content)
+          ) {
             return response;
           }
 
