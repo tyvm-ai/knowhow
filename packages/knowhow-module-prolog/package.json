@@ -12,6 +12,10 @@
   "description": "Prolog world-model querying and symbolic plan evaluation tools for Knowhow",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",
+  "files": [
+    "ts_build",
+    "README.md"
+  ],
   "scripts": {
     "build": "npm run compile",
     "compile": "npm run clean && tsc",
@@ -20,7 +24,13 @@
     "prepublishOnly": "npm run compile",
     "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
   },
-  "keywords": ["knowhow", "prolog", "planning", "world-model", "symbolic-reasoning"],
+  "keywords": [
+    "knowhow",
+    "prolog",
+    "planning",
+    "world-model",
+    "symbolic-reasoning"
+  ],
   "author": "Tyvm AI",
   "license": "MIT",
   "peerDependencies": {

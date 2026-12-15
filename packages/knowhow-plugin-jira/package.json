@@ -4,9 +4,19 @@
   "description": "Jira plugin for @tyvm/knowhow",
   "main": "ts_build/src/index.js",
   "types": "ts_build/src/index.d.ts",
-  "scripts": { "compile": "tsc", "prepublishOnly": "npm run compile" },
-  "peerDependencies": { "@tyvm/knowhow": "*" },
-  "dependencies": { "jira-client": "^8.2.2" },
+  "files": [
+    "ts_build"
+  ],
+  "scripts": {
+    "compile": "tsc",
+    "prepublishOnly": "npm run compile"
+  },
+  "peerDependencies": {
+    "@tyvm/knowhow": "*"
+  },
+  "dependencies": {
+    "jira-client": "^8.2.2"
+  },
   "devDependencies": {
     "@types/jira-client": "^7.1.9",
     "@types/node": "^24.0.0",

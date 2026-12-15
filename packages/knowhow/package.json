@@ -1,6 +1,6 @@
 {
   "name": "@tyvm/knowhow",
-  "version": "0.0.185",
+  "version": "0.0.187",
   "description": "ai cli with plugins and agents",
   "main": "ts_build/src/index.js",
   "bin": {
@@ -82,6 +82,14 @@
     "url": "git+ssh://git@github.com/tyvm-ai/knowhow.git"
   },
   "types": "./ts_build/src/index.d.ts",
+  "files": [
+    "ts_build",
+    "!ts_build/tests",
+    "bin",
+    "sdk.js",
+    "sdk.d.ts",
+    "README.md"
+  ],
   "bugs": {
     "url": "https://github.com/tyvm-ai/knowhow/issues"
   },

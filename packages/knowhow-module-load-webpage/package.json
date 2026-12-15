@@ -12,16 +12,25 @@
   "description": "Playwright-based webpage loading tool for @tyvm/knowhow",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",
+  "files": [
+    "ts_build"
+  ],
   "scripts": {
     "compile": "tsc",
     "test": "jest --testTimeout 300000",
     "prepublishOnly": "npm run compile",
     "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
   },
-  "keywords": ["knowhow", "playwright", "web-scraping"],
+  "keywords": [
+    "knowhow",
+    "playwright",
+    "web-scraping"
+  ],
   "author": "Tyvm AI",
   "license": "MIT",
-  "peerDependencies": { "@tyvm/knowhow": "*" },
+  "peerDependencies": {
+    "@tyvm/knowhow": "*"
+  },
   "dependencies": {
     "playwright": "^1.52.0",
     "playwright-extra": "^4.3.6",

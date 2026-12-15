@@ -12,6 +12,9 @@
   "description": "PDF converter module for @tyvm/knowhow — registers a pdf->text converter via pdf-parse",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",
+  "files": [
+    "ts_build"
+  ],
   "scripts": {
     "compile": "tsc",
     "build": "npm run compile",

@@ -4,9 +4,20 @@
   "description": "Asana plugin for @tyvm/knowhow",
   "main": "ts_build/src/index.js",
   "types": "ts_build/src/index.d.ts",
-  "scripts": { "compile": "tsc", "test": "jest", "prepublishOnly": "npm run compile" },
-  "peerDependencies": { "@tyvm/knowhow": "*" },
-  "dependencies": { "asana": "^3.0.16" },
+  "files": [
+    "ts_build"
+  ],
+  "scripts": {
+    "compile": "tsc",
+    "test": "jest",
+    "prepublishOnly": "npm run compile"
+  },
+  "peerDependencies": {
+    "@tyvm/knowhow": "*"
+  },
+  "dependencies": {
+    "asana": "^3.0.16"
+  },
   "devDependencies": {
     "@types/asana": "^0.18.16",
     "@types/jest": "^30.0.0",

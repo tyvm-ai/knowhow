@@ -1,3 +1,4 @@
 ts_build/
 __pycache__/
 *.pyc
+.knowhow

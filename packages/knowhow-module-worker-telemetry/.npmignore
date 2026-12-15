@@ -3,6 +3,7 @@
 src
 tests
 
+.knowhow
 node_modules
 jest.config.js
 tsconfig.json

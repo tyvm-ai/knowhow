@@ -4,9 +4,20 @@
   "description": "Figma plugin for @tyvm/knowhow",
   "main": "ts_build/src/index.js",
   "types": "ts_build/src/index.d.ts",
-  "scripts": { "compile": "tsc", "prepublishOnly": "npm run compile" },
-  "peerDependencies": { "@tyvm/knowhow": "*" },
-  "dependencies": { "figma-js": "^1.16.1-0", "qs": "^6.11.0" },
+  "files": [
+    "ts_build"
+  ],
+  "scripts": {
+    "compile": "tsc",
+    "prepublishOnly": "npm run compile"
+  },
+  "peerDependencies": {
+    "@tyvm/knowhow": "*"
+  },
+  "dependencies": {
+    "figma-js": "^1.16.1-0",
+    "qs": "^6.11.0"
+  },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.0.0"

@@ -1,12 +1,12 @@
 {
   "name": "@tyvm/knowhow-module-script",
-  "version": "0.22.14",
+  "version": "0.22.15",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@tyvm/knowhow-module-script",
-      "version": "0.22.14",
+      "version": "0.22.15",
       "engines": {
         "node": ">=22"
       },

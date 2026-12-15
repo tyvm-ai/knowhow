@@ -4,9 +4,19 @@
   "description": "Notion plugin for @tyvm/knowhow",
   "main": "ts_build/src/index.js",
   "types": "ts_build/src/index.d.ts",
-  "scripts": { "compile": "tsc", "prepublishOnly": "npm run compile" },
-  "peerDependencies": { "@tyvm/knowhow": "*" },
-  "dependencies": { "@notionhq/client": "^2.2.14" },
+  "files": [
+    "ts_build"
+  ],
+  "scripts": {
+    "compile": "tsc",
+    "prepublishOnly": "npm run compile"
+  },
+  "peerDependencies": {
+    "@tyvm/knowhow": "*"
+  },
+  "dependencies": {
+    "@notionhq/client": "^2.2.14"
+  },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.0.0"

@@ -4,9 +4,20 @@
   "description": "Linear plugin for @tyvm/knowhow",
   "main": "ts_build/src/index.js",
   "types": "ts_build/src/index.d.ts",
-  "scripts": { "compile": "tsc", "test": "jest", "prepublishOnly": "npm run compile" },
-  "peerDependencies": { "@tyvm/knowhow": "*" },
-  "dependencies": { "@linear/sdk": "^12.0.0" },
+  "files": [
+    "ts_build"
+  ],
+  "scripts": {
+    "compile": "tsc",
+    "test": "jest",
+    "prepublishOnly": "npm run compile"
+  },
+  "peerDependencies": {
+    "@tyvm/knowhow": "*"
+  },
+  "dependencies": {
+    "@linear/sdk": "^12.0.0"
+  },
   "devDependencies": {
     "@types/jest": "^30.0.0",
     "@types/node": "^24.0.0",

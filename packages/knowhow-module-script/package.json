@@ -1,6 +1,6 @@
 {
   "name": "@tyvm/knowhow-module-script",
-  "version": "0.22.14",
+  "version": "0.22.15",
   "knowhow": {
     "capabilities": {
       "shell": true,
@@ -12,6 +12,10 @@
   "description": "Script execution module for @tyvm/knowhow — isolated-vm sandbox",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",
+  "files": [
+    "ts_build",
+    "README.md"
+  ],
   "scripts": {
     "build": "npm run compile",
     "compile": "npm run clean && tsc",

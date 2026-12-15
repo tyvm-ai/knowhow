@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "",
   "main": "ts_build/src/index.js",
+  "files": [
+    "ts_build"
+  ],
   "scripts": {
     "test": "jest",
     "compile": "tsc",

@@ -12,13 +12,21 @@
   "description": "Tree-sitter AST parsing tools for @tyvm/knowhow",
   "main": "ts_build/src/index.js",
   "types": "ts_build/src/index.d.ts",
+  "files": [
+    "ts_build",
+    "README.md"
+  ],
   "scripts": {
     "compile": "tsc",
     "test": "bash run-tests.sh",
     "prepublishOnly": "npm run compile",
     "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
   },
-  "keywords": ["knowhow", "ast", "tree-sitter"],
+  "keywords": [
+    "knowhow",
+    "ast",
+    "tree-sitter"
+  ],
   "author": "Tyvm AI",
   "license": "MIT",
   "peerDependencies": {

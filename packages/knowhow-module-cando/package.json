@@ -12,6 +12,10 @@
   "description": "CanDo p2p network tools (web cache, search, PoE price check / buy orders) for @tyvm/knowhow, as a thin HTTP client over the local CanDo app daemons",
   "main": "ts_build/index.js",
   "types": "ts_build/index.d.ts",
+  "files": [
+    "ts_build",
+    "README.md"
+  ],
   "scripts": {
     "build": "npm run compile",
     "compile": "rm -rf ts_build && tsc",
@@ -19,11 +23,22 @@
     "prepublishOnly": "npm run compile",
     "prepack": "node ../../scripts/gen-module-shrinkwrap.mjs"
   },
-  "keywords": ["knowhow", "cando", "p2p", "web-cache", "search", "poe"],
+  "keywords": [
+    "knowhow",
+    "cando",
+    "p2p",
+    "web-cache",
+    "search",
+    "poe"
+  ],
   "author": "Tyvm AI",
   "license": "MIT",
-  "peerDependencies": { "@tyvm/knowhow": "*" },
-  "engines": { "node": ">=22" },
+  "peerDependencies": {
+    "@tyvm/knowhow": "*"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.0.0"
