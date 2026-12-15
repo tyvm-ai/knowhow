@@ -103,6 +103,11 @@ export const executeScriptDefinition: Tool = {
           description:
             "Optional cap for a single sleep(ms) call. Default 2000 (or the KNOWHOW_SCRIPT_MAX_SLEEP_MS env var). The total time is bounded by maxExecutionTimeMs, not by this.",
         },
+        policy: {
+          type: "object",
+          description:
+            'Optional tool policy (default deny) for every tool call the script makes, including nested agent() calls: { "rules": [{ "tool": "readFile", "allow": [{ "filePath": ["a.md", "b.md"] }] }] }. Values match exactly (a list means any of; "*" means any). execCommand rules must pin both command and cwd. Can only narrow the caller\'s policy.',
+        },
       },
       required: ["script"],
     },

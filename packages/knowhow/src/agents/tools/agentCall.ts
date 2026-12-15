@@ -1,4 +1,5 @@
 import { services, ToolsService } from "../../services";
+import { ToolPolicy, ToolPolicyRule } from "../../services/toolPolicy";
 
 /**
  * Ask another registered agent a question. Resolves with a structured
@@ -9,7 +10,8 @@ import { services, ToolsService } from "../../services";
 export async function agentCall(
   agentName: string,
   userInput: string,
-  plugins?: string[]
+  plugins?: string[],
+  policy?: ToolPolicy | ToolPolicyRule[]
 ) {
   return new Promise(async (resolve, reject) => {
     const toolService = (
@@ -27,6 +29,7 @@ export async function agentCall(
     Events.emit("agents:call", {
       name: agentName,
       query: fullPrompt,
+      policy,
       resolve,
       reject,
     });

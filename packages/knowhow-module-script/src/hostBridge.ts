@@ -9,6 +9,7 @@
  */
 
 import type { ChildProcess } from "child_process";
+import { runWithToolPolicy } from "@tyvm/knowhow/ts_build/src/services/toolPolicy";
 import type { ToolsService } from "@tyvm/knowhow/ts_build/src/services/Tools";
 import type { AIClient } from "@tyvm/knowhow/ts_build/src/clients";
 import type { ScriptPolicyEnforcer } from "./ScriptPolicy";
@@ -102,7 +103,7 @@ export function createHostBridge(opts: HostBridgeOptions) {
       case "tool_call": {
         // Same gates as SandboxContext.callTool so in-process and worker runs
         // enforce identical policy (allow/deny lists, maxToolCalls, no nesting).
-        if (opts.policyEnforcer && !opts.policyEnforcer.checkToolCall(msg.toolName)) {
+        if (opts.policyEnforcer && !opts.policyEnforcer.checkToolCall(msg.toolName, msg.params)) {
           throw new Error(`Tool call '${msg.toolName}' blocked by policy`);
         }
         if (msg.toolName === "executeScript") {
@@ -111,7 +112,9 @@ export function createHostBridge(opts: HostBridgeOptions) {
         opts.policyEnforcer?.recordToolCall();
         opts.onToolStart?.(msg.toolName, msg.params);
         try {
-          const result = await callToolUnwrapped(toolsService, msg.toolName, msg.params, opts.taskId);
+          const result = await runWithToolPolicy(opts.policyEnforcer?.getToolPolicy(), () =>
+            callToolUnwrapped(toolsService, msg.toolName, msg.params, opts.taskId)
+          );
           opts.onToolResult?.(msg.toolName, msg.params, result);
           return result;
         } catch (err: any) {

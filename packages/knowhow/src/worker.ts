@@ -33,6 +33,8 @@ import { typedTools, typedToolDefinitions, TYPED_TOOL_NAMES } from "./workers/ty
 import { ensureWorkerConsent } from "./workers/consent";
 import { legacyAllowedToolsWarning, sandboxMountsWarning, warnOnce } from "./workers/warnings";
 import { CallGuard } from "./workers/callGuard";
+import { loadWorkerToolPolicy, WORKER_CAPABILITIES } from "./workers/toolPolicy";
+import { evaluatePolicy } from "./services/toolPolicy";
 import { wait } from "./utils";
 import { getConfig, updateConfig } from "./config";
 import { KNOWHOW_API_URL } from "./services/KnowhowClient";
@@ -290,9 +292,24 @@ export async function worker(options?: {
 
   await Mcp.addTools(Tools);
 
+  // Optional worker tool policy (worker.toolPolicy / worker.toolPolicyFile):
+  // an argument-aware allowlist enforced on every call this worker serves.
+  const workerPolicy = loadWorkerToolPolicy(config.worker);
+  if (workerPolicy) {
+    const exempt = new Set(["unlock", "lock"]);
+    Tools.registerPolicy(
+      (name, args) =>
+        exempt.has(name) ? true : evaluatePolicy(workerPolicy, name, args),
+      { id: "worker-tool-policy" }
+    );
+    console.log(
+      `🛡️  Worker tool policy loaded (${workerPolicy.rules.length} rule(s)); other tool calls are denied`
+    );
+  }
+
   const mcpServer = new McpServerService(Tools);
   const clientName = "knowhow-worker";
-  const clientVersion = "1.1.1";
+  const clientVersion: string = require("../package.json").version;
 
   // ---------------------------------------------------------------------------
   // Passkey auth gating
@@ -510,6 +527,9 @@ export async function worker(options?: {
       // worker's OS without probing: "knowhow/1.2.3/HOST (win32; x64)".
       "User-Agent": `${clientName}/${clientVersion}/${hostname} (${process.platform}; ${process.arch})`,
       Root: root,
+      // Lets the backend know this worker enforces per-call tool policies
+      // (executeScript / agentCall `policy`); older workers never get one.
+      "X-Knowhow-Capabilities": WORKER_CAPABILITIES.join(","),
     };
 
     // Add shared header based on flags

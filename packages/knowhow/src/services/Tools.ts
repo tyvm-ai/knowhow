@@ -17,6 +17,41 @@ import { PluginService } from "../plugins/plugins";
 import { McpService } from "./Mcp";
 import { BehaviorsService } from "./BehaviorsService";
 import { SecretRedactor, getDefaultRedactor } from "./secrets/Redactor";
+import {
+  ToolPolicy,
+  PolicyVerdict,
+  EvaluateOptions,
+  ToolPolicyDeniedError,
+  evaluatePolicy,
+  normalizeArgs,
+  getActiveToolPolicy,
+  assertValidPolicy,
+  defaultResolveToolName,
+} from "./toolPolicy";
+
+/** A registered policy: a declarative ToolPolicy or a custom check. */
+export type ToolPolicyCheck = (
+  toolName: string,
+  namedArgs: { [k: string]: any },
+  tool: Tool | undefined
+) => PolicyVerdict | boolean;
+
+export interface ToolPolicyRegistration {
+  id: string;
+  check: ToolPolicyCheck;
+}
+
+/**
+ * Agent-control tools that touch nothing outside the agent itself. They are
+ * never blocked by a policy, so a policy-scoped agent can still finish.
+ */
+export const POLICY_EXEMPT_TOOLS = [
+  "finalAnswer",
+  "listAvailableTools",
+  "enableTools",
+  "disableTools",
+  "expandTokens",
+];
 
 /**
  * Per-invocation context passed into a tool call as `_ctx`.
@@ -77,6 +112,8 @@ export class ToolsService {
   private overrides: ToolOverrideRegistration[] = [];
   private wrappers: ToolWrapperRegistration[] = [];
   private originalFunctions: { [key: string]: (...args: any[]) => any } = {};
+  private policies: ToolPolicyRegistration[] = [];
+  private policyEvalOptions: EvaluateOptions = {};
 
   functions = {};
 
@@ -179,7 +216,10 @@ export class ToolsService {
       // Check if there are overrides for this name even without a base function
       const matchingOverride = this.findMatchingOverride(functionName);
       if (matchingOverride) {
-        this.functions[functionName] = matchingOverride.override;
+        this.functions[functionName] = this.withPolicy(
+          functionName,
+          matchingOverride.override as any
+        );
       } else {
         return undefined;
       }
@@ -515,6 +555,7 @@ export class ToolsService {
         // Override functions expect (originalArgs: any[], originalTool: Tool)
         return matchingOverride.override.call(this, args, toolDefinition);
       }).bind(this);
+      this.functions[name] = this.withPolicy(name, this.functions[name]);
       return;
     }
 
@@ -539,6 +580,135 @@ export class ToolsService {
       // No wrappers, use current function (might be override or original)
       this.functions[name] = originalFunc;
     }
+
+    // Policies are always the outermost layer (outside overrides and wrappers).
+    this.functions[name] = this.withPolicy(name, this.functions[name]);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tool-call policies (argument-aware allowlists). See ./toolPolicy.ts.
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Register a policy enforced on every call path (callTool, getFunction/MCP,
+   * overrides, wrappers, multi_tool_use.parallel sub-calls). All registered
+   * policies must allow a call. Returns the registration id.
+   */
+  registerPolicy(
+    policy: ToolPolicy | ToolPolicyCheck,
+    options: { id?: string } = {}
+  ): string {
+    const id = options.id || `policy_${Date.now()}_${this.policies.length}`;
+    let check: ToolPolicyCheck;
+    if (typeof policy === "function") {
+      check = policy;
+    } else {
+      const valid = assertValidPolicy(policy);
+      check = (name, args) =>
+        evaluatePolicy(valid, name, args, this.policyEvalOptions);
+    }
+    this.policies = this.policies.filter((p) => p.id !== id);
+    this.policies.push({ id, check });
+    this.reapplyAll();
+    return id;
+  }
+
+  removePolicy(id: string): void {
+    this.policies = this.policies.filter((p) => p.id !== id);
+    this.reapplyAll();
+  }
+
+  getPolicyIds(): string[] {
+    return this.policies.map((p) => p.id);
+  }
+
+  /** Options for declarative policies, e.g. a worker_N_ -> workerId resolver. */
+  setPolicyEvalOptions(options: EvaluateOptions): void {
+    this.policyEvalOptions = { ...options };
+  }
+
+  private reapplyAll(): void {
+    const names = new Set([
+      ...Object.keys(this.functions),
+      ...Object.keys(this.originalFunctions),
+    ]);
+    for (const name of names) {
+      if (this.originalFunctions[name] || this.functions[name]) {
+        this.applyOverridesAndWrappers(name);
+      }
+    }
+  }
+
+  /**
+   * Check one call against registered policies and the async-context policy
+   * (agentCall / executeScript). Throws ToolPolicyDeniedError when denied.
+   */
+  checkToolPolicy(toolName: string, args: any[] | { [k: string]: any }): void {
+    const active = getActiveToolPolicy();
+    if (this.policies.length === 0 && !active) return;
+    if (POLICY_EXEMPT_TOOLS.includes(toolName)) return;
+
+    if (toolName === "multi_tool_use.parallel") {
+      const list = Array.isArray(args) ? args[0] : args;
+      const calls = Array.isArray(list) ? list : [];
+      for (const call of calls) {
+        const sub = String(call?.recipient_name || "").split(".").pop();
+        const subTool = this.getTool(sub);
+        // parameters are named; the sub-call itself is checked again when
+        // callParallel invokes the (guarded) function, so both must pass.
+        this.checkToolPolicy(subTool?.function?.name || sub, {
+          ...(call?.parameters || {}),
+        });
+      }
+      return;
+    }
+
+    const tool = this.getTool(toolName);
+    const named = this.policyArgs(tool, args);
+    for (const p of this.policies) {
+      const v = p.check(toolName, named, tool);
+      const allowed = typeof v === "boolean" ? v : v.allowed;
+      if (!allowed) {
+        const reason = typeof v === "boolean" ? `denied by ${p.id}` : v.reason || `denied by ${p.id}`;
+        throw new ToolPolicyDeniedError(toolName, reason);
+      }
+    }
+    if (active) {
+      const v = evaluatePolicy(active, toolName, named, this.policyEvalOptions);
+      if (!v.allowed) throw new ToolPolicyDeniedError(toolName, v.reason || "denied by call policy");
+    }
+  }
+
+  /**
+   * Named args for policy matching. Tools that don't take a `cwd` argument
+   * (execCommand, ...) run in this process's cwd, so `cwd` is set to it and
+   * cannot be spoofed by an extra argument.
+   */
+  private policyArgs(tool: Tool | undefined, args: any[] | { [k: string]: any }) {
+    const named = normalizeArgs(tool, args);
+    const props = tool?.function?.parameters?.properties || {};
+    if (!("cwd" in props)) {
+      delete named.cwd;
+      const name = tool?.function?.name || "";
+      const resolved = (this.policyEvalOptions.resolveToolName || defaultResolveToolName)(name);
+      // Remote (worker_N_*) tools run in the worker's root; only the resolver
+      // knows it. Unknown => undefined, so a pinned cwd never matches (deny).
+      named.cwd = resolved ? resolved.cwd : process.cwd();
+      if (named.cwd === undefined) delete named.cwd;
+    }
+    return named;
+  }
+
+  private withPolicy(name: string, fn: (...args: any[]) => any) {
+    if (typeof fn !== "function") return fn;
+    if ((fn as any).__policyWrapped) return fn;
+    const self = this;
+    const guarded = function (this: any, ...args: any[]) {
+      self.checkToolPolicy(name, args);
+      return fn.apply(this, args);
+    };
+    (guarded as any).__policyWrapped = true;
+    return guarded;
   }
 
   private findMatchingOverride(

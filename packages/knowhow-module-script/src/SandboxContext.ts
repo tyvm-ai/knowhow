@@ -1,4 +1,5 @@
 import { AIClient } from "@tyvm/knowhow/ts_build/src/clients";
+import { runWithToolPolicy } from "@tyvm/knowhow/ts_build/src/services/toolPolicy";
 import { ScriptTracer } from "./ScriptTracer";
 import { ScriptPolicyEnforcer } from "./ScriptPolicy";
 import { Artifact, QuotaUsage } from "./types";
@@ -201,7 +202,7 @@ export class SandboxContext {
    */
   async callTool(toolName: string, parameters: any): Promise<any> {
     // Check policy first
-    if (!this.policyEnforcer.checkToolCall(toolName)) {
+    if (!this.policyEnforcer.checkToolCall(toolName, parameters)) {
       throw new Error(`Tool call '${toolName}' blocked by policy`);
     }
 
@@ -231,9 +232,15 @@ export class SandboxContext {
       };
 
       // Call the actual tool through the Tools service
-      const result = await this.toolsService.callTool(
-        toolCall,
-        this.toolsService.getFunctionNames()
+      // Run inside the script's tool policy so the ToolsService policy layer
+      // (and nested agentCall sub-agents) inherit it; it can only narrow.
+      const result = await runWithToolPolicy(
+        this.policyEnforcer.getToolPolicy(),
+        () =>
+          this.toolsService.callTool(
+            toolCall,
+            this.toolsService.getFunctionNames()
+          )
       );
 
       this.tracer.emitEvent("tool_call_success", {

@@ -1,6 +1,14 @@
 import { ToolsService } from "@tyvm/knowhow/ts_build/src/services/Tools";
 import { resolveToolsService } from "./toolsServiceGuard";
 import { ScriptExecutor } from "./ScriptExecutor";
+import {
+  assertValidPolicy,
+  getActiveToolPolicy,
+  intersectPolicies,
+  toToolPolicy,
+  ToolPolicy,
+  ToolPolicyRule,
+} from "@tyvm/knowhow/ts_build/src/services/toolPolicy";
 
 export async function executeScript(
   this: ToolsService | void,
@@ -13,6 +21,7 @@ export async function executeScript(
     maxCostUsd,
     maxSleepMs,
     allowNetworkAccess,
+    policy,
   }: {
     script: string;
     args?: Record<string, unknown>;
@@ -22,6 +31,8 @@ export async function executeScript(
     maxCostUsd?: number;
     maxSleepMs?: number;
     allowNetworkAccess?: boolean;
+    /** Optional tool policy for the script (can only narrow the caller's). */
+    policy?: ToolPolicy | ToolPolicyRule[] | string;
   }
 ) {
   try {
@@ -33,6 +44,12 @@ export async function executeScript(
     if (!Clients) {
       throw new Error("Clients not available in tool context");
     }
+
+    // Optional argument-aware tool policy. Narrowed with any policy already
+    // active for this call (e.g. a sub-agent started via agentCall with a
+    // policy), so a script can never widen what its caller may do.
+    const requested = policy ? assertValidPolicy(toToolPolicy(policy)) : undefined;
+    const toolPolicy = intersectPolicies(getActiveToolPolicy(), requested);
 
     // Create script executor with access to tools and clients
     const executor = new ScriptExecutor(Tools, Clients);
@@ -51,6 +68,7 @@ export async function executeScript(
       },
       policy: {
         allowNetworkAccess: allowNetworkAccess ?? false,
+        ...(toolPolicy ? { toolPolicy } : {}),
       },
     });
 

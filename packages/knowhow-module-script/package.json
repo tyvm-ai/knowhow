@@ -1,6 +1,6 @@
 {
   "name": "@tyvm/knowhow-module-script",
-  "version": "0.22.15",
+  "version": "0.22.16",
   "knowhow": {
     "capabilities": {
       "shell": true,

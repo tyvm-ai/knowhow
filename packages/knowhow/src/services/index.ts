@@ -28,6 +28,7 @@ export * from "./flags";
 export * from "./EmbeddingsService";
 export * from "./S3";
 export * from "./Tools";
+export * from "./toolPolicy";
 export * from "./LazyToolsService";
 export * from "./MinimalToolsService";
 export * as MCP from "./Mcp";

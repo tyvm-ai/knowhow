@@ -199,6 +199,14 @@ export type Config = {
   }[];
   worker?: {
     allowedTools?: string[];
+    /**
+     * Optional argument-aware allowlist (default deny) enforced on every tool
+     * call the worker serves: { rules: [{ tool, workerId?, allow?: [{ arg: value | [values] | "*" }] }] }
+     * or a bare rules array. execCommand rules must pin `command` and `cwd`.
+     */
+    toolPolicy?: import("./services/toolPolicy").ToolPolicy | import("./services/toolPolicy").ToolPolicyRule[];
+    /** Path (relative to the worker dir) of a JSON file holding a toolPolicy. */
+    toolPolicyFile?: string;
     /** Generated media (audio/image/video) up to this many bytes goes back to the backend inline; larger results are uploaded to org Files. Default 2 MiB. */
     mediaInlineMaxBytes?: number;
     workerId?: string;

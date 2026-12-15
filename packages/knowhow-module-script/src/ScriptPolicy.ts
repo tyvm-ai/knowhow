@@ -4,6 +4,13 @@ import {
   QuotaUsage,
   PolicyViolation
 } from './types';
+import {
+  evaluatePolicy,
+  normalizeArgs,
+  policyMentionsTool,
+  REQUIRED_PINS,
+  defaultResolveToolName,
+} from '@tyvm/knowhow/ts_build/src/services/toolPolicy';
 
 /**
  * Enforces security policies and resource quotas for script execution
@@ -28,7 +35,7 @@ export class ScriptPolicyEnforcer {
   /**
    * Check if a tool call is allowed
    */
-  checkToolCall(toolName: string): boolean {
+  checkToolCall(toolName: string, args?: unknown): boolean {
     // Check if tool is in denylist
     if (this.policy.denylistedTools && this.policy.denylistedTools.includes(toolName)) {
       this.recordViolation('tool_denied', `Tool '${toolName}' is in denylist`);
@@ -40,6 +47,37 @@ export class ScriptPolicyEnforcer {
         !this.policy.allowlistedTools.includes(toolName)) {
       this.recordViolation('tool_not_allowed', `Tool '${toolName}' is not in allowlist`);
       return false;
+    }
+
+    // Argument-aware tool policy (exact matches, default deny). Here we only
+    // fail fast on tools the policy never mentions; the full argument check
+    // (incl. implicit cwd for execCommand, positional args, worker_N_ tools)
+    // runs in the ToolsService policy layer, because callers wrap the call in
+    // runWithToolPolicy(getToolPolicy()).
+    if (this.policy.toolPolicy) {
+      if (!policyMentionsTool(this.policy.toolPolicy, toolName)) {
+        this.recordViolation(
+          'tool_not_allowed',
+          `Tool '${toolName}' blocked by tool policy: no rule for this tool`
+        );
+        return false;
+      }
+      const named =
+        args && typeof args === 'object' ? normalizeArgs(undefined, args as any) : {};
+      // Tools whose rules don't depend on the implicit cwd can be fully
+      // checked here already.
+      // worker_N_* tools need the host's resolver (workerId / worker root).
+      const remote = defaultResolveToolName(toolName);
+      if (!remote && !(REQUIRED_PINS[toolName] || []).includes('cwd')) {
+        const verdict = evaluatePolicy(this.policy.toolPolicy, toolName, named);
+        if (!verdict.allowed) {
+          this.recordViolation(
+            'tool_not_allowed',
+            `Tool '${toolName}' blocked by tool policy: ${verdict.reason || 'no matching rule'}`
+          );
+          return false;
+        }
+      }
     }
 
     // Check quota
@@ -55,6 +93,11 @@ export class ScriptPolicyEnforcer {
   /**
    * Record a tool call
    */
+  /** The script's argument-aware tool policy, if any. */
+  getToolPolicy() {
+    return this.policy.toolPolicy;
+  }
+
   recordToolCall(): void {
     this.usage.toolCalls++;
   }

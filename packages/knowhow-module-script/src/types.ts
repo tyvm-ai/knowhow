@@ -1,3 +1,4 @@
+import type { ToolPolicy } from "@tyvm/knowhow/ts_build/src/services/toolPolicy";
 import { Message } from '@tyvm/knowhow/ts_build/src/clients/types';
 
 // Basic trace event interface
@@ -61,6 +62,12 @@ export interface SecurityPolicy {
   maxScriptLength: number;
   allowNetworkAccess: boolean;
   allowFileSystemAccess: boolean;
+  /**
+   * Optional argument-aware allowlist (default deny) applied to every tool
+   * call the script makes, including nested agent() calls. Same rule format
+   * as @tyvm/knowhow's ToolsService.registerPolicy.
+   */
+  toolPolicy?: ToolPolicy;
 }
 
 // Current quota usage tracking

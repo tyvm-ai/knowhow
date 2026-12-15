@@ -2,6 +2,13 @@ import { getConfigSync } from "../config";
 import { IAgent } from "../agents/interface";
 import { EventService } from "./EventService";
 import { ToolsService } from "./Tools";
+import {
+  ToolPolicy,
+  ToolPolicyRule,
+  assertValidPolicy,
+  runWithToolPolicy,
+  toToolPolicy,
+} from "./toolPolicy";
 import { ConfigAgent } from "../agents/configurable/ConfigAgent";
 import { TraceAll } from "../util/Trace";
 import { AgentContext } from "../agents/base/base";
@@ -58,6 +65,12 @@ export class AgentService {
                 "Optional list of context plugin names to run on the query. " +
                 "Omitted by default so agent-to-agent calls do not include plugin bloat.",
             },
+            policy: {
+              type: "object",
+              description:
+                "Optional tool-call policy for the called agent: {rules:[{tool, workerId?, allow?:[{argName: value | [values] | \"*\"}]}]}. " +
+                "Only matching calls are allowed (default deny); it can only narrow any policy already in effect.",
+            },
           },
           required: ["agentName", "query"],
         },
@@ -71,8 +84,8 @@ export class AgentService {
 
     this.events.on("agents:call", (data) => {
       console.log(`Agent called: ${data.name}`);
-      const { name, query, resolve, reject } = data;
-      this.callAgent(name, query).then(resolve).catch(reject);
+      const { name, query, resolve, reject, policy } = data;
+      this.callAgent(name, query, policy).then(resolve).catch(reject);
     });
   }
 
@@ -261,8 +274,10 @@ export class AgentService {
    */
   public async callAgent(
     name: string,
-    query: string
+    query: string,
+    policy?: ToolPolicy | ToolPolicyRule[]
   ): Promise<{ answer: string; costUsd: number }> {
+    const toolPolicy = policy ? assertValidPolicy(toToolPolicy(policy)) : undefined;
     if (!this.agents.has(name)) {
       return {
         answer: `Agent ${name} not found. Options are: ${this.listAgents()}`,
@@ -274,7 +289,9 @@ export class AgentService {
     if (this.hasAgentFactory(name) && (agent as any).messageProcessor && (agent as any).tools) {
       applyDefaultMessageProcessors(agent as any);
     }
-    const answer = await agent.call(query);
+    // Run inside the (narrowed) policy context: every tool call the agent makes
+    // in this async chain is checked by ToolsService.checkToolPolicy.
+    const answer = await runWithToolPolicy(toolPolicy, () => agent.call(query));
     const costUsd =
       typeof (agent as any).getTotalCostUsd === "function"
         ? (agent as any).getTotalCostUsd()
