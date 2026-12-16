@@ -21,6 +21,7 @@ import { TMUX_PACK } from "./tmux";
 import { BROWSER_PACK } from "./browser";
 import { SMART_TYPE_PACK } from "./smartType";
 import { APP_NAME_PACK } from "./appName";
+import { OVERLAY_PACK } from "./overlay";
 
 /** Every command pack, in priority order. */
 export function allPacks(): AnyVoicePack[] {
@@ -37,6 +38,7 @@ export function allPacks(): AnyVoicePack[] {
     BROWSER_PACK,
     SMART_TYPE_PACK,
     APP_NAME_PACK,
+    OVERLAY_PACK,
   ];
   // Pack mishear rules are process-wide grammar state; make sure they're registered wherever the packs are used.
   registerPackNormalisers(packs);

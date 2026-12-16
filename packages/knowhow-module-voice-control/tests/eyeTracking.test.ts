@@ -302,6 +302,8 @@ describe("webcam eye tracking prototype", () => {
 
 
 describe("display discovery and monitor remapping", () => {
+  const ridge = (cams: number) => ({ mean: Array(14 * cams).fill(0), std: Array(14 * cams).fill(1), wx: Array(14 * cams + 1).fill(0), wy: Array(14 * cams + 1).fill(0) });
+  const model = { version: 4, variants: { "01": ridge(2), "0": ridge(1), "1": ridge(1) } };
   const mkDisplay = (id: number, x: number, y: number, w: number, h: number, vendor = 7789, model = 30470, serial = id): DisplayInfo => ({
     id, x, y, width: w, height: h, main: x === 0 && y === 0, vendor, model, serial,
   });
@@ -471,5 +473,72 @@ describe("display discovery and monitor remapping", () => {
     } finally {
       await tracker.close();
     }
+  });
+
+  test("archives every save and keeps data through reset, forget and camera change; archive endpoints need the token", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "knowhow-eye-archive-api-"));
+    const modelPath = join(directory, "face.task");
+    writeFileSync(modelPath, Buffer.alloc(1_000_001));
+    const tracker = await startEyeTrackingServer({ port: 0, open: false, modelPath, cacheDir: directory, worker: false, tokenFilePath: null });
+    const apiFetch = (path: string, init: RequestInit = {}) =>
+      fetch(`${tracker.url}${path}`, { ...init, headers: { authorization: `Bearer ${tracker.authToken}`, ...(init.headers as Record<string, string> | undefined) } });
+    const postJson = (path: string, body: unknown) => apiFetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const g = (key: string, n: number) => ({ c: [Array(13).fill(0.1), null], x: 10 + n, y: 20, g: `${key}#run1:${n}` });
+    try {
+      const keyA = "0,0,1200x800", keyB = "1200,0,1920x1080";
+      const a = { monitor: { x: 0, y: 0, width: 1200, height: 800 }, label: "A", cameras: [{ label: "Cam A" }, { label: "Cam B" }], samples: [g(keyA, 0), g(keyA, 1)], model, session: { quality: { keptFramePct: 90 } } };
+      expect((await postJson("api/calibration", a)).status).toBe(200);
+      expect((await postJson("api/calibration", { ...a, label: "B", monitor: { x: 1200, y: 0, width: 1920, height: 1080 }, samples: [g(keyB, 0)] })).status).toBe(200);
+      let archive = await (await apiFetch("api/archive")).json();
+      expect(archive.sessions).toHaveLength(2);
+      expect(archive.sessions.find((x: any) => x.monitorKey === keyA)).toMatchObject({ dots: 2, quality: { keptFramePct: 90 } });
+      const one = await (await apiFetch(`api/archive/session?id=${encodeURIComponent(archive.sessions[0].id)}`)).json();
+      expect(one.samples.length).toBeGreaterThan(0);
+
+      // Forget one monitor: working set drops it, archive keeps it, restore brings it back.
+      expect((await postJson("api/calibration/forget", { key: keyB })).status).toBe(200);
+      expect(Object.keys(JSON.parse(readFileSync(join(directory, "calibration.json"), "utf8")).monitors)).toEqual([keyA]);
+      const restored = await (await postJson("api/archive/restore", { key: keyB })).json();
+      expect(restored.restored).toBe(1);
+      expect(Object.keys(JSON.parse(readFileSync(join(directory, "calibration.json"), "utf8")).monitors).sort()).toEqual([keyA, keyB]);
+
+      // Camera change drops the other monitor from the working set but not from the archive.
+      expect((await postJson("api/calibration", { ...a, cameras: [{ label: "New cam" }], samples: [g(keyA, 5)] })).status).toBe(200);
+      expect(Object.keys(JSON.parse(readFileSync(join(directory, "calibration.json"), "utf8")).monitors)).toEqual([keyA]);
+      archive = await (await apiFetch("api/archive")).json();
+      expect(archive.sessions.some((x: any) => x.monitorKey === keyB)).toBe(true);
+
+      // Reset keeps everything.
+      expect((await postJson("api/calibration/reset", {})).status).toBe(200);
+      archive = await (await apiFetch("api/archive")).json();
+      expect(archive.sessions.length).toBeGreaterThanOrEqual(2);
+
+      // Remove moves to removed/.
+      const id = archive.sessions[0].id;
+      expect((await postJson("api/archive/remove", { id })).status).toBe(200);
+      expect(existsSync(join(directory, "training-archive", "removed"))).toBe(true);
+      expect((await postJson("api/archive/remove", { id: "../x" })).status).toBe(404);
+
+      for (const path of ["api/archive", "api/archive/session?id=x"]) expect((await fetch(`${tracker.url}${path}`)).status).toBe(401);
+      expect((await fetch(`${tracker.url}api/archive/remove`, { method: "POST", body: "{}" })).status).toBe(401);
+
+      const health = await (await apiFetch("api/health")).json();
+      expect(health).toHaveProperty("worker", false);
+    } finally {
+      await tracker.close();
+    }
+  });
+
+  test("page carries the quality gating, refinement, heatmap and archive UI", () => {
+    const js = readFileSync(join(__dirname, "../src/static/eye-tracking.js"), "utf8");
+    const html = readFileSync(join(__dirname, "../src/static/eye-tracking.html"), "utf8");
+    for (const anchor of ["BLINK_MARGIN", "HEAD_TOL", "failReason", "Refine weak regions", "weakRegions", "sessionMeta", "testRegions", "/api/archive/restore", "/api/health", "Desktop tracker crashed", "trainAll"]) expect(js).toContain(anchor);
+    for (const id of ['id="archive"', 'id="trainAll"', 'id="monitors"', 'id="done"']) expect(html).toContain(id);
+    expect(js).not.toMatch(/[`]|\$\{/);
+  });
+
+  test("the Python worker imports every module it uses", () => {
+    const py = readFileSync(join(__dirname, "../python/eyeTrackingWorker.py"), "utf8");
+    expect(py).toMatch(/^import .*\bos\b/m);
   });
 });

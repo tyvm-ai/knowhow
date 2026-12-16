@@ -34,7 +34,7 @@ import { VoiceSession } from "./VoiceSession";
 import { allPacks } from "./packs/index";
 import { RecoveryEngine, collectRecoverers } from "./recovery/engine";
 import { mouseMoverFromComputerService } from "./commandMode";
-import { createStandaloneComputerService } from "./computerService";
+import { closeHtmlOverlay, createStandaloneComputerService } from "./computerService";
 import { SpeechOutput, VoiceAgentRuntime, VoiceSessionEvent } from "./types";
 
 /** The agent front-end logs to stderr (stdout carries --json event lines). */
@@ -47,6 +47,7 @@ export interface VoiceAgentCommandOptions {
   model?: string;
   provider?: string;
   once?: string;
+  input?: string;
   text?: boolean;
   continuous?: boolean;
   speak?: boolean;
@@ -247,7 +248,12 @@ export function localWhisperCommand(explicit?: string): string | undefined {
 export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<void> {
   // Commander 2 exposes EventEmitter.once on the command object when --once
   // was omitted, so only a string is an actual one-shot request.
-  const once = typeof options.once === "string" ? options.once : undefined;
+  const once =
+    typeof options.input === "string"
+      ? options.input
+      : typeof options.once === "string"
+        ? options.once
+        : undefined;
   const useContinuous = !once && !options.text;
   const localCommand = localWhisperCommand(options.localSttCommand);
   const localModel = localCommand
@@ -524,5 +530,9 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
     await session.stop();
+    if (!once) {
+      await voiceServices.computer?.clearOverlay?.().catch(() => {});
+      await closeHtmlOverlay();
+    }
   }
 }

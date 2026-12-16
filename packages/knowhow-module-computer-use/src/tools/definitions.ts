@@ -79,6 +79,125 @@ export const computerToolDefinitions: Tool[] = [
   {
     type: "function",
     function: {
+      name: "computerUseOverlayMount",
+      description:
+        "Mount or update a transparent, borderless desktop overlay layer rendered in a native WKWebView (supports HTML, CSS, SVG, Canvas, and WebGL/Three.js). By default the overlay is click-through. Use `scripts` to load external libraries like Three.js (e.g. ['https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js']) and `js` to initialize animations/scenes (which receives `root` as the layer DOM element).",
+      parameters: {
+        type: "object",
+        positional: true,
+        properties: {
+          id: {
+            type: "string",
+            description: "Layer identifier (e.g. 'earth', 'hud', 'text'). Reusing an id updates that layer in place.",
+          },
+          html: {
+            type: "string",
+            description: "HTML markup to place inside the layer container.",
+          },
+          css: {
+            type: "string",
+            description: "Optional CSS rules for this layer.",
+          },
+          js: {
+            type: "string",
+            description: "Optional JavaScript to execute after mounting. Receives `root` (the layer div) and `layerId`.",
+          },
+          scripts: {
+            type: "array",
+            items: { type: "string" },
+            description: "Optional external script URLs to load before running `js` (e.g. Three.js CDN).",
+          },
+          x: { type: "number", description: "Optional left position in pixels." },
+          y: { type: "number", description: "Optional top position in pixels." },
+          width: { type: "number", description: "Optional width in pixels." },
+          height: { type: "number", description: "Optional height in pixels." },
+          zIndex: { type: "number", description: "Optional CSS z-index." },
+          interactive: {
+            type: "boolean",
+            description: "If true, allow mouse events to hit the overlay instead of clicking through. Default false.",
+          },
+        },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "computerUseOverlayEval",
+      description:
+        "Execute JavaScript inside the live transparent desktop overlay (e.g. to update a running Three.js scene, swap textures/planets, change colors, or animate elements without remounting).",
+      parameters: {
+        type: "object",
+        positional: true,
+        properties: {
+          js: {
+            type: "string",
+            description: "JavaScript expression or body to evaluate in the overlay page context.",
+          },
+        },
+        required: ["js"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "computerUseOverlayGet",
+      description:
+        "Inspect the current state and contents of all active desktop overlay layers (ids, HTML, CSS, JS, geometry, interactive mode).",
+      parameters: {
+        type: "object",
+        positional: true,
+        properties: {},
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "computerUseOverlayClear",
+      description:
+        "Clear a specific overlay layer by `id`, or clear all HTML/WebGL and native overlays if `id` is omitted.",
+      parameters: {
+        type: "object",
+        positional: true,
+        properties: {
+          id: {
+            type: "string",
+            description: "Optional layer id to unmount. Omit to clear everything.",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "computerUseOverlayDraw",
+      description:
+        "Draw lightweight native CoreGraphics overlay primitives (boxes, circles, lines, text) directly on the screen.",
+      parameters: {
+        type: "object",
+        positional: true,
+        properties: {
+          shapes: {
+            type: "array",
+            items: { type: "object" },
+            description: "Array of overlay shapes: { type: 'box'|'circle'|'line'|'text', x, y, ... }.",
+          },
+          durationMs: {
+            type: "number",
+            description: "Optional auto-clear duration in milliseconds.",
+          },
+        },
+        required: ["shapes"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "computerUseScreenshotWindowTiles",
       description: "Focus and capture an exact window as non-overlapping native-resolution tiles for high-resolution visual inspection. Rejects stale, clipped, or cross-display windows.",
       parameters: {

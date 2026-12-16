@@ -11,7 +11,7 @@ setup instructions):
 mediapipe 0.10.21 already bundles opencv-contrib-python. Newer mediapipe 1.x builds abort on
 macOS inside the Metal helper, so the version is pinned.
 """
-import argparse, json, math, subprocess, sys, threading, time, urllib.request
+import argparse, json, math, os, subprocess, sys, threading, time, urllib.request
 
 
 def fail(message):
@@ -226,9 +226,9 @@ def remap_to_live(x, y, cal_monitor_rect, live_display):
 
 
 class DisplayWatcher:
-    """Periodically re-enumerates connected displays (every 2 s) in a background thread."""
+    """Periodically re-enumerates connected displays (every 5 s) in a background thread."""
 
-    def __init__(self, cal_monitors, poll_interval=2.0):
+    def __init__(self, cal_monitors, poll_interval=5.0):
         self.cal_monitors = cal_monitors  # dict[key -> {monitor, displayIdentity?, ...}]
         self.poll_interval = poll_interval
         self._lock = threading.Lock()
@@ -468,6 +468,7 @@ def main():
     smoothed = None
     route = -1
     last_post = 0.0
+    post_fail = 0
     try:
         while True:
             now = time.monotonic()
@@ -532,8 +533,12 @@ def main():
             req = urllib.request.Request(a.url, data=json.dumps(sample).encode(), headers=headers, method="POST")
             try:
                 urllib.request.urlopen(req, timeout=0.25).close()
-            except Exception:
-                pass
+                post_fail = 0
+            except Exception as e:
+                # Report persistent failures (e.g. 401 from a wrong token) instead of silently dropping every sample.
+                post_fail += 1
+                if post_fail == 30 or post_fail % 600 == 0:
+                    print("[eye-worker] cannot post gaze to %s (%d failures): %s" % (a.url, post_fail, e), file=sys.stderr)
     except KeyboardInterrupt:
         pass
     finally:

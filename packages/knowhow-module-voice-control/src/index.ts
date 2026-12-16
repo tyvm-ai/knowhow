@@ -218,6 +218,10 @@ const voiceControlModule: KnowhowModule = {
           "Send one utterance without opening a microphone"
         )
         .option(
+          "--input <text>",
+          "Send one utterance/prompt directly to the agent without opening a microphone (alias for --once)"
+        )
+        .option(
           "--text",
           "Use the typed terminal harness instead of the microphone"
         )

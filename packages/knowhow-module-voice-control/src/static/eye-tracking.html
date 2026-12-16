@@ -27,6 +27,7 @@ button,select{font:inherit;border-radius:8px;padding:7px 11px;border:1px solid #
 table{border-collapse:collapse;font:12px ui-monospace,monospace;margin-top:6px}td,th{padding:2px 8px;border-bottom:1px solid #22314a;text-align:right}th{color:#8fa3c2;font-weight:600}
 #cov{position:fixed;inset:0;z-index:10;pointer-events:none;display:grid}#cov>div{border:1px solid #ffffff14;display:flex;align-items:flex-end;justify-content:flex-end;padding:6px 8px;font:12px system-ui;color:#ffffffaa}#cov.off{display:none}
 svg#map{position:fixed;inset:0;width:100vw;height:100vh;z-index:13;pointer-events:none}
+.monx{display:flex;gap:12px;align-items:center;margin:-2px 0 4px 10px}.hm{display:grid;grid-template-columns:repeat(4,56px);gap:2px}.hm div{height:34px;border:1px solid #ffffff14;border-radius:4px;font:11px system-ui;display:flex;flex-direction:column;align-items:center;justify-content:center}.hm small{font-size:9px;color:#9ab}#archive table{width:100%}#archActions{margin-top:6px;display:flex;gap:6px;flex-wrap:wrap}
 </style></head><body><main id="stage"></main><div id="gaze"></div><div id="banner"></div><div id="hud"></div><div id="server"></div><div id="display-notice"></div>
 <div id="diag"><canvas id="eyes" width="368" height="123"></canvas><div id="diagText">waiting for camera…</div></div>
 <div class="cams"><video id="cam0" autoplay muted playsinline></video><video id="cam1" autoplay muted playsinline></video></div>
@@ -38,9 +39,10 @@ svg#map{position:fixed;inset:0;width:100vw;height:100vh;z-index:13;pointer-event
  give up after <select id="verifyTimeout"><option value="3000">3 s</option><option value="5000" selected>5 s</option><option value="8000">8 s</option></select></div>
 <div class="muted">Region target (a screen region counts as covered when the model predicts its dots within this, before learning them): <select id="target"><option value="150">150 px</option><option value="200" selected>200 px</option><option value="250">250 px</option><option value="300">300 px</option></select> · press H while training to hide the coverage map</div>
 <div id="monitors"></div>
-<div id="actions"><button id="done" class="secondary" disabled>Done – hand off to desktop tracker</button><button id="reset" class="secondary">Forget all training</button><button id="diagToggle" class="secondary">Hide eye view (D)</button></div>
+<div id="actions"><button id="done" class="secondary" disabled>Done – hand off to desktop tracker</button><button id="trainAll" class="secondary">Train all monitors</button><button id="reset" class="secondary" title="Archived, not deleted">Forget all training (archived)</button><button id="diagToggle" class="secondary">Hide eye view (D)</button></div>
 <div class="muted" style="margin-top:8px">During training: look at each dot – no clicking. The dot turns <span style="color:#ff9d37">orange</span> while it waits for your gaze to land inside the dashed zone, and <span class="ok">green</span> when it registers. <b>Space</b> pause/resume · <b>Enter</b>/<b>Esc</b> save &amp; finish. <b>Test accuracy</b> shows 12 fixed dots with no learning and records a baseline you can compare over time.</div>
 <div id="result"></div>
-<div id="history"></div></section>
+<div id="history"></div>
+<div id="archive"></div></section>
 <div id="metrics">face: waiting · gaze: untrained</div>
 <script type="module" src="/eye-tracking.js"></script></body></html>

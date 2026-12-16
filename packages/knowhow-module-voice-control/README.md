@@ -78,10 +78,26 @@ Files in `~/.cache/knowhow/eye-tracking/`:
 - `calibration.json`: per-monitor samples, camera labels and the model. Older formats need retraining.
 - `sessions.jsonl`: one event per training dot, accuracy test and reset. Each event records per-camera quality (resolution, fps, eye width, iris size, brightness, iris jitter, head pose), the target, the error before learning, and whether gaze registered.
 - `accuracy.jsonl`: no-learning accuracy tests, including left/centre/right error and per-camera error.
-- `archive/`: training is moved here on **Forget all training**, not deleted.
+- `archive/`: whole-file `calibration.json` backups from resets.
+- `training-archive/`: the **permanent** training archive (see below). Reset, Forget all, Retrain fresh and camera changes never remove anything from it.
 - `epoch`: changes on every reset. Saves from a page loaded before the reset get a 409, so a stale tab cannot bring the old training back.
 
 If the server stops while you are training, a red banner appears and the samples are kept in browser storage. They upload when you reload the page with the server running. Video never leaves the browser.
+
+### Training workflow
+
+Recenter (each session) → Train (or **Train all monitors**) → **Refine weak regions** → **Test accuracy** → **Done**.
+Each dot is quality-gated: frames within 120 ms of a blink, frames with iris jitter (MAD) above the limit and frames where the head moved away from the dot's median pose are dropped. A dot needs at least 40% of its frames to survive, otherwise it is retried (up to 4 times) with an on-screen reason. Surviving samples carry a weight `w` (0.3–1) from the dot's quality, which the ridge fit uses. Every monitor shows a 4×3 error heatmap and its latest accuracy test. **Done** warns about thin regions and reports a crashed desktop tracker.
+
+### Permanent training archive
+
+`training-archive/<id>.json` holds the samples and `<id>.meta.json` the metadata (monitor, camera signature, display identity, run, dots, rows, quality, per-region error). Saves merge by dot group id `g`, so repeated saves are idempotent; one session is one (monitor, run). Removing a session moves its files to `training-archive/removed/`. Calibration saves, camera-signature changes, reset and forget archive the data before dropping it from the working set, and at start the server imports any working-set data the archive lacks. Inspect it with `ls ~/.cache/knowhow/eye-tracking/training-archive`.
+
+Authenticated endpoints (same token/host checks as the other `/api/` routes): `GET /api/archive`, `GET /api/archive/session?id=`, `POST /api/archive/remove {id}`, `POST /api/archive/restore {key, ids?, cameras?, epoch?}` (merges archived samples for the current camera setup back into `calibration.json`). The page's **Training data archive** panel lists, removes, restores and exports (client-side JSON). `GET /api/health` also reports `worker`, `workerExitCode`, `workerLastError` and `workerStartedAt`.
+
+### Camera position
+
+The model is fitted separately per monitor, so the camera's offset and angle relative to each screen are learned implicitly by the regression (a constant geometric transform), and Recenter corrects the residual drift. An explicit lens marker would only matter if one model were shared across monitors.
 
 **Drift correction.** Posture changes within and between sessions (leaning back,
 sinking in the chair, tired eyelids) shift every estimate by a roughly constant

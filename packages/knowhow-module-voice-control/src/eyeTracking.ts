@@ -17,6 +17,7 @@ import {
   writeHubToken,
 } from "./hubAuth";
 import { stderrSink, taggedLogger } from "./services/logger";
+import { archiveSamples, listArchive, readArchiveSession, removeArchiveSession, restorableSamples, summarizeArchive } from "./eyeTrainingArchive";
 
 /** The eye tracker's stdout can carry JSON lines, so its logs go to stderr. */
 const eyeLog = (tag: "eye" | "eye-worker") => taggedLogger(tag, stderrSink);
@@ -91,7 +92,7 @@ export interface EyeCalibrationStore {
   model?: EyeModel;
 }
 
-export interface EyeCalibrationUpdate extends EyeMonitorTraining { cameras?: EyeCameraInfo[]; model: EyeModel; start?: boolean; epoch?: string | null }
+export interface EyeCalibrationUpdate extends EyeMonitorTraining { cameras?: EyeCameraInfo[]; model: EyeModel; start?: boolean; epoch?: string | null; /** Run metadata + quality stats archived with the samples. */ session?: Record<string, unknown> }
 
 const DEFAULT_CACHE_DIR = join(homedir(), ".cache", "knowhow", "eye-tracking");
 const DEFAULT_VENV_PYTHON = join(DEFAULT_CACHE_DIR, "venv", "bin", "python");
@@ -105,10 +106,7 @@ export function resolveEyePython(explicit?: string): string {
   return explicit || configured || (existsSync(DEFAULT_VENV_PYTHON) ? DEFAULT_VENV_PYTHON : "python3");
 }
 
-/** Enumerate connected displays via Swift/CoreGraphics (macOS only). Returns [] on other platforms or error. */
-export function enumerateDisplays(): DisplayInfo[] {
-  if (process.platform !== "darwin") return [];
-  const swiftSrc = `
+const DISPLAY_SWIFT_SRC = `
 import Foundation
 import CoreGraphics
 var n: UInt32 = 0
@@ -131,6 +129,11 @@ for did in ids {
 let data = try! JSONSerialization.data(withJSONObject: out)
 print(String(data: data, encoding: .utf8)!)
 `;
+
+/** Enumerate connected displays via Swift/CoreGraphics (macOS only). Returns [] on other platforms or error. */
+export function enumerateDisplays(): DisplayInfo[] {
+  if (process.platform !== "darwin") return [];
+  const swiftSrc = DISPLAY_SWIFT_SRC;
   try {
     const result = spawnSync("swift", ["-"], { input: swiftSrc, encoding: "utf8", timeout: 10000 });
     if (result.error || result.status !== 0) return [];
@@ -138,6 +141,30 @@ print(String(data: data, encoding: .utf8)!)
     if (!Array.isArray(displays)) return [];
     return displays.filter((d: any) => d && Number.isFinite(d.id) && Number.isFinite(d.x) && Number.isFinite(d.y) && Number.isFinite(d.width) && Number.isFinite(d.height)) as DisplayInfo[];
   } catch { return []; }
+}
+
+/** Non-blocking variant for the periodic watcher: `swift -` takes 1-2 s and must not stall the HTTP server. */
+export function enumerateDisplaysAsync(): Promise<DisplayInfo[]> {
+  if (process.platform !== "darwin") return Promise.resolve([]);
+  return new Promise((resolve) => {
+    try {
+      const child = spawn("swift", ["-"], { stdio: ["pipe", "pipe", "ignore"] });
+      let out = "";
+      const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } resolve([]); }, 10000);
+      child.stdout.on("data", (c) => { out += c; });
+      child.on("error", () => { clearTimeout(timer); resolve([]); });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (code !== 0) return resolve([]);
+        try {
+          const list: unknown = JSON.parse(out.trim());
+          resolve(Array.isArray(list) ? list.filter((d: any) => d && [d.id, d.x, d.y, d.width, d.height].every(Number.isFinite)) as DisplayInfo[] : []);
+        } catch { resolve([]); }
+      });
+      child.stdin.on("error", () => { /* swift exited early */ });
+      child.stdin.end(DISPLAY_SWIFT_SRC);
+    } catch { resolve([]); }
+  });
 }
 
 /** Build a map from calibration monitor key to the live DisplayInfo that matches it (or undefined). */
@@ -205,7 +232,18 @@ function validCameras(c: unknown): boolean {
 function validUpdate(value: unknown): value is EyeCalibrationUpdate {
   const c = value as Partial<EyeCalibrationUpdate>;
   return !!c && validRect(c.monitor) && validSamples(c.samples) && validModel(c.model)
-    && validCameras(c.cameras) && (c.label === undefined || typeof c.label === "string");
+    && validCameras(c.cameras) && (c.label === undefined || typeof c.label === "string")
+    && (c.session === undefined || (!!c.session && typeof c.session === "object" && !Array.isArray(c.session) && JSON.stringify(c.session).length < 2_000_000));
+}
+
+/** Copy every monitor of a store into the permanent archive (idempotent). Never throws. */
+function archiveStore(cacheDir: string, store: EyeCalibrationStore | undefined, note: string): void {
+  if (!store) return;
+  for (const [key, m] of Object.entries(store.monitors)) {
+    try {
+      if (m.samples.length) archiveSamples(cacheDir, { monitorKey: key, monitor: m.monitor, label: m.label, displayIdentity: m.displayIdentity, cameras: store.cameras, samples: m.samples });
+    } catch (error) { eyeLog("eye").info(`training archive (${note}) failed for ${key}: ${error instanceof Error ? error.message : String(error)}`); }
+  }
 }
 
 /** Returns the v4 store, or undefined when missing or written by an older (incompatible) feature version. */
@@ -393,7 +431,10 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
   const accuracyPath = join(cacheDir, "accuracy.jsonl");
   const sessionsPath = join(cacheDir, "sessions.jsonl");
   const epochPath = join(cacheDir, "epoch");
+  const archiveDirPath = join(cacheDir, "training-archive");
   let worker: ChildProcess | undefined;
+  // Tail of the worker's stderr and its exit code, so a crash right after handoff is reported instead of "started".
+  let workerInfo: { code?: number | null; tail: string[]; startedAt?: number } | undefined;
   let latest: GazeSample | undefined;
   // Live drift correction from confirmed targets (POST /api/correct), per monitor key, applied to desktop-worker
   // gaze. Lets a confirmed action (a click on a snapped target) keep nudging the estimate back onto the user's gaze.
@@ -407,8 +448,12 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
   // refreshDisplays is defined here but called after readStore is initialized below.
   let readStoreFn: (() => EyeCalibrationStore | undefined) | undefined;
 
-  function refreshDisplays(): void {
-    const fresh = enumerateDisplays();
+  let refreshing = false;
+  async function refreshDisplays(): Promise<void> {
+    if (refreshing) return;
+    refreshing = true;
+    let fresh: DisplayInfo[];
+    try { fresh = await enumerateDisplaysAsync(); } finally { refreshing = false; }
     const prevKeys = liveDisplays.map((d) => monitorKey(d)).sort().join(",");
     const nextKeys = fresh.map((d) => monitorKey(d)).sort().join(",");
     if (prevKeys !== nextKeys) {
@@ -490,8 +535,8 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
   const readStore = () => { try { return loadCalibrationStore(calibrationPath); } catch { return undefined; } };
   // Wire up forward reference and start the display watcher now that readStore is available.
   readStoreFn = readStore;
-  refreshDisplays();  // Initial synchronous enumeration.
-  displayWatcherTimer = setInterval(refreshDisplays, 2000).unref();
+  liveDisplays = enumerateDisplays();  // Initial synchronous enumeration (before serving).
+  displayWatcherTimer = setInterval(() => { void refreshDisplays(); }, 5000).unref();
   const startWorker = (): number => {
     stopWorker();
     const store = readStore();
@@ -516,19 +561,47 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
     eyeLog("eye").info(`desktop tracker cameras: ${indices.map((ix, i) => `${i ? "B" : "A"}=${ix}${labels[i] ? ` (${labels[i]})` : ""}`).join(", ")}`);
     const args = [workerPath, "--calibration", calibrationPath, "--model", modelPath, "--url", `http://${host}:${actualPort}/api/gaze`];
     for (const ix of indices) args.push("--camera", String(ix));
+    const info: { code?: number | null; tail: string[]; startedAt?: number } = { tail: [], startedAt: Date.now() };
+    workerInfo = info;
     worker = spawn(python, args, {
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, [HUB_TOKEN_ENV]: authToken },
     });
     worker.stderr?.on("data", (chunk) => {
+      for (const line of String(chunk).split("\n")) if (line.trim()) { info.tail.push(line); if (info.tail.length > 12) info.tail.shift(); }
       // MediaPipe/absl logs are noisy; only surface our own messages and real errors.
       for (const line of String(chunk).split("\n")) {
         if (line && !/^[IW]\d{4} |XNNPACK|absl::InitializeLog/.test(line)) eyeLog("eye-worker").info(`${line}`);
       }
     });
     worker.on("error", (error) => eyeLog("eye-worker").info(`${error.message}`));
-    worker.on("exit", (code) => { if (code && code !== 0) eyeLog("eye-worker").info(`exited with code ${code}`); });
+    worker.on("exit", (code) => { info.code = code ?? -1; if (code && code !== 0) eyeLog("eye-worker").info(`exited with code ${code}`); });
     return indices.length;
+  };
+
+  // One-time import: training that predates the archive is copied in so it is never only in the working set.
+  try {
+    const existing = readStore();
+    if (existing) {
+      const known = new Map(listArchive(cacheDir).map((m) => [m.monitorKey, m.rows] as const));
+      const sparse: EyeCalibrationStore = { ...existing, monitors: Object.fromEntries(Object.entries(existing.monitors).filter(([k, m]) => !known.has(k) || m.samples.length > (listArchive(cacheDir).filter((a) => a.monitorKey === k).reduce((n, a) => n + a.rows, 0)))) };
+      archiveStore(cacheDir, sparse, "startup-import");
+    }
+  } catch (error) { eyeLog("eye").info(`training archive import failed: ${error instanceof Error ? error.message : String(error)}`); }
+
+  /** startWorker, then wait briefly so an immediate crash (import error, bad calibration, no camera) is reported to the page. */
+  const startWorkerChecked = async (): Promise<number> => {
+    const cameras = startWorker();
+    if (options.worker === false || !worker) return cameras;
+    const info = workerInfo;
+    const until = Date.now() + 2500;
+    while (Date.now() < until && info && info.code === undefined) await new Promise((r) => setTimeout(r, 100));
+    if (info && info.code !== undefined) {
+      const detail = info.tail.filter((l) => !/^[IW]\d{4} |XNNPACK|absl::InitializeLog/.test(l)).slice(-4).join(" | ");
+      worker = undefined;
+      throw new Error(`Desktop tracker exited immediately (code ${info.code})${detail ? `: ${detail}` : ""}`);
+    }
+    return cameras;
   };
 
   const server = createServer(async (req, res) => {
@@ -710,7 +783,7 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
             liveGeometry: live ? monitorKey(live) : undefined,
           };
         });
-        json(res, 200, { ok: true, epoch, worker: !!worker, connectedDisplays: liveDisplays, monitorStatus });
+        json(res, 200, { ok: true, epoch, worker: !!worker && workerInfo?.code === undefined, workerExitCode: workerInfo?.code, workerLastError: workerInfo?.tail.slice(-3).join(" | "), workerStartedAt: workerInfo?.startedAt, connectedDisplays: liveDisplays, monitorStatus });
         return;
       }
       if (url.pathname === "/api/displays" && req.method === "GET") {
@@ -742,12 +815,19 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
         const candidateWithId: EyeCalibrationUpdate = matchedDisplay
           ? { ...candidate, displayIdentity: [matchedDisplay.vendor, matchedDisplay.model, matchedDisplay.serial] as [number, number, number] }
           : candidate;
-        let store = mergeCalibration(readStore(), candidateWithId);
+        const before = readStore();
+        // A camera-setup change drops the other monitors' training from the working set: archive it first.
+        if (before && candidate.cameras && before.cameras && cameraSignature(candidate.cameras) !== cameraSignature(before.cameras)) archiveStore(cacheDir, before, "camera-change");
+        let store = mergeCalibration(before, candidateWithId);
         // Backfill identities for any other monitors that match the current live layout.
         if (liveDisplays.length > 0) store = backfillDisplayIdentities(store, liveDisplays);
         writeFileSync(calibrationPath, JSON.stringify(store));
+        // Permanent archive: mirrors every saved dot (idempotent per dot group) so resets/forgets never lose data.
+        try {
+          archiveSamples(cacheDir, { monitorKey: key, monitor: candidate.monitor, label: candidate.label, displayIdentity: candidateWithId.displayIdentity, cameras: store.cameras, samples: candidate.samples, session: candidate.session && typeof candidate.session === "object" ? candidate.session : undefined });
+        } catch (error) { eyeLog("eye").info(`training archive write failed: ${error instanceof Error ? error.message : String(error)}`); }
         if (!candidate.start) { json(res, 200, { ok: true, persisted: calibrationPath, store, epoch }); return; }
-        try { startWorker(); json(res, 200, { ok: true, persisted: calibrationPath, worker: "started", store, epoch }); }
+        try { await startWorkerChecked(); json(res, 200, { ok: true, persisted: calibrationPath, worker: "started", store, epoch }); }
         catch (error) { json(res, 503, { error: error instanceof Error ? error.message : String(error), persisted: calibrationPath }); }
         return;
       }
@@ -760,6 +840,52 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
         if (!store) { json(res, 409, { error: "No saved training to attach the model to" }); return; }
         writeFileSync(calibrationPath, JSON.stringify({ ...store, model: candidate.model }));
         json(res, 200, { ok: true });
+        return;
+      }
+      if (url.pathname === "/api/archive" && req.method === "GET") {
+        const metas = listArchive(cacheDir);
+        json(res, 200, { dir: archiveDirPath, sessions: metas, summary: summarizeArchive(metas) });
+        return;
+      }
+      if (url.pathname === "/api/archive/session" && req.method === "GET") {
+        const session = readArchiveSession(cacheDir, url.searchParams.get("id") || "");
+        if (!session) { json(res, 404, { error: "No such archived session" }); return; }
+        json(res, 200, session);
+        return;
+      }
+      if (url.pathname === "/api/archive/remove" && req.method === "POST") {
+        const candidate: any = JSON.parse(await body(req));
+        if (!candidate || typeof candidate.id !== "string") { json(res, 400, { error: "Expected { id }" }); return; }
+        const ok = removeArchiveSession(cacheDir, candidate.id);
+        appendLog({ type: "archive-remove", time: Date.now(), epoch, id: candidate.id, ok });
+        json(res, ok ? 200 : 404, ok ? { ok: true } : { error: "No such archived session" });
+        return;
+      }
+      if (url.pathname === "/api/archive/restore" && req.method === "POST") {
+        // Merge archived samples (same monitor + same camera setup, not already in the working set) back into
+        // calibration.json. The page then refits and saves the model via /api/model.
+        const candidate: any = JSON.parse(await body(req));
+        if (!candidate || typeof candidate.key !== "string") { json(res, 400, { error: "Expected { key, ids? }" }); return; }
+        if (candidate.epoch !== undefined && candidate.epoch !== epoch) { json(res, 409, { error: "Training was reset since this page loaded; reload the page", epoch }); return; }
+        const store = readStore();
+        const entry = store?.monitors[candidate.key];
+        const ids = Array.isArray(candidate.ids) ? candidate.ids.filter((x: unknown) => typeof x === "string") : undefined;
+        const meta0 = listArchive(cacheDir).find((m) => m.monitorKey === candidate.key);
+        const monitor = entry?.monitor ?? meta0?.monitor;
+        const cameras = store?.cameras ?? (Array.isArray(candidate.cameras) ? candidate.cameras : undefined);
+        if (!monitor) { json(res, 404, { error: `No archived training for ${candidate.key}` }); return; }
+        const have = new Set((entry?.samples || []).map((x) => x.g || ""));
+        const found = restorableSamples(cacheDir, candidate.key, cameras, have, ids);
+        if (!found.samples.length) { json(res, 200, { ok: true, restored: 0, sessions: [], store }); return; }
+        const next: EyeCalibrationStore = {
+          version: 4, cameras: cameras ?? store?.cameras,
+          monitors: { ...(store?.monitors || {}), [candidate.key]: { monitor, label: entry?.label ?? meta0?.label, displayIdentity: entry?.displayIdentity ?? meta0?.displayIdentity, samples: [...(entry?.samples || []), ...found.samples] } },
+          model: store?.model,
+        };
+        mkdirSync(cacheDir, { recursive: true });
+        writeFileSync(calibrationPath, JSON.stringify(next));
+        appendLog({ type: "archive-restore", time: Date.now(), epoch, monitor: candidate.key, sessions: found.sessions, rows: found.samples.length });
+        json(res, 200, { ok: true, restored: found.samples.length, sessions: found.sessions, store: next });
         return;
       }
       if (url.pathname === "/api/log" && req.method === "POST") {
@@ -789,6 +915,7 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
         latest = undefined;
         // Archive instead of deleting so old sessions can still be analysed.
         let archived: string | undefined;
+        archiveStore(cacheDir, readStore(), "reset");
         if (existsSync(calibrationPath)) {
           const dir = join(cacheDir, "archive");
           mkdirSync(dir, { recursive: true });
@@ -811,6 +938,7 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
         if (candidate.epoch !== undefined && candidate.epoch !== epoch) { json(res, 409, { error: "Training was reset since this page loaded; reload the page", epoch }); return; }
         const store = readStore();
         if (!store || !store.monitors[candidate.key]) { json(res, 404, { error: `No saved training for ${candidate.key}` }); return; }
+        archiveStore(cacheDir, store, "forget");
         const dir = join(cacheDir, "archive");
         mkdirSync(dir, { recursive: true });
         const archived = join(dir, `calibration-${new Date().toISOString().replace(/[:.]/g, "-")}-before-forget.json`);
@@ -823,7 +951,7 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
         return;
       }
       if (url.pathname === "/api/tracking/start" && req.method === "POST") {
-        try { const cameras = startWorker(); json(res, 200, { ok: true, worker: options.worker === false ? "disabled" : "started", cameras }); }
+        try { const cameras = await startWorkerChecked(); json(res, 200, { ok: true, worker: options.worker === false ? "disabled" : "started", cameras }); }
         catch (error) { json(res, 503, { error: error instanceof Error ? error.message : String(error) }); }
         return;
       }

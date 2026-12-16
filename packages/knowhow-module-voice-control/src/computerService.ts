@@ -52,3 +52,17 @@ export function resolveComputerService(): ComputerUseAdapter | undefined {
   }
   return createStandaloneComputerService();
 }
+
+/**
+ * Shut down the persistent HTML/WebGL overlay daemon if it is running.
+ * No-op when computer-use is unavailable or the overlay daemon isn't running.
+ */
+export async function closeHtmlOverlay(): Promise<void> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const cu = require("@tyvm/knowhow-module-computer-use");
+    await cu.getHtmlOverlayService?.()?.close?.();
+  } catch {
+    // computer-use optional or overlay not running
+  }
+}

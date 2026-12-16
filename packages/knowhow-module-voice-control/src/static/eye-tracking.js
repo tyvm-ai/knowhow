@@ -191,9 +191,10 @@ function renderMonitors(){
     const btns=document.createElement('div');const ready=cams.some(c=>c.landmarker);
     const b=document.createElement('button');b.textContent=(m?'Keep training':'Train')+' '+(i+1);b.disabled=!ready;b.onclick=()=>train(i,false);btns.appendChild(b);
     if(m){const r=document.createElement('button');r.textContent='Recenter';r.title='7 quick dots that measure today’s offset (posture, seat) and correct it – nothing is retrained';r.disabled=!ready||!model;r.onclick=()=>recenter(i);btns.appendChild(r)}
-    if(m){const f=document.createElement('button');f.className='secondary';f.textContent='Retrain fresh';f.title='Discard this monitor’s old samples (e.g. after you moved a camera or your seat) and start over';f.disabled=!ready;f.onclick=()=>{if(confirm('Discard '+dots+' saved dots for Monitor '+(i+1)+' and start fresh?'))train(i,true)};btns.appendChild(f)}
+    if(m){const f=document.createElement('button');f.className='secondary';f.textContent='Retrain fresh';f.title='Discard this monitor’s old samples (e.g. after you moved a camera or your seat) and start over';f.disabled=!ready;f.onclick=()=>{if(confirm('Start Monitor '+(i+1)+' fresh? Its '+dots+' dots leave the working set but stay in the permanent training archive (restorable below).'))train(i,true)};btns.appendChild(f)}
+    if(m&&model){const rf=document.createElement('button');rf.className='secondary';rf.textContent='Refine weak regions';rf.title='Extra dots only in regions whose error is above the target (stops when they are within it or after 36 dots)';rf.disabled=!ready;rf.onclick=()=>train(i,false,{refine:true});btns.appendChild(rf)}
     const t=document.createElement('button');t.className='secondary';t.textContent='Test accuracy';t.disabled=!ready||!model;t.onclick=()=>testAccuracy(i);btns.appendChild(t);
-    row.appendChild(btns);box.appendChild(row)});
+    row.appendChild(btns);box.appendChild(row);const ex=monitorExtras(i,k,s);if(ex)box.appendChild(ex)});
   staleKeys().forEach(k=>{const m=store.monitors[k],row=document.createElement('div');row.className='mon';
     row.innerHTML='<div><b class="bad">Stale training</b> · '+(m.label||'')+' <span class="muted">('+k+' · '+new Set(m.samples.map(x=>x.g)).size+' dots) – matches no connected monitor, so it is ignored</span></div>';
     const rm=document.createElement('button');rm.className='secondary';rm.textContent='Remove';rm.onclick=()=>forgetMonitor(k);row.appendChild(rm);box.appendChild(row)});
@@ -201,7 +202,7 @@ function renderMonitors(){
   $('done').disabled=!model;
   if(cams.some(c=>c.landmarker)&&phase!=='training'&&phase!=='testing')setStatus(trained===screens.length?'All '+screens.length+' monitor(s) trained'+(model?' · '+cvText(model):'')+'. Start each session with Recenter on each monitor, then Done.':'Trained '+trained+' of '+screens.length+' monitors. Click Train for each monitor.');
 }
-async function forgetMonitor(k){if(!confirm('Remove saved training "'+k+'"? (A copy is archived on disk.)'))return;
+async function forgetMonitor(k){if(!confirm('Remove saved training "'+k+'" from the working set? It stays in the permanent training archive.'))return;
   try{const out=await api('/api/calibration/forget',{epoch,key:k});if(out.store)store=out.store;model=fitAll();if(model)await api('/api/model',{epoch,model,cameras:camConfig()});result.textContent='Removed '+k+(out.archived?' (backup: '+out.archived+')':'')+'.';logEvent('forget-monitor',{monitor:k})}
   catch(e){result.textContent='Could not remove '+k+': '+e.message}renderMonitors()}
 
@@ -228,6 +229,7 @@ function flushLog(){if(logBusy||!logQueue.length)return;logBusy=true;const batch
   api('/api/log',{events:batch},15000).then(()=>{logBusy=false;flushLog()},()=>{logQueue.unshift(...batch);if(logQueue.length>500)logQueue.splice(0,logQueue.length-500);logBusy=false;setTimeout(flushLog,5000)})}
 function camConfig(){return cams.map(c=>({label:c.label,deviceId:c.deviceId,width:c.video.videoWidth,height:c.video.videoHeight}))}
 async function save(s=session){if(!s||!s.samples.length)return;const r=s.rect,body={epoch,monitor:{x:r.left,y:r.top,width:r.width,height:r.height},label:s.label,cameras:camConfig(),samples:s.samples,model};
+  if(s.run){try{body.session=sessionMeta(s)}catch(e){console.warn('session meta failed',e)}}
   try{const out=await api('/api/calibration',body,60000);if(out.store)store=out.store;epoch=out.epoch||epoch;localStorage.removeItem('eyePending');s.saveError=null}
   catch(e){
     if(e.status===409){s.saveError='training was reset from another tab – these samples were discarded';s.stop=true;throw new Error(s.saveError)}
@@ -238,34 +240,61 @@ async function save(s=session){if(!s||!s.samples.length)return;const r=s.rect,bo
 async function restorePending(){const raw=localStorage.getItem('eyePending');if(!raw)return;let body;try{body=JSON.parse(raw)}catch{localStorage.removeItem('eyePending');return}
   if(body.epoch!==epoch){localStorage.removeItem('eyePending');return}
   try{const out=await api('/api/calibration',body);if(out.store)store=out.store;model=body.model||model;localStorage.removeItem('eyePending');result.textContent='Recovered '+body.samples.length+' unsaved training samples from the last session.'}catch{}}
-async function loadHistory(){try{const list=await api('/api/accuracy');if(!Array.isArray(list)||!list.length){$('history').innerHTML='';return}
+let accList=[];
+async function loadHistory(){try{const list=await api('/api/accuracy');if(!Array.isArray(list)||!list.length){$('history').innerHTML='';return}accList=list;if(phase!=='training'&&phase!=='testing')renderMonitors();
   const rows=list.slice(-12).reverse().map(t=>{const s=t.summary||{};return '<tr><td>'+new Date(t.time).toLocaleString()+'</td><td>'+(t.monitorIndex+1)+'</td><td>'+(t.cameras?t.cameras.length:1)+'</td><td>'+s.median+'</td><td>'+s.mean+'</td><td>'+s.p90+'</td><td>'+s.inBox+'%</td><td>'+s.in250+'%</td><td>'+s.jitter+'</td><td>'+s.monitorCorrect+'%</td><td>'+(t.dots||'')+'</td></tr>'}).join('');
   $('history').innerHTML='<div class="status" style="margin-bottom:0">Accuracy history (no-learning tests, px)</div><table><tr><th>when</th><th>mon</th><th>cams</th><th>median</th><th>mean</th><th>p90</th><th>in box</th><th>≤250</th><th>jitter</th><th>right mon</th><th>dots</th></tr>'+rows+'</table>'}catch{}}
 
 
 // ---- sampling ----
 function dot(cx,cy){const p=document.createElement('div');p.className='point shrink';p.style.left=cx+'px';p.style.top=cy+'px';stage.appendChild(p);return p}
-async function gather(dur){const frames=[],until=performance.now()+dur;let seen=-1;
-  while(performance.now()<until&&!session.stop){if(latest&&latest.id!==seen&&!latest.blink){seen=latest.id;frames.push(latest.c)}await sleep(16)}return frames}
-// Drop frames whose iris position (per camera) is far from the fixation's median: glances away, landmark glitches.
-function robust(frames,target,g){
+// Frames carry their capture time; frames within BLINK_MARGIN ms of a blink are dropped (eyelids bias iris height),
+// and the array reports how many were seen/dropped so the dot's quality can be scored.
+const BLINK_MARGIN=120,HEAD_TOL={pos:.02,nose:.035,scale:.06};
+async function gather(dur){const fr=[],blinks=[],until=performance.now()+dur;let seen=-1;
+  while(performance.now()<until&&!session.stop){if(latest&&latest.id!==seen){seen=latest.id;const t=performance.now();if(latest.blink)blinks.push(t);else fr.push({t,c:latest.c})}await sleep(16)}
+  const kept=fr.filter(f=>!blinks.some(b=>Math.abs(b-f.t)<BLINK_MARGIN)),out=kept.map(f=>f.c);
+  out.seen=fr.length+blinks.length;out.blinkRej=fr.length-kept.length+blinks.length;return out}
+// Drop frames whose iris position (per camera) is far from the fixation's median (glances, landmark glitches) or whose
+// head moved relative to the dot's median (nose offset 6..8, face position/size 10..12). q (optional) receives stats.
+function robust(frames,target,g,q){
+  const st=q||{};st.total=frames.seen||frames.length;st.blinkRej=frames.blinkRej||0;st.irisRej=0;st.headRej=0;st.kept=0;st.disp=0;st.w=0;
   if(frames.length<6)return [];
   const N=frames.reduce((a,c)=>Math.max(a,c.length),0),lim=[];
   for(let i=0;i<N;i++){const fs=frames.filter(c=>c[i]).map(c=>c[i]);if(fs.length<4){lim.push(null);continue}
-    const ax=fs.map(irisX),ay=fs.map(irisY),mx=median(ax),my=median(ay);
-    lim.push({mx,my,tx:3*median(ax.map(v=>Math.abs(v-mx)))+2e-3,ty:3*median(ay.map(v=>Math.abs(v-my)))+2e-3})}
-  return frames.filter(c=>c.some((f,i)=>f&&lim[i])&&c.every((f,i)=>!f||!lim[i]||(Math.abs(irisX(f)-lim[i].mx)<=lim[i].tx&&Math.abs(irisY(f)-lim[i].my)<=lim[i].ty)))
-    .map(c=>({c:c.map((f,i)=>f&&lim[i]?f:null),x:target.x,y:target.y,g}));
+    const ax=fs.map(irisX),ay=fs.map(irisY),mx=median(ax),my=median(ay),dx=median(ax.map(v=>Math.abs(v-mx))),dy=median(ay.map(v=>Math.abs(v-my)));
+    const med=k=>median(fs.map(f=>f[k]));
+    lim.push({mx,my,dx,dy,tx:3*dx+2e-3,ty:3*dy+2e-3,hp:[10,11].map(med),hn:[6,7].map(med),hs:med(12)})}
+  const iris=c=>c.every((f,i)=>!f||!lim[i]||(Math.abs(irisX(f)-lim[i].mx)<=lim[i].tx&&Math.abs(irisY(f)-lim[i].my)<=lim[i].ty));
+  const head=c=>c.every((f,i)=>{const l=lim[i];if(!f||!l)return true;
+    return Math.abs(f[10]-l.hp[0])<=HEAD_TOL.pos&&Math.abs(f[11]-l.hp[1])<=HEAD_TOL.pos&&Math.abs(f[6]-l.hn[0])<=HEAD_TOL.nose&&Math.abs(f[7]-l.hn[1])<=HEAD_TOL.nose&&Math.abs(f[12]/l.hs-1)<=HEAD_TOL.scale});
+  const ok=frames.filter(c=>c.some((f,i)=>f&&lim[i]));
+  const ir=ok.filter(iris);st.irisRej=ok.length-ir.length;
+  const kept=ir.filter(head);st.headRej=ir.length-kept.length;st.kept=kept.length;
+  const ds=lim.filter(Boolean).map(l=>Math.hypot(l.dx,l.dy));st.disp=ds.length?Math.max(...ds):0;
+  // Quality weight 0.3..1: fraction of frames kept, penalised by fixation dispersion (MAD of iris position).
+  st.w=Math.round(100*Math.max(.3,Math.min(1,(kept.length/Math.max(1,st.total))*1.25*(1-Math.min(.6,st.disp*12)))))/100;
+  return kept.map(c=>({c:c.map((f,i)=>f&&lim[i]?f:null),x:target.x,y:target.y,g,w:st.w}));
 }
+// Why a dot was rejected, as a message the person can act on.
+function failReason(st){if(!st.total||st.total<6)return st.blinkRej>st.total?'eyes closed / blinking – keep your eyes open':'face not found – keep your face in view of the camera';
+  if(st.headRej>=st.irisRej&&st.headRej>st.kept)return 'head moved – keep your head still, move only your eyes';
+  if(st.irisRej>st.kept)return 'eyes moved – hold your gaze on the yellow dot';
+  return 'unstable – keep still and look at the dot'}
 async function collect(fx,fy,g,settle,dur,keep){
+  let last=null;
   for(let attempt=0;attempt<4;attempt++){
     const cx=fx*innerWidth,cy=fy*innerHeight,p=dot(cx,cy),target=toDesktop(cx,cy,session.rect);
     await sleep(settle);const frames=await gather(dur);
     if(session.stop){p.remove();return {rows:[]}}
-    const rows=robust(frames,target,g);
-    if(rows.length){if(!keep)p.remove();return {rows,p,target,cx,cy}}
-    p.remove();banner.textContent='Face not found – look at the yellow dot and keep your head in view';await sleep(600);
+    const st={},rows=robust(frames,target,g,st);st.g=g;last=st;
+    // Accept a dot only if enough of its frames are clean (the last attempt takes what it can get).
+    if(rows.length&&(st.kept>=.4*st.total||attempt===3)){
+      (session.dotQ=session.dotQ||[]).push({g,x:+fx.toFixed(3),y:+fy.toFixed(3),kept:st.kept,total:st.total,blink:st.blinkRej,iris:st.irisRej,head:st.headRej,disp:+st.disp.toFixed(4),w:st.w,tries:attempt+1});
+      if(!keep)p.remove();return {rows,p,target,cx,cy,q:st}}
+    p.remove();banner.textContent='Retrying: '+failReason(st);await sleep(700);
   }
+  if(last)(session.dotQ=session.dotQ||[]).push({g,rejected:true,total:last.total,blink:last.blinkRej,iris:last.irisRej,head:last.headRej,reason:failReason(last)});
   return {rows:[]};
 }
 function meanPred(rows){let prev=-1;const ps=rows.map(r=>{const q=predict(model,r.c,prev);if(q)prev=q.mon;return q}).filter(Boolean);return ps.length?{x:median(ps.map(p=>p.x)),y:median(ps.map(p=>p.y))}:null}
@@ -286,11 +315,11 @@ const regEst=r=>r.errs.length?avg(r.errs.slice(-REG_RECENT)):null;
 const regOk=(r,target)=>r.errs.length>=3&&regEst(r)<=target;
 // (Errors are offset-free: see the training loop.)
 function coverageTarget(){return Number($('target').value)||200}
-function nextPoint(cov){const target=coverageTarget();
-  const score=(r,i)=>(regOk(r,target)?0:1e6)+(r.errs.length<3?5e5-r.errs.length*1e5:0)+(regEst(r)||0)+Math.random()*30-(i===cov.last?2e6:0);
+function nextPoint(cov){const target=coverageTarget(),only=cov.only;
+  const score=(r,i)=>(only&&!only.has(i)?-1e9:0)+(regOk(r,target)?0:1e6)+(r.errs.length<3?5e5-r.errs.length*1e5:0)+(regEst(r)||0)+Math.random()*30-(i===cov.last?2e6:0);
   let best=0;cov.regions.forEach((r,i)=>{if(score(r,i)>score(cov.regions[best],best))best=i});
   // Once everything is covered keep sampling, weighted toward the worst regions.
-  if(cov.regions.every(r=>regOk(r,target))){const w=cov.regions.map((r,i)=>i===cov.last?0:(regEst(r)||1)**2),t=w.reduce((a,b)=>a+b,0)*Math.random();let acc=0;for(let i=0;i<w.length;i++){acc+=w[i];if(acc>=t){best=i;break}}}
+  if(cov.regions.every((r,i)=>(only&&!only.has(i))||regOk(r,target))){const w=cov.regions.map((r,i)=>i===cov.last||(only&&!only.has(i))?0:(regEst(r)||1)**2),t=w.reduce((a,b)=>a+b,0)*Math.random();let acc=0;for(let i=0;i<w.length;i++){acc+=w[i];if(acc>=t){best=i;break}}}
   cov.last=best;const c=best%REG_C,r=Math.floor(best/REG_C);
   return [Math.min(.97,Math.max(.03,(c+.1+.8*Math.random())/REG_C)),Math.min(.96,Math.max(.04,(r+.1+.8*Math.random())/REG_R))]}
 function drawCoverage(cov){const target=coverageTarget();
@@ -344,17 +373,18 @@ async function leaveMonitor(){session=null;phase='live';banner.style.display='no
 
 // ---- training ----
 const QUICK=[[.1,.1],[.5,.1],[.9,.1],[.1,.5],[.5,.5],[.9,.5],[.1,.9],[.5,.9],[.9,.9]];
-async function train(i,fresh){
-  if(phase==='training'||phase==='testing')return;if(savingNow){result.textContent='Still saving the last training run – try again in a moment.';return}const s=screens[i];
+let trainedOk=false;
+async function train(i,fresh,opts={}){
+  trainedOk=false;if(phase==='training'||phase==='testing')return;if(savingNow){result.textContent='Still saving the last training run – try again in a moment.';return}const s=screens[i];
   const rect=await enterMonitor(i);if(!rect)return;
   {const bad=rectProblem(rect);if(bad){await leaveMonitor();result.textContent='Training not started: '+bad;logEvent('rect-rejected',{monitor:keyOf(rect),inner:[innerWidth,innerHeight],why:bad});return}}
   const key=keyOf(rect),N=screens.length,existing=(!fresh&&store.monitors[key]&&store.monitors[key].samples)||[];
   // New training is recorded in today's posture, so this monitor's old drift correction no longer applies.
   if(model&&model.bias)model.bias=model.bias.filter(b=>b.key!==key);
   const run=Date.now().toString(36);
-  session={key,rect,label:s.label,index:i,samples:existing.slice(),stop:false,paused:false,run};
+  session={key,rect,label:s.label,index:i,samples:existing.slice(),stop:false,paused:false,run,startedAt:Date.now(),refine:!!opts.refine,hits:0,tried:0,n:0};
   phase='training';$('panel').classList.add('hidden');banner.style.display='block';hud.style.display='block';
-  const title='TRAINING MONITOR '+(i+1)+' of '+N+' · '+s.label+' ('+rect.width+'×'+rect.height+') · '+cams.length+' camera'+(cams.length>1?'s':'');
+  const title=(opts.refine?'REFINING WEAK REGIONS · ':'')+'TRAINING MONITOR '+(i+1)+' of '+N+' · '+s.label+' ('+rect.width+'×'+rect.height+') · '+cams.length+' camera'+(cams.length>1?'s':'');
   let n=0,hits=0,tried=0;const errors=[],hitMs=[];
   logEvent('train-start',{run,monitor:key,fresh:!!fresh,existingSamples:existing.length,verify:$('verify').value,target:coverageTarget()});
   fastFit=true;
@@ -366,12 +396,16 @@ async function train(i,fresh){
         if(c.rows.length)logEvent('dot',{run,monitor:key,dot:'q'+q,target:c.target,frames:c.rows.length,camFrames:cams.map((_,k)=>c.rows.filter(r=>r.c[k]).length)})}
       model=fitAll()||model;
     }
-    const cov=newCoverage(key,rect);session.cov=cov;drawCoverage(cov);let announced=false;const resid=[],shapes=[];session.shapes=shapes;
+    const cov=newCoverage(key,rect);session.cov=cov;let announced=false,fails=0;
+    if(opts.refine){const only=weakRegions(key,cov);cov.only=only;session.refineRegions=[...only];
+      if(!only.size){await leaveMonitor();result.textContent='No weak regions on Monitor '+(i+1)+': every region is within the target.';return}}
+    drawCoverage(cov);const budget=opts.budget||36;const resid=[],shapes=[];session.shapes=shapes;
     while(!session.stop){
       if(session.paused){banner.textContent=title+' · PAUSED – press Space to resume';await sleep(150);continue}
       const [fx,fy]=nextPoint(cov),reg=cov.last;
       if(!n)banner.textContent=title+' · training – look at the dot (dots go to the weakest region; the grid shows the error per region before learning)';
-      const g=key+'#'+run+':'+n,c=await collect(fx,fy,g,700,600,true);if(!c.rows.length)continue;
+      const g=key+'#'+run+':'+n,c=await collect(fx,fy,g,700,600,true);
+      if(!c.rows.length){const q=(session.dotQ||[]).slice(-1)[0];if(++fails>=4){fails=0;session.paused=true;banner.textContent=title+' · PAUSED – '+((q&&q.reason)||'could not get clean samples')+' · fix it, then press Space to resume'}continue}fails=0;
       let err=null,pre=null,shape=null;if(model){pre=meanPred(c.rows);if(pre){const dx=pre.x-c.target.x,dy=pre.y-c.target.y;err=Math.hypot(dx,dy);errors.push(err);
         // Region error excludes this session's constant offset (median of the last 10 dots' residuals): that part is
         // posture drift which Recenter fixes, not something more dots in a region can teach the model.
@@ -381,7 +415,7 @@ async function train(i,fresh){
       const v=await verify(c.p,c.target,g,c.cx,c.cy);c.p.remove();
       if(v.rows.length){session.samples.push(...v.rows);model=fitAll()||model}
       if(v.hit!==null){tried++;if(v.hit){hits++;hitMs.push(v.ms)}}
-      n++;
+      n++;session.hits=hits;session.tried=tried;session.n=n;
       logEvent('dot',{run,monitor:key,dot:n,target:{x:Math.round(c.target.x),y:Math.round(c.target.y)},pred:pre&&{x:Math.round(pre.x),y:Math.round(pre.y)},preErr:err===null?null:Math.round(err),hit:v.hit,ms:Math.round(v.ms),frames:c.rows.length+v.rows.length,
         camFrames:cams.map((_,k)=>c.rows.concat(v.rows).filter(r=>r.c[k]).length),cv:model&&(model.routedCvErrorPx??model.cvErrorPx)});
       const verdict=coverageVerdict(cov,shapes);banner.textContent=title+' · '+verdict.text;banner.style.background=verdict.done?'#0d3b1e':'';
@@ -389,6 +423,7 @@ async function train(i,fresh){
       const offTxt=resid.length>=5?' · session offset ('+Math.round(median(resid.slice(-10).map(r=>r[0])))+', '+Math.round(median(resid.slice(-10).map(r=>r[1])))+') px'+(median(resid.slice(-10).map(r=>r[1]))>0?' (reads low)':' (reads high)'):'';
       hud.textContent='dot '+n+(err===null?'':' · '+Math.round(err)+' px off before learning'+(shape!==null&&shape!==err?' ('+Math.round(shape)+' without the offset)':''))+offTxt+' · recent avg '+avg(errors.slice(-8))+' px (first '+avg(errors.slice(0,8))+')'
         +(tried?' · registered '+hits+'/'+tried+' ('+(v.hit?'✓ last':'✗ last')+' · '+Math.round(100*hits/tried)+'%'+(hitMs.length?', avg '+(avg(hitMs)/1000).toFixed(1)+' s':'')+')':'')+' · '+cvText(model)+(session.saveError?' · ⚠ NOT SAVED: '+session.saveError:'')+' · Space pause · Enter/Esc finish';
+      if(opts.refine&&(n>=budget||[...cov.only].every(r=>regOk(cov.regions[r],coverageTarget())))){banner.textContent=title+' · done – '+(n>=budget?'dot budget reached':'weak regions are within the target')+'. Saving…';await sleep(900);session.stop=true}
       if(n%8===0)save().catch(e=>console.warn('autosave failed',e));
     }
     // Return to the setup screen right away; the (large) save finishes in the background.
@@ -397,7 +432,7 @@ async function train(i,fresh){
     savingNow=true;try{await save(sess)}finally{savingNow=false}
     // Full refit (with the kernel correction layer, skipped during training for speed) from the saved store.
     fastFit=false;try{const full=fitAll();if(full){model=full;await api('/api/model',{epoch,model,cameras:camConfig()})}}catch(e){console.warn('full refit failed',e)}
-    result.textContent='Saved Monitor '+(i+1)+': '+new Set(sess.samples.map(r=>r.g)).size+' dots'+(errors.length?' · pre-learning error went from ~'+avg(errors.slice(0,8))+' px to ~'+avg(errors.slice(-8))+' px':'')+(tried?' · dots registered in zone: '+hits+'/'+tried:'')+(sess.cov?' · '+coverageVerdict(sess.cov,sess.shapes||[]).text.replace(/ – press Enter.*$/,''):'')+(model&&model.fit===MODEL_FIT?' · '+cvText(model):'')+'. Now run Test accuracy for an honest number.';
+    trainedOk=true;result.textContent='Saved Monitor '+(i+1)+': '+new Set(sess.samples.map(r=>r.g)).size+' dots'+(errors.length?' · pre-learning error went from ~'+avg(errors.slice(0,8))+' px to ~'+avg(errors.slice(-8))+' px':'')+(tried?' · dots registered in zone: '+hits+'/'+tried:'')+(sess.cov?' · '+coverageVerdict(sess.cov,sess.shapes||[]).text.replace(/ – press Enter.*$/,''):'')+(model&&model.fit===MODEL_FIT?' · '+cvText(model):'')+'. Now run Test accuracy for an honest number.';
     try{logEvent('train-end',{run,monitor:key,dots:n,hits,tried,regions:sess.cov&&sess.cov.regions.map(r=>({est:regEst(r)&&Math.round(regEst(r)),n:r.errs.length,live:r.live})),krr:!!(model&&Object.values(model.variants).some(v=>v.krr)),cv:model&&(model.routedCvErrorPx??model.cvErrorPx),variants:model&&model.variants&&Object.fromEntries(Object.entries(model.variants).map(([k,v])=>[k,v.cvErrorPx]))})}catch(e){console.warn('train-end log failed',e)}
   }catch(e){result.textContent='Training was NOT saved: '+e.message+(localStorage.getItem('eyePending')?' – a local copy is kept and will be uploaded when the server is back (reload this page).':'')}
   finally{fastFit=false;if(session)await leaveMonitor();renderMonitors()}
@@ -451,7 +486,7 @@ async function testAccuracy(i){
         +(Object.keys(camMed).length>1?' · by camera '+Object.entries(camMed).map(([k,v])=>variantName(k)+' '+v).join(', '):'');
       banner.textContent='Test done – white dot = target, red = estimate, circle = jitter. Press A to apply the measured offset as drift correction, any other key to return.';hud.textContent=line;result.textContent=line;
       const dots=Object.values(store.monitors).reduce((a,m)=>a+new Set(m.samples.map(x=>x.g)).size,0);
-      const entry={time:Date.now(),monitorIndex:i,monitor:key,label:s.label,summary,dots,cameras:camConfig(),camStats:camStats(),cv:model.routedCvErrorPx!=null?model.routedCvErrorPx:model.cvErrorPx,routed:!!model.perMonitor,verify:$('verify').value,
+      const entry={time:Date.now(),monitorIndex:i,monitor:key,label:s.label,summary,regions:testRegions(ok),display:{x:rect.left,y:rect.top,w:rect.width,h:rect.height},dots,cameras:camConfig(),camStats:camStats(),cv:model.routedCvErrorPx!=null?model.routedCvErrorPx:model.cvErrorPx,routed:!!model.perMonitor,verify:$('verify').value,
         points:ok.map(q=>({tx:Math.round(q.target.x),ty:Math.round(q.target.y),px:Math.round(q.pred.x),py:Math.round(q.pred.y),jitter:Math.round(q.jitter),right:q.right,perCam:q.perCam,variant:q.variant}))};
       api('/api/accuracy',entry).then(loadHistory).catch(e=>{result.textContent=line+NL+'⚠ result not saved: '+e.message});
       // Raw per-camera features of every test fixation, so models can be compared offline against real test data.
@@ -645,21 +680,66 @@ async function init(){
     if(Object.keys(store.monitors).length&&(!model||model.fit!==MODEL_FIT||(model.perMonitor&&model.perMonitor.some(p=>stale.includes(p.key)))||(liveTrained>=2&&!model.perMonitor))){
       model=fitAll();if(model)api('/api/model',{epoch,model,cameras:camConfig()}).then(()=>{result.textContent=(result.textContent?result.textContent+NL:'')+'Refit and saved the gaze model from your training data.'}).catch(e=>console.warn('model save failed',e));
       if(stale.length)result.textContent='Ignoring stale training '+stale.join(', ')+' (matches no connected monitor) – remove it below.'}
-    renderMonitors();setInterval(()=>{if(phase!=='training'&&phase!=='testing')renderMonitors()},3000);
+    renderMonitors();loadArchive();setInterval(()=>{if(phase!=='training'&&phase!=='testing')renderMonitors()},3000);
     $('done').onclick=async()=>{
+      const gaps=coverageGaps();if(gaps.length&&!confirm('Some monitors have thin training:\n'+gaps.join('\n')+'\n\nHand off anyway?'))return;
       try{
         // Persist the refit model before handing off so the native worker uses exactly what this page uses.
         if(model)await api('/api/model',{epoch,model,cameras:camConfig()});
         const out=await api('/api/tracking/start',{});
         for(const c of cams){c.stream&&c.stream.getTracks().forEach(t=>t.stop());c.video.srcObject=null;c.landmarker=null}
         smoothed=null;gaze.style.display='none';
-        setStatus('Desktop tracker is running ('+(out.cameras||cams.length)+' camera(s), '+(model&&model.perMonitor?'per-monitor':'combined')+' model). You can close this window; reopen it to train or test more.');
+        // Confirm the worker stayed alive for a few seconds before claiming success.
+        setStatus('Desktop tracker starting…');let h=null;for(let k=0;k<6;k++){await sleep(700);try{h=await api('/api/health')}catch{h=null}if(h&&(h.workerExitCode!==undefined||!h.worker))break}
+        if(h&&h.worker)setStatus('Desktop tracker is running ('+(out.cameras||cams.length)+' camera(s), '+(model&&model.perMonitor?'per-monitor':'combined')+' model). You can close this window; reopen it to train or test more.');
+        else{setStatus('Desktop tracker crashed: '+((h&&h.workerLastError)||'no worker process (see the knowhow eye-tracking terminal)'));result.textContent='Worker exit code '+(h&&h.workerExitCode)+(h&&h.workerLastError?' · '+h.workerLastError:'')}
       }catch(e){result.textContent='Desktop tracker could not start: '+e.message}};
-    $('reset').onclick=async()=>{if(!confirm('Forget training for all monitors? (The old data is archived on disk, not lost.)'))return;
+    $('trainAll').onclick=()=>trainAll();
+    $('reset').onclick=async()=>{if(!confirm('Forget training for all monitors? The data is archived (training archive + a copy of calibration.json), not lost: use Restore in the archive panel.'))return;
       try{const out=await api('/api/calibration/reset',{});epoch=out.epoch;store={version:4,monitors:{}};model=null;smoothed=null;liveMon=-1;gaze.style.display='none';localStorage.removeItem('eyePending');
         result.textContent='Training cleared'+(out.archived?' (previous data archived to '+out.archived+')':'')+'.';logEvent('reset',{archived:out.archived||null});renderMonitors()}
       catch(e){result.textContent='Could NOT clear training: '+e.message}};
     loop();
   }catch(e){console.error(e);setStatus('Setup failed: '+e.message)}
 }
+// ---- per-monitor coverage, accuracy heatmap, refinement, archive ----
+const MIN_REGION_DOTS=2;
+function sessionMeta(s){const q=s.dotQ||[],ok=q.filter(d=>!d.rejected),sum=k=>ok.reduce((a,d)=>a+(d[k]||0),0);
+  return {run:s.run,startedAt:s.startedAt,endedAt:Date.now(),refine:!!s.refine,refineRegions:s.refineRegions,dots:s.n||ok.length,hits:s.hits,tried:s.tried,
+    quality:{dots:ok.length,rejectedDots:q.length-ok.length,keptFramePct:sum('total')?Math.round(100*sum('kept')/sum('total')):null,blinkFrames:sum('blink'),irisRejected:sum('iris'),headRejected:sum('head'),avgWeight:ok.length?Math.round(100*sum('w')/ok.length)/100:null,avgDispersion:ok.length?+(sum('disp')/ok.length).toFixed(4):null},
+    regions:s.cov?s.cov.regions.map(r=>({est:regEst(r)&&Math.round(regEst(r)),n:r.errs.length,live:r.live})):null,
+    cameraStats:camStats(),display:{x:s.rect.left,y:s.rect.top,width:s.rect.width,height:s.rect.height,label:s.label,dpr:devicePixelRatio},dotQuality:q.slice(-400)}}
+function testRegions(ok){const r=Array.from({length:REG_C*REG_R},()=>[]);ok.forEach(q=>r[regionOf(q.cx/innerWidth,q.cy/innerHeight)].push(q.err));return r.map(v=>v.length?Math.round(median(v)):null)}
+function latestTest(key){for(let i=accList.length-1;i>=0;i--)if(accList[i].monitor===key)return accList[i];return null}
+function dotRegions(key,rect){const c=Array.from({length:REG_C*REG_R},()=>new Set()),m=store.monitors[key];if(!m)return c.map(()=>0);
+  for(const r of m.samples){const fx=(r.x-rect.left)/rect.width,fy=(r.y-rect.top)/rect.height;if(fx<0||fx>1||fy<0||fy>1)continue;c[regionOf(fx,fy)].add(r.g)}return c.map(x=>x.size)}
+function weakRegions(key,cov){const t=coverageTarget(),weak=new Set(),lt=latestTest(key);
+  cov.regions.forEach((r,i)=>{if(!regOk(r,t))weak.add(i);if(lt&&lt.regions&&lt.regions[i]!=null&&lt.regions[i]>t)weak.add(i)});
+  if(weak.size>6){const sc=i=>(cov.regions[i].errs.length?regEst(cov.regions[i]):1e5)+((lt&&lt.regions&&lt.regions[i])||0);return new Set([...weak].sort((a,b)=>sc(b)-sc(a)).slice(0,6))}
+  return weak}
+function coverageGaps(){const out=[];screens.forEach((s,i)=>{const k=keyOf(s),m=store.monitors[k];if(!m){out.push('Monitor '+(i+1)+': not trained');return}
+  const c=dotRegions(k,{left:s.left,top:s.top,width:s.width,height:s.height}),thin=c.filter(n=>n<MIN_REGION_DOTS).length;if(thin)out.push('Monitor '+(i+1)+': '+thin+' of '+c.length+' regions have fewer than '+MIN_REGION_DOTS+' dots')});return out}
+function monitorExtras(i,k,s){const m=store.monitors[k];if(!m)return null;const t=coverageTarget(),lt=latestTest(k),cnt=dotRegions(k,{left:s.left,top:s.top,width:s.width,height:s.height});
+  const d=document.createElement('div');d.className='monx';
+  const cells=cnt.map((n,r)=>{const e=lt&&lt.regions?lt.regions[r]:null,col=e==null?(n<MIN_REGION_DOTS?'#ff6b6b22':'#ffffff0a'):e<=t?'#42ff7926':e<=1.5*t?'#ffcc3730':'#ff6b6b35';
+    return '<div style="background:'+col+'" title="region '+(r+1)+': '+n+' dots'+(e!=null?', test error '+e+' px':'')+'">'+(e!=null?e+'px':'–')+'<small>'+n+' dots</small></div>'}).join('');
+  let acc='<span class="todo">no accuracy test yet</span>';if(lt&&lt.summary){const a=lt.summary;acc='last test '+new Date(lt.time).toLocaleString()+': median <b>'+a.median+'</b> px · p90 '+a.p90+' · ≤150 '+a.in150+'% · ≤250 '+a.in250+'% · in box '+a.inBox+'% · L/C/R '+a.left+'/'+a.center+'/'+a.right+' · jitter '+a.jitter+(a.byCamera&&Object.keys(a.byCamera).length?' · by camera '+Object.entries(a.byCamera).map(([v,e])=>variantName(v)+' '+e).join(', '):'')}
+  d.innerHTML='<div class="hm">'+cells+'</div><div class="muted">'+acc+'<br>Heatmap: median test error per region (green ≤ target) and dots per region; red-tinted cells have too few dots.</div>';return d}
+let archiveData=null;
+async function loadArchive(){try{archiveData=await api('/api/archive');renderArchive()}catch(e){const el=$('archive');if(el)el.textContent='Archive unavailable: '+e.message}}
+function renderArchive(){const el=$('archive');if(!el||!archiveData)return;const sess=archiveData.sessions||[];
+  const work=Object.entries(store.monitors).map(([k,m])=>k+': '+new Set(m.samples.map(x=>x.g)).size+' dots / '+m.samples.length+' rows in the working set').join(' · ')||'working set empty';
+  const rows=sess.slice().reverse().map(a=>'<tr><td>'+new Date(a.updatedAt).toLocaleString()+'</td><td>'+a.monitorKey+'</td><td>'+a.run+'</td><td>'+a.dots+'</td><td>'+a.rows+'</td><td>'+((a.cameras||[]).length||'?')+' cam</td><td>'+(a.quality&&a.quality.keptFramePct!=null?a.quality.keptFramePct+'% kept':'–')+'</td><td><button class="secondary" data-rm="'+a.id+'">Remove</button></td></tr>').join('');
+  const keys=[...new Set(sess.map(a=>a.monitorKey))];
+  el.innerHTML='<div class="status" style="margin:10px 0 4px">Training data archive</div><div class="muted">Every saved dot is also kept permanently in <code>'+archiveData.dir+'</code> with its cameras, display geometry and quality. <b>Forget all</b>, <b>Retrain fresh</b> and a camera change only empty the working set – the data stays here. Working set: '+work+'. Archive: '+sess.length+' session(s), '+sess.reduce((a,x)=>a+x.dots,0)+' dots.</div>'
+    +(sess.length?'<table><tr><th>updated</th><th>monitor</th><th>run</th><th>dots</th><th>rows</th><th>cams</th><th>quality</th><th></th></tr>'+rows+'</table>':'')
+    +'<div id="archActions">'+keys.map(k=>'<button class="secondary" data-restore="'+k+'">Restore '+k+' into working set</button>').join('')+(sess.length?'<button class="secondary" id="archExport">Export archive (JSON)</button>':'')+'</div>';
+  el.querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{if(!confirm('Remove this session from the archive? (It is moved to training-archive/removed/ on disk.)'))return;try{await api('/api/archive/remove',{id:b.dataset.rm});result.textContent='Archive session moved to removed/.'}catch(e){result.textContent='Remove failed: '+e.message}loadArchive()});
+  el.querySelectorAll('[data-restore]').forEach(b=>b.onclick=async()=>{try{const out=await api('/api/archive/restore',{epoch,key:b.dataset.restore,cameras:camConfig()},60000);
+    if(out.store)store=out.store;if(out.restored){model=fitAll();if(model)await api('/api/model',{epoch,model,cameras:camConfig()});result.textContent='Restored '+out.restored+' archived rows into the working set and refit the model.'}else result.textContent='Nothing to restore: the working set already has these dots (or the archive was recorded with a different camera setup).';logEvent('archive-restore',{monitor:b.dataset.restore,rows:out.restored})}catch(e){result.textContent='Restore failed: '+e.message}renderMonitors();loadArchive()});
+  const ex=$('archExport');if(ex)ex.onclick=async()=>{try{const all=[];for(const a of sess)all.push(await api('/api/archive/session?id='+encodeURIComponent(a.id),undefined,60000));
+    const url=URL.createObjectURL(new Blob([JSON.stringify(all)],{type:'application/json'})),l=document.createElement('a');l.href=url;l.download='eye-training-archive-'+new Date().toISOString().slice(0,10)+'.json';l.click();setTimeout(()=>URL.revokeObjectURL(url),5000)}catch(e){result.textContent='Export failed: '+e.message}}}
+// Guided flow: train each connected monitor in order (a click between monitors satisfies the fullscreen user-gesture rule).
+async function trainAll(){for(let i=0;i<screens.length;i++){if(!confirm('Train Monitor '+(i+1)+' of '+screens.length+' ('+screens[i].label+')? Cancel to stop.'))return;await train(i,false);if(!trainedOk){result.textContent='Stopped the guided flow: Monitor '+(i+1)+' was not saved.';return}}
+  result.textContent='All '+screens.length+' monitors trained. Test accuracy on each, then Done.'}
 init();

@@ -14,6 +14,12 @@ export class ComputerUseAgent extends BaseAgent {
   ) {
     super(context);
     this.setModelPreferences([{ model, provider }]);
+    // Pre-enable computer-use (including overlay) and execCommand tools at startup
+    // so the agent can act immediately without wasting turns on listAvailableTools/enableTools.
+    const lazyTools = this.tools as any;
+    if (typeof lazyTools?.enableTools === "function") {
+      lazyTools.enableTools(["computerUse*", "execCommand"]);
+    }
   }
 
   async getInitialMessages(userInput: string): Promise<Message[]> {
@@ -23,11 +29,11 @@ export class ComputerUseAgent extends BaseAgent {
         role: "system",
         content:
           `${instructions}\n\nYou are being controlled conversationally by voice. ` +
-          "Keep spoken responses concise and act promptly. Use computer-use tools only when the " +
-          "request actually concerns the visible screen, GUI, mouse, or keyboard. For factual " +
-          "questions and direct operating-system queries, prefer the normal Knowhow tools: enable " +
-          "and use execCommand for shell commands (for example date/time) rather than opening or " +
-          "driving a terminal window through the GUI.",
+          "Keep spoken responses concise and act promptly. Your computerUse* tools (including " +
+          "screen/displays, mouse/keyboard, accessibility, and the persistent multi-monitor " +
+          "HTML/WebGL overlay tools) and execCommand are already enabled — call them directly " +
+          "without calling listAvailableTools/enableTools first. Use execCommand for shell/OS " +
+          "queries (like date/time) rather than driving a terminal window through the GUI.",
       },
       { role: "user", content: userInput },
     ];

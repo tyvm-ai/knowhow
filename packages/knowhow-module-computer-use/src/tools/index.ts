@@ -1,3 +1,4 @@
+import { getHtmlOverlayService } from "../htmlOverlay";
 import { ComputerUseService, Region } from "../contracts";
 import {
   ClickColorSequenceOptions,
@@ -1705,4 +1706,85 @@ export async function computerUseListAutomationExtensions(
   return JSON.stringify({
     extensions: exts.map((e) => ({ name: e.name, description: e.description, typings: e.typings ?? null })),
   }, null, 2);
+}
+
+// ── desktop overlay (HTML/WebGL WKWebView + native primitives) ─────────────
+
+export async function computerUseOverlayMount(
+  this: ToolsService,
+  id: string,
+  html?: string,
+  css?: string,
+  js?: string,
+  scripts?: string[],
+  x?: number,
+  y?: number,
+  width?: number,
+  height?: number,
+  zIndex?: number,
+  interactive?: boolean
+): Promise<string> {
+  const overlay = getHtmlOverlayService();
+  const result = await overlay.mountLayer({
+    id,
+    html,
+    css,
+    js,
+    scripts,
+    x,
+    y,
+    width,
+    height,
+    zIndex,
+    interactive,
+  });
+  return JSON.stringify(result);
+}
+
+export async function computerUseOverlayEval(
+  this: ToolsService,
+  js: string
+): Promise<string> {
+  const overlay = getHtmlOverlayService();
+  const result = await overlay.evalJs(js);
+  return JSON.stringify({ ok: true, result: result ?? null });
+}
+
+export async function computerUseOverlayGet(this: ToolsService): Promise<string> {
+  const overlay = getHtmlOverlayService();
+  return JSON.stringify(await overlay.getStateAsync(), null, 2);
+}
+
+export async function computerUseOverlayClear(
+  this: ToolsService,
+  id?: string
+): Promise<string> {
+  const overlay = getHtmlOverlayService();
+  if (id) {
+    const result = await overlay.unmountLayer(id);
+    return JSON.stringify(result);
+  }
+  const result = await overlay.clear();
+  try {
+    const svc = getService(this) as any;
+    if (typeof svc.clearOverlay === "function") {
+      await svc.clearOverlay();
+    }
+  } catch {
+    // ignore if native driver overlay isn't active
+  }
+  return JSON.stringify(result);
+}
+
+export async function computerUseOverlayDraw(
+  this: ToolsService,
+  shapes: any[],
+  durationMs?: number
+): Promise<string> {
+  const svc = getService(this) as any;
+  if (typeof svc.showOverlay !== "function") {
+    return JSON.stringify({ error: "showOverlay is not supported by the current ComputerService driver" });
+  }
+  await svc.showOverlay(shapes, durationMs);
+  return JSON.stringify({ ok: true, count: shapes.length });
 }
