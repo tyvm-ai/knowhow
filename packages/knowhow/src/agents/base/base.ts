@@ -26,6 +26,7 @@ import {
   resolveFinalAnswerReuse,
   isFinalAnswerReuseCall,
   isFinalAnswerReuse,
+  normalizePlainFinalAnswer,
   findReusableAssistantContent,
   messageText,
 } from "./continuation";
@@ -1605,6 +1606,12 @@ export abstract class BaseAgent implements IAgent {
       this.log("agent response cost: " + response?.usd_cost);
       this.imageErrorRecoveries = 0;
 
+      if (response.choices.length === 1 && !isMissingTool &&
+          this.requiredToolNames.includes("finalAnswer")) {
+        const choice = response.choices[0];
+        choice.message = normalizePlainFinalAnswer(choice.message);
+      }
+
       // Typically, there's only one choice in the array, but you could have many
       // If you set `n` to more than 1, you will get multiple choices
       // Collect all tool calls across all choices up front.
@@ -1627,7 +1634,9 @@ export abstract class BaseAgent implements IAgent {
 
         this.logMessages([lastMessage]);
 
-        const lastMessageText = messageText(lastMessage);
+        const text = messageText(lastMessage);
+        // A marker alongside a real tool call isn't an answer either.
+        const lastMessageText = isFinalAnswerReuse(text) ? "" : text;
         if (!lastMessage.tool_calls?.length && lastMessageText) {
           // Plain-text turn: candidate answer for finalAnswer("final_answer").
           this.lastAssistantContent = lastMessageText;
@@ -1693,9 +1702,23 @@ export abstract class BaseAgent implements IAgent {
               await this.unpaused();
             }
 
-            const toolMessages = await this.processToolMessages(
-              resolveFinalAnswerReuse(toolCall, resolvedReuse)
+            const resolvedToolCall = resolveFinalAnswerReuse(
+              toolCall,
+              resolvedReuse
             );
+            if (isFinalAnswerReuseCall(resolvedToolCall)) {
+              const errorMsg =
+                'Error: "final_answer" can only be used if you have already written the complete answer in your immediately preceding assistant message, but there is no previous assistant message to reuse. Please call finalAnswer with your full answer.';
+              messages.push({
+                role: "tool",
+                tool_call_id: toolCall.id,
+                name: toolCall.function?.name,
+                content: errorMsg,
+              } as Message);
+              continue;
+            }
+
+            const toolMessages = await this.processToolMessages(resolvedToolCall);
             // Add the tool responses to the thread
             messages.push(...(toolMessages as Message[]));
 
@@ -1715,6 +1738,11 @@ export abstract class BaseAgent implements IAgent {
                 const recovered = findReusableAssistantContent(messages);
                 if (recovered) {
                   finalMessage.content = recovered;
+                } else {
+                  finalMessage.content =
+                    'Error: "final_answer" can only be used if you have already written the complete answer in your immediately preceding assistant message, but there is no previous assistant message to reuse. Please call finalAnswer with your full answer.';
+                  this.updateCurrentThread(messages);
+                  return this.call(userInput, messages);
                 }
               }
 

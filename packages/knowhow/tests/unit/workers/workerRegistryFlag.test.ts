@@ -8,7 +8,7 @@ describe("CLI-side worker launchers pass --accept-remote-control (sf4)", () => {
   });
   it("`worker --register` collects consent before registering", () => {
     const w = read("worker.ts");
-    const reg = w.indexOf("options?.register");
+    const reg = w.indexOf("if (options?.register)");
     expect(w.slice(reg, reg + 400)).toMatch(/requireConsent/);
   });
   it("sandbox path stays automatic-consent", () => {

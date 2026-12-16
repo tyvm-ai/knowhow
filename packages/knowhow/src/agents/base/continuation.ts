@@ -1,4 +1,4 @@
-import { Message } from "../../clients/types";
+import { Message, OutputMessage } from "../../clients/types";
 
 /**
  * Decide whether the agent loop must inject the "you did not call a required
@@ -74,6 +74,27 @@ const REUSE_PATTERN = /^["'`<\[]*\s*(final[_\s-]?answer)\s*["'`>\]]*[.!]*$/i;
 /** True when `answer` is the reuse sentinel (e.g. "final_answer", "finalAnswer"). */
 export function isFinalAnswerReuse(answer: unknown): boolean {
   return typeof answer === "string" && REUSE_PATTERN.test(answer.trim());
+}
+
+/** Route a standalone reuse request through normal tool validation and completion. */
+export function normalizePlainFinalAnswer(message: OutputMessage): OutputMessage {
+  if (message.role !== "assistant" || message.tool_calls?.length ||
+      !isFinalAnswerReuse(messageText(message))) return message;
+
+  return {
+    ...message,
+    content: "",
+    tool_calls: [
+      {
+        id: `call_reuse_${Date.now()}`,
+        type: "function",
+        function: {
+          name: "finalAnswer",
+          arguments: JSON.stringify({ answer: FINAL_ANSWER_REUSE_TOKEN }),
+        },
+      },
+    ],
+  };
 }
 
 /**

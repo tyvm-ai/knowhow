@@ -154,7 +154,7 @@ export const includedTools = [
           answer: {
             type: "string",
             description:
-              "The AI's answer to be displayed to the user as the full explanation of the task and what was done. If your immediately preceding assistant message already contains the complete answer, pass exactly \"final_answer\" to reuse that message verbatim instead of repeating it.",
+              "The AI's answer to be displayed to the user as the full explanation of the task and what was done. ONLY pass \"final_answer\" if you have already written the complete answer in your immediately preceding assistant message (it will be reused verbatim). Never pass \"final_answer\" if you have not already stated the answer in a previous assistant message, as doing so will fail.",
           },
         },
         required: ["answer"],

@@ -2,10 +2,42 @@ import {
   shouldNagForRequiredTool,
   buildRequiredToolNag,
   isFinalAnswerReuse,
+  isFinalAnswerReuseCall,
+  normalizePlainFinalAnswer,
   resolveFinalAnswerReuse,
   messageText,
   findReusableAssistantContent,
 } from "../../src/agents/base/continuation";
+import { finalAnswer } from "../../src/agents/tools/finalAnswer";
+describe("plain final_answer", () => {
+  const marker = { role: "assistant" as const, content: "final_answer" };
+  const normalized = normalizePlainFinalAnswer(marker);
+  const call = normalized.tool_calls![0];
+
+  it("reuses the newest non-marker assistant text", () => {
+    const answer = findReusableAssistantContent([
+      { ...marker, content: "old" },
+      { ...marker, content: "latest" },
+      marker,
+      normalized,
+    ]);
+    const resolved = resolveFinalAnswerReuse(call, answer);
+    expect(JSON.parse(resolved.function.arguments)).toEqual({ answer: "latest" });
+  });
+
+  it("routes missing content to the unresolved-call guard", () => {
+    expect(normalized.content).toBe("");
+    const answer = findReusableAssistantContent([normalized]);
+    expect(isFinalAnswerReuseCall(resolveFinalAnswerReuse(call, answer))).toBe(true);
+  });
+
+  it("leaves real calls and prose alone", () => {
+    const prose = { ...marker, content: "Use final_answer here" };
+    expect(normalizePlainFinalAnswer(prose)).toBe(prose);
+    expect(normalizePlainFinalAnswer(normalized)).toBe(normalized);
+  });
+});
+
 
 describe("shouldNagForRequiredTool", () => {
   it("does not nag after tool results", () => {
@@ -206,5 +238,16 @@ describe("findReusableAssistantContent", () => {
     expect(
       findReusableAssistantContent([{ role: "assistant", content: "final_answer" }] as any)
     ).toBeNull();
+  });
+});
+
+describe("finalAnswer tool", () => {
+  it("throws when called with the reuse sentinel without prior content", () => {
+    expect(() => finalAnswer("final_answer")).toThrow(/previous assistant message/i);
+    expect(() => finalAnswer("finalAnswer")).toThrow(/previous assistant message/i);
+  });
+
+  it("returns normal answers unchanged", () => {
+    expect(finalAnswer("All done")).toBe("All done");
   });
 });

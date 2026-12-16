@@ -141,7 +141,7 @@ describe("LanguagePlugin - Content-Based Triggering", () => {
     const eventData = JSON.parse(workflowContent![1]);
     expect(eventData.type).toBe("language_context_trigger");
     expect(eventData.matchingTerms).toContain("test(");
-    expect(eventData.contextMessage).toContain("Jest testing best practices");
+    expect(JSON.stringify(eventData.resolvedSources)).toContain("Jest testing best practices");
   });
 
   test("should not trigger when file content doesn't match", async () => {
