@@ -464,6 +464,34 @@ export class InputQueueManager {
     this.drawFooter();
   }
 
+  /**
+   * Current text in the pending ask() line (including any user edits), or
+   * undefined when no question is pending.
+   */
+  getLiveLine(): string | undefined {
+    if (!InputQueueManager.rl || this.stack.length === 0) return undefined;
+    this.syncFromReadline();
+    return this.currentLine;
+  }
+
+  /**
+   * Replace the text of the pending ask() line from outside (e.g. streamed
+   * speech-to-text). The panel is redrawn cleanly, the cursor ends at the end
+   * of the text, and pressing Enter resolves ask() with exactly this text.
+   * Returns false (and does nothing) when no question is pending.
+   */
+  setLiveLine(next: string): boolean {
+    if (!InputQueueManager.rl || this.stack.length === 0) return false;
+    const wasVisible = this.beforeOutput();
+    this.currentLine = next.replace(/[\r\n]+/g, " ");
+    // History navigation state no longer matches what is shown.
+    this.historyIndex = -1;
+    this.savedLineBeforeHistory = "";
+    this.historyEdits.clear();
+    this.afterOutput(wasVisible);
+    return true;
+  }
+
   private render(): void {
     if (!InputQueueManager.rl) return;
     const current = this.peek();

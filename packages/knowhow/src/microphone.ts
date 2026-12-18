@@ -1,8 +1,22 @@
-import { exec } from "child_process";
+import { exec, spawn } from "child_process";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
-import { execAsync, ask } from "./utils";
+import { execAsync, ask, getLiveInput, setLiveInput } from "./utils";
 import { convertToText, convertAudioToText } from "./conversion";
+import {
+  VOICE_START_PROMPT,
+  VOICE_STREAMING_PROMPT,
+  VOICE_LEGACY_STOP_PROMPT,
+  DEFAULT_SEGMENT_SECONDS,
+  ChunkTranscriptionQueue,
+  appendTranscript,
+  buildSegmentCommand,
+  combineSubmitted,
+  completedSegments,
+  isCommandInput,
+  isStreamingEnabled,
+} from "./voiceStreaming";
 
 interface MicrophoneConfig {
   defaultMic: string | null;
@@ -86,10 +100,8 @@ export async function ensureDefaultMic(): Promise<string> {
   return mic;
 }
 
-// This isn't likely to work for everyone
-export async function recordAudio() {
-  const filePath = "/tmp/knowhow.wav";
-  const audioFile = fs.createWriteStream(filePath, { encoding: "binary" });
+/** Resolve the shell command that records the microphone (checks sox / device first). */
+async function prepareRecordCommand(): Promise<string> {
   const defaultMic = getDefaultMic();
   const hasSox = await execAsync("which sox").catch(() => false);
 
@@ -124,31 +136,166 @@ sudo apt-get install sox libsox-fmt-all
     setMicCommand(defaultCommand);
   }
 
+
+  return recordCommand;
+}
+
+// This isn't likely to work for everyone
+export async function recordAudio() {
+  const recordCommand = await prepareRecordCommand();
   const task = exec(recordCommand);
 
   return { stop: () => task.kill() };
 }
 
-export async function voiceToText() {
-  // Allow user to type commands to exit voice mode or press Enter to record
-  const startInput = await ask("Press Enter to Start Recording (or type a command to exit): ", []);
-  
-  // If user typed anything other than empty string, return it (e.g., /voice, /exit, etc.)
+/** Audio shorter than this (header + a few ms) is not worth sending to Whisper. */
+const MIN_SEGMENT_BYTES = 2000;
+const SEGMENT_POLL_MS = 1000;
+
+async function transcribeSegment(file: string, prompt: string): Promise<string> {
+  if (fs.statSync(file).size < MIN_SEGMENT_BYTES) return "";
+  const { services } = require("./services") as typeof import("./services");
+  const result = await services().Clients.createAudioTranscription("openai", {
+    file: fs.readFileSync(file),
+    fileName: path.basename(file),
+    model: "whisper-1",
+    ...(prompt ? { prompt } : {}),
+  });
+  return result?.text || "";
+}
+
+/**
+ * Streaming voice input. Records fixed-length segments, transcribes each one as
+ * it completes (serially, via the same Whisper backend used for batch
+ * transcription) and appends the text to the live input line. Enter sends
+ * whatever is shown. Returns null if streaming can't be set up so the caller
+ * can fall back to the batch flow.
+ */
+async function voiceToTextStreaming(): Promise<string | null> {
+  let segmentDir: string | undefined;
+  let recorder: ReturnType<typeof spawn> | undefined;
+  try {
+    const recordCommand = await prepareRecordCommand();
+    segmentDir = fs.mkdtempSync(path.join(os.tmpdir(), "knowhow-voice-"));
+    const segmentCommand = buildSegmentCommand(
+      recordCommand,
+      segmentDir,
+      DEFAULT_SEGMENT_SECONDS
+    );
+    if (!segmentCommand) {
+      fs.rmSync(segmentDir, { recursive: true, force: true });
+      return null;
+    }
+    // `exec` replaces the shell so the signal below reaches sox itself.
+    recorder = spawn("sh", ["-c", `exec ${segmentCommand}`], {
+      stdio: "ignore",
+    });
+  } catch (e) {
+    console.error("Streaming voice setup failed, falling back:", e);
+    if (segmentDir) fs.rmSync(segmentDir, { recursive: true, force: true });
+    return null;
+  }
+
+  const dir = segmentDir;
+  const proc = recorder;
+  let recorderExited = false;
+  let recorderError: unknown;
+  const exited = new Promise<void>((resolve) => {
+    proc.on("error", (e) => {
+      recorderError = e;
+      recorderExited = true;
+      resolve();
+    });
+    proc.on("close", () => {
+      recorderExited = true;
+      resolve();
+    });
+  });
+
+  let submitted = false;
+  let tail = "";
+  const queue = new ChunkTranscriptionQueue(transcribeSegment, (chunk) => {
+    if (submitted) {
+      tail = appendTranscript(tail, chunk);
+    } else {
+      setLiveInput(appendTranscript(getLiveInput() ?? "", chunk));
+    }
+  });
+
+  const listSegments = () =>
+    fs
+      .readdirSync(dir)
+      .sort()
+      .map((f) => path.join(dir, f));
+  const poll = () => {
+    try {
+      completedSegments(listSegments(), recorderExited).forEach((f) =>
+        queue.push(f)
+      );
+    } catch {
+      // directory may be gone during shutdown
+    }
+  };
+  const timer = setInterval(poll, SEGMENT_POLL_MS);
+
+  try {
+    const answer = await ask(VOICE_STREAMING_PROMPT, []);
+    submitted = true;
+    clearInterval(timer);
+
+    // Stop recording (SIGINT lets sox finalize the last wav), then flush.
+    if (!recorderExited) proc.kill("SIGINT");
+    await Promise.race([
+      exited,
+      new Promise<void>((r) => setTimeout(r, 3000)),
+    ]);
+    // Treat the recorder as finished so the final segment is included.
+    recorderExited = true;
+    if (!isCommandInput(answer)) {
+      poll();
+      await queue.drain();
+    }
+
+    if (recorderError && !queue.text && !answer.trim()) {
+      console.error("Recording failed:", recorderError);
+    }
+    return combineSubmitted(answer, tail);
+  } finally {
+    clearInterval(timer);
+    if (!recorderExited) proc.kill("SIGKILL");
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Legacy flow: record everything, then transcribe the whole file once. */
+export async function voiceToTextBatch() {
+  // Press Enter to record, or type /voice (or any command) to leave voice mode
+  const startInput = await ask(VOICE_START_PROMPT, []);
+
+  // If user typed anything other than empty string, return it (e.g., /voice)
   if (startInput.trim() !== "") {
     return startInput;
   }
-  
+
   const recording = await recordAudio();
   console.log("Recording audio...");
-  
-  const stopInput = await ask("Press Enter to Stop Recording (or type a command to cancel): ", []);
+
+  const stopInput = await ask(VOICE_LEGACY_STOP_PROMPT, []);
   recording.stop();
   console.log("Stopped recording");
-  
-  // If user typed anything during recording, return it instead of transcribing
+
+  // If user typed anything during recording (e.g. /voice), return it instead
   if (stopInput.trim() !== "") {
     return stopInput;
   }
-  
+
   return convertAudioToText("/tmp/knowhow.wav", false);
+}
+
+export async function voiceToText(): Promise<string> {
+  if (isStreamingEnabled(process.env, process.stdout.isTTY)) {
+    const streamed = await voiceToTextStreaming();
+    if (streamed !== null) return streamed;
+  }
+  return voiceToTextBatch();
 }

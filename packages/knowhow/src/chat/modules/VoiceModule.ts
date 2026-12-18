@@ -39,14 +39,18 @@ export class VoiceModule extends BaseChatModule {
     const newVoiceMode = !context?.voiceMode;
     this.chatService?.setContext({ voiceMode: newVoiceMode });
 
-    console.log(`Voice mode: ${newVoiceMode ? "enabled" : "disabled"}`);
+    console.log(
+      newVoiceMode
+        ? "Voice mode enabled - speak, press Enter to send, enter /voice to exit"
+        : "Voice mode disabled"
+    );
   }
 
   private async getVoiceInput(prompt?: string): Promise<string> {
     try {
       // This would integrate with actual voice recognition
       // For now, we'll simulate it
-      console.log("🎤 Listening... (Press Enter to record)");
+      console.log("🎤 Listening... (enter /voice to exit)");
 
       const value = await voiceToText();
 
