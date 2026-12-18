@@ -190,6 +190,10 @@ Attached-mode controls (if your agent module supports them):
 ```text
 /voice
 ```
+Recording starts right away and transcribed text streams into the input line as you
+speak. Press Enter to send it, or enter `/voice` to exit voice mode. Set
+`KNOWHOW_VOICE_STREAMING=0` to use the older record-then-transcribe-once behaviour.
+See [docs/terminal-voice-streaming.md](docs/terminal-voice-streaming.md).
 
 ### Switching agents (the “fast path”)
 A typical workflow:
