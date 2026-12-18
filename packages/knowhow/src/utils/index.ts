@@ -50,6 +50,13 @@ export const afterInputPanelOutput = (wasVisible: boolean): void => {
   inputQueue.afterOutput(wasVisible);
 };
 
+/** Text currently in the pending ask() line, or undefined if none is pending. */
+export const getLiveInput = (): string | undefined => inputQueue.getLiveLine();
+
+/** Replace the text of the pending ask() line (e.g. streamed transcription). */
+export const setLiveInput = (text: string): boolean =>
+  inputQueue.setLiveLine(text);
+
 
 export const Marked = marked;
 
