@@ -31,6 +31,7 @@ import {
   REASONING_EFFORTS,
 } from "../clients/types";
 import { getConfig } from "../config";
+import type { BackfillTask } from "../services/AgentTaskBackfill";
 import {
   isFinalAnswerReuse,
   findReusableAssistantContent,
@@ -687,6 +688,143 @@ async function cmdSyncRemote(
   );
 }
 
+export interface AgentsSyncOptions {
+  index?: string;
+  since?: string;
+  dryRun?: boolean;
+  force?: boolean;
+  concurrency?: string | number;
+}
+
+/**
+ * `knowhow agents sync [taskId] [--since <when>]`: backfill finished local
+ * tasks to the knowhow backend, one remote session per task.
+ * Returns the process exit code (0 ok, 1 arg error or every sync failed).
+ */
+export async function cmdSync(
+  taskIdOrIndex: string | undefined,
+  opts: AgentsSyncOptions
+): Promise<number> {
+  const backfill = await import("../services/AgentTaskBackfill");
+  const value = opts.index ?? taskIdOrIndex;
+  if (!value && !opts.since) {
+    console.error("Provide a task ID, -i <number>, or --since <when> (e.g. --since \"10 days ago\").");
+    return 1;
+  }
+  const concurrency = Number(opts.concurrency ?? 3);
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    console.error(`Invalid --concurrency: ${opts.concurrency}`);
+    return 1;
+  }
+  let since: Date | undefined;
+  if (opts.since) {
+    since = backfill.parseSinceDate(opts.since);
+    if (!since) {
+      console.error(
+        `Could not parse --since "${opts.since}". Try "10 days ago", "2 weeks ago", "12h" or "2026-12-01".`
+      );
+      return 1;
+    }
+  }
+
+  const isRunning = (taskId: string, meta: any) =>
+    ACTIVE_STATUSES.has(getStatus(taskId, meta));
+  const classifyOpts = { since, force: opts.force, isRunning };
+
+  let tasks: BackfillTask[];
+  if (value) {
+    const resolvedId = resolveTaskId(value, true);
+    if (!resolvedId || !fs.existsSync(path.join(AGENTS_DIR, resolvedId))) {
+      console.error(`Task not found: ${value}`);
+      return 1;
+    }
+    tasks = [backfill.classifyTask(AGENTS_DIR, resolvedId, classifyOpts)];
+  } else {
+    tasks = backfill.scanTasks(AGENTS_DIR, classifyOpts);
+  }
+
+  const by = (c: string) => tasks.filter((t) => t.category === c);
+  const candidates = by("candidate");
+  const linked = by("linked");
+  const empty = by("empty");
+  const running = by("running");
+  const invalid = by("invalid");
+  const old = by("old");
+
+  console.log(
+    `Scanned ${tasks.length} task folder(s)` +
+      (since ? ` (since ${since.toISOString()})` : "") +
+      `:\n` +
+      (since ? `  before --since:          ${old.length}\n` : "") +
+      `  to sync:                 ${candidates.length}\n` +
+      `  skipped already linked:  ${linked.length}${opts.force ? "" : " (use --force to re-sync)"}\n` +
+      `  skipped empty/no prompt: ${empty.length}\n` +
+      `  skipped still running:   ${running.length}\n` +
+      `  skipped invalid:         ${invalid.length}`
+  );
+
+  if (opts.dryRun) {
+    for (const t of candidates) {
+      const when = (t.startTime ?? t.modifiedTime)?.toISOString() ?? "?";
+      const prompt = (t.prompt ?? "").replace(/\s+/g, " ").slice(0, 70);
+      console.log(`  ${when}  ${shortId(t.taskId, 60).padEnd(61)} ${t.messageCount} msgs  ${prompt}`);
+    }
+    if (value) {
+      for (const t of tasks.filter((t) => t.category !== "candidate")) {
+        console.log(`  skip ${t.taskId}: ${t.reason}`);
+      }
+    }
+    console.log("\nDry run: nothing was sent.");
+    return 0;
+  }
+
+  if (candidates.length === 0) {
+    if (value && tasks[0]) {
+      console.log(`Nothing to sync: ${tasks[0].taskId} ${tasks[0].reason ?? ""}`.trim());
+      if (tasks[0].remoteTaskId) console.log(`Remote task: ${tasks[0].remoteTaskId}`);
+    } else {
+      console.log("Nothing to sync.");
+    }
+    return 0;
+  }
+
+  const { KnowhowSimpleClient } = await import("../services/KnowhowClient");
+  const { resolveConfiguredWorkerId } = await import("../services/RemoteTaskLink");
+  const client = new KnowhowSimpleClient();
+  client.refreshJwt();
+  try {
+    const me = await client.me();
+    console.log(`\nAuthenticated as ${(me.data as any)?.user?.email || (me.data as any)?.email || "unknown"}`);
+  } catch (e: any) {
+    console.error(`Remote auth failed: ${e?.message ?? e}`);
+    return 1;
+  }
+  const workerId = await resolveConfiguredWorkerId();
+
+  let done = 0;
+  const results = await backfill.runPool(candidates, concurrency, async (t) => {
+    const r = await backfill.backfillTask(t, { client, baseDir: AGENTS_DIR, workerId });
+    done++;
+    const tag = `[${done}/${candidates.length}]`;
+    if (r.ok) console.log(`${tag} ✅ ${t.taskId} -> ${r.remoteTaskId}`);
+    else console.log(`${tag} ❌ ${t.taskId}: ${r.error}`);
+    return r;
+  });
+
+  const ok = results.filter((r) => r.ok);
+  const failed = results.filter((r) => !r.ok);
+  console.log(
+    `\nSummary: synced ${ok.length}, skipped already linked ${linked.length}, ` +
+      `skipped empty ${empty.length}, skipped running ${running.length}, ` +
+      `skipped invalid ${invalid.length}, failed ${failed.length}`
+  );
+  if (failed.length) {
+    console.log("Failures:");
+    for (const f of failed) console.log(`  ${f.taskId}: ${f.error}`);
+  }
+  return ok.length === 0 && failed.length > 0 ? 1 : 0;
+}
+
 async function cmdAttach(
   taskIdOrIndex: string | undefined,
   opts: { index?: string }
@@ -1110,6 +1248,40 @@ export function addAgentsCommand(
   ).action(async (taskId: string | undefined, opts: HistoryRunOptions) => {
     try {
       const value = opts.index ?? taskId;
+  agents
+    .command("sync [taskId]")
+    .description(
+      "Backfill finished local agent tasks to the knowhow backend (web UI). " +
+        "Syncs one task (full/partial ID or -i <number>), or with --since every task in .knowhow/processes/agents/ " +
+        "started or modified after that time. Each task gets its own remote session; its stored threads and cost are " +
+        "pushed and the remote task id is written back to metadata.json. Tasks already linked, empty tasks (no prompt/threads) " +
+        "and still-running tasks are skipped (use `agents sync-remote` for live tasks)."
+    )
+    .option("-i, --index <number>", "Select task by row number from 'agents list'")
+    .option(
+      "--since <when>",
+      'Sync all tasks since this time, e.g. "10 days ago", "2 weeks ago", "12h", "2026-12-01"'
+    )
+    .option("--dry-run", "List what would be synced and print counts; no network calls", false)
+    .option("--force", "Re-sync tasks that are already linked to a remote task", false)
+    .option("--concurrency <n>", "Number of tasks to sync in parallel", "3")
+    .addHelpText(
+      "after",
+      "\nExamples:\n" +
+        "  knowhow agents sync 1797715023-my-task\n" +
+        '  knowhow agents sync --since "10 days ago" --dry-run\n' +
+        '  knowhow agents sync --since "2 weeks ago" --concurrency 5\n'
+    )
+    .action(async (taskId: string | undefined, opts: AgentsSyncOptions) => {
+      try {
+        const code = await cmdSync(taskId, opts);
+        process.exitCode = code;
+      } catch (e: any) {
+        console.error(`agents sync failed: ${e?.message ?? e}`);
+        process.exitCode = 1;
+      }
+    });
+
       if (!value) {
         throw new Error("Provide a task ID or use -i <number> to select by index.");
       }

@@ -177,6 +177,33 @@ knowhow agents fork -i 3 --rollback 1 --task-id my-new-task
 
 ---
 
+### `knowhow agents sync`
+**Purpose:** Backfill finished local agent tasks (`.knowhow/processes/agents/`) to the Knowhow web app.
+
+**Usage:**
+```bash
+knowhow agents sync [taskId] [options]
+```
+
+Syncs one task (full/partial ID or `-i <number>`), or with `--since` every task whose start or last-update time is after the given time. Each task gets its own remote session; its stored threads and cost are pushed as a finished task and the remote task id is written back to the task's `metadata.json`. Tasks already linked to a remote task, empty tasks (no prompt or thread messages, e.g. bare `voice-*` folders) and still-running tasks are skipped — use `knowhow agents sync-remote <taskId>` to attach live sync to a running agent. A failure on one task does not stop the rest; the command exits non-zero only on argument errors or when every sync fails.
+
+#### Options
+- `-i, --index <number>` — Select a task by row number from `knowhow agents list`
+- `--since <when>` — e.g. `"10 days ago"`, `"2 weeks ago"`, `"12h"`, `"yesterday"`, `"2026-12-01"`
+- `--dry-run` — Print counts and the list of tasks that would be synced; no network calls
+- `--force` — Re-sync tasks that are already linked to a remote task
+- `--concurrency <n>` — Tasks synced in parallel (default: `3`)
+
+```bash
+knowhow agents sync --since "10 days ago" --dry-run
+knowhow agents sync --since "10 days ago"
+knowhow agents sync 1797715023-my-task
+```
+
+To auto-sync new tasks as they run, set `"syncRemote": true` in `.knowhow/knowhow.json`.
+
+---
+
 ### `knowhow ask`
 **Purpose:** Direct AI questioning without agent overhead.
 
