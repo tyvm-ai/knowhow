@@ -11,6 +11,7 @@ if (record) {
     JSON.stringify({
       argv: process.argv.slice(2),
       hasApiKey: Boolean(process.env.ANTHROPIC_API_KEY),
+      envKeys: Object.keys(process.env),
     })
   );
 }

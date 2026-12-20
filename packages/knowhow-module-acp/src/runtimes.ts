@@ -44,6 +44,13 @@ export function acpFactory(runtime: string) {
     if (!command) {
       throw new Error(`Agent ${cfg.name ?? runtime}: runtime "acp" needs a "command" (e.g. "codex-acp", "gemini").`);
     }
+    if (cfg.safe) {
+      // Explicit selection: only the vetted preset may be launched, never a project-supplied command.
+      if (!preset) throw new Error(`Runtime "${runtime}" cannot be started with safe defaults (no vetted preset).`);
+      if (cfg.command && cfg.command !== preset.command) {
+        throw new Error(`A custom command is not allowed for explicitly selected runtime "${runtime}".`);
+      }
+    }
     return new AcpAgent({
       ...cfg,
       runtime,

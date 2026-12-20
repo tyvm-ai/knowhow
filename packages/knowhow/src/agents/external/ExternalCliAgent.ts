@@ -22,7 +22,7 @@ import { MessageProcessor } from "../../services/MessageProcessor";
 import { ToolsService } from "../../services/Tools";
 import { Message, ToolCall } from "../../clients/types";
 import { IAgent } from "../interface";
-import { ExternalRuntimeEvent, ExternalUsage, historyAsContext } from "./claudeStream";
+import { ExternalRateLimit, ExternalRuntimeEvent, ExternalUsage, historyAsContext } from "./claudeStream";
 
 export const EXTERNAL_AGENT_EVENT_TYPES = {
   newThread: "new_thread",
@@ -44,6 +44,8 @@ export const EXTERNAL_AGENT_EVENT_TYPES = {
   agentNewTask: "agent:newTask",
   agentTaskComplete: "agent:taskComplete",
   tokenUsage: "agent:tokenUsage",
+  /** Payload: ExternalUsageSummary (cumulative; unknown fields omitted). */
+  externalUsage: "agent:externalUsage",
 };
 const EVENT_TYPES = EXTERNAL_AGENT_EVENT_TYPES;
 
@@ -51,6 +53,46 @@ export interface ExternalCliAgentBaseOptions {
   name?: string;
   description?: string;
   model?: string;
+}
+
+/**
+ * Cumulative usage/metadata snapshot for one external-runtime task. Unknown
+ * fields are OMITTED (unknown != zero). Token counts for a running turn are
+ * assistant-event estimates ("partial"); a turn's result usage replaces its
+ * estimate ("final"). `reasoningTokens` is a subset of outputTokens and
+ * `cacheReadTokens`/`cacheWriteTokens` are separate from inputTokens, so
+ * consumers must not add them to each other.
+ */
+export interface ExternalUsageSummary {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+  /** Context window occupancy (not billed tokens). */
+  contextUsed?: number;
+  contextSize?: number;
+  /** Provider-reported cumulative cost for this task, USD only. */
+  costUsd?: number;
+  /** Where the numbers come from, e.g. "claude-code:stream-json", "acp:usage_update". */
+  source: string;
+  completeness: "none" | "partial" | "final";
+  /** Sanitized latest rate-limit observation per bucket (only when the runtime emits them). */
+  rateLimits?: ExternalRateLimit[];
+}
+
+/** Non-secret description of how/what actually ran. */
+export interface ExternalRuntimeMetadata {
+  runtime: string;
+  label: string;
+  adapter: string;
+  model?: string;
+  sessionId?: string;
+  permissionMode?: string;
+  /** true when started with hardened defaults (explicit runtime selection). */
+  safeDefaults: boolean;
+  /** adapter-specific non-secret extras, e.g. agentInfo name/version */
+  [extra: string]: unknown;
 }
 
 export abstract class ExternalCliAgent implements IAgent {
@@ -67,6 +109,9 @@ export abstract class ExternalCliAgent implements IAgent {
   runtimeTools: string[] = [];
   mcpServers: { name: string; status?: string }[] = [];
 
+  // Configured model aliases are not confirmation from the running harness.
+  private reportedModel?: string;
+  getReportedModel() { return this.reportedModel; }
   protected model: string;
   protected abstract readonly provider: string;
   /** Human label for logs, e.g. "Claude Code" / "Codex (ACP)". */
@@ -78,6 +123,19 @@ export abstract class ExternalCliAgent implements IAgent {
   protected baseCostUsd = 0;
   protected usage = { totalInputTokens: 0, totalOutputTokens: 0, totalCacheReadTokens: 0, totalCacheWriteTokens: 0 };
   protected seenUsageIds = new Set<string>();
+  /** Reasoning tokens; undefined until a runtime reports them (unknown != 0). */
+  protected reasoningTokens: number | undefined;
+  /** Assistant-event usage accrued in the current turn, replaced by result usage. */
+  private turnEstimate = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: undefined as number | undefined };
+  private usageSeen = false;
+  private turnFinal = false;
+  protected costSeen = false;
+  protected contextUsed: number | undefined;
+  protected contextSize: number | undefined;
+  protected rateLimits = new Map<string, ExternalRateLimit>();
+  /** Short source label for usage numbers; subclasses set it. */
+  protected usageSource = "unknown";
+  protected safeDefaults = false;
   protected pending: Message[] = [];
   protected paused = false;
   protected killed = false;
@@ -148,6 +206,46 @@ export abstract class ExternalCliAgent implements IAgent {
   getThreads() { return this.threads; }
   getTotalCostUsd() { return this.totalCostUsd; }
   getTokenUsage() { return { ...this.usage }; }
+  /** Cumulative usage snapshot for sync/UI; unknown fields omitted. */
+  getExternalUsage(): ExternalUsageSummary {
+    const s: ExternalUsageSummary = {
+      source: this.usageSource,
+      completeness: !this.usageSeen && !this.costSeen ? "none" : this.turnFinal && !this.turnActive ? "final" : "partial",
+    };
+    if (this.usageSeen) {
+      s.inputTokens = this.usage.totalInputTokens;
+      s.outputTokens = this.usage.totalOutputTokens;
+      s.cacheReadTokens = this.usage.totalCacheReadTokens;
+      s.cacheWriteTokens = this.usage.totalCacheWriteTokens;
+      if (this.reasoningTokens !== undefined) s.reasoningTokens = this.reasoningTokens;
+    }
+    if (this.contextUsed !== undefined) s.contextUsed = this.contextUsed;
+    if (this.contextSize !== undefined) s.contextSize = this.contextSize;
+    if (this.costSeen) s.costUsd = this.totalCostUsd;
+    if (this.rateLimits.size) s.rateLimits = [...this.rateLimits.values()];
+    return s;
+  }
+
+  /** Extra non-secret fields for getRuntimeMetadata(); subclasses override. */
+  protected describeRuntimeExtras(): Record<string, unknown> { return {}; }
+
+  /** Non-secret facts about what actually ran (runtime/adapter/model/session). */
+  getRuntimeMetadata(): ExternalRuntimeMetadata {
+    return {
+      runtime: this.provider,
+      label: this.runtimeLabel,
+      adapter: this.constructor.name,
+      model: this.model || undefined,
+      sessionId: this.runtimeSessionId,
+      safeDefaults: this.safeDefaults,
+      ...this.describeRuntimeExtras(),
+    };
+  }
+
+  protected emitExternalUsage() {
+    this.agentEvents.emit(this.eventTypes.externalUsage, this.getExternalUsage());
+  }
+
   getPendingUserMessageCount() { return this.pending.length; }
   getStatus() { return this.status; }
 
@@ -159,6 +257,14 @@ export abstract class ExternalCliAgent implements IAgent {
     this.baseCostUsd = 0;
     this.usage = { totalInputTokens: 0, totalOutputTokens: 0, totalCacheReadTokens: 0, totalCacheWriteTokens: 0 };
     this.seenUsageIds.clear();
+    this.reasoningTokens = undefined;
+    this.turnEstimate = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: undefined };
+    this.usageSeen = false;
+    this.turnFinal = false;
+    this.costSeen = false;
+    this.contextUsed = undefined;
+    this.contextSize = undefined;
+    this.rateLimits.clear();
     this.pending = [];
     this.paused = false;
     this.killed = false;
@@ -190,6 +296,8 @@ export abstract class ExternalCliAgent implements IAgent {
 
   protected sendUser(message: Message) {
     this.turnActive = true;
+    this.turnFinal = false;
+    this.turnEstimate = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: undefined };
     this.status = EVENT_TYPES.inProgress;
     this.pushMessage({ role: "user", content: message.content });
     this.startTurn(message);
@@ -202,6 +310,7 @@ export abstract class ExternalCliAgent implements IAgent {
     switch (evt.kind) {
       case "init": {
         if (evt.sessionId) this.runtimeSessionId = evt.sessionId;
+        this.reportedModel = evt.model || undefined;
         if (evt.model) this.model = evt.model;
         if (evt.tools?.length) this.runtimeTools = evt.tools;
         if (evt.mcpServers?.length) this.mcpServers = evt.mcpServers;
@@ -238,6 +347,10 @@ export abstract class ExternalCliAgent implements IAgent {
       case "usage":
         this.addUsage(evt.usage);
         break;
+      case "rate_limit":
+        this.rateLimits.set(evt.rateLimit.bucketId, evt.rateLimit);
+        this.emitExternalUsage();
+        break;
       case "result":
         this.onResult(evt);
         break;
@@ -255,6 +368,16 @@ export abstract class ExternalCliAgent implements IAgent {
     this.usage.totalOutputTokens += u.outputTokens;
     this.usage.totalCacheReadTokens += u.cacheReadTokens;
     this.usage.totalCacheWriteTokens += u.cacheWriteTokens;
+    this.usageSeen = true;
+    const te = this.turnEstimate;
+    te.input += u.inputTokens;
+    te.output += u.outputTokens;
+    te.cacheRead += u.cacheReadTokens;
+    te.cacheWrite += u.cacheWriteTokens;
+    if (u.reasoningTokens !== undefined) {
+      this.reasoningTokens = (this.reasoningTokens ?? 0) + u.reasoningTokens;
+      te.reasoning = (te.reasoning ?? 0) + u.reasoningTokens;
+    }
     this.agentEvents.emit(this.eventTypes.tokenUsage, {
       timestamp: Date.now(),
       inputTokens: u.inputTokens,
@@ -263,18 +386,51 @@ export abstract class ExternalCliAgent implements IAgent {
       cacheWriteTokens: u.cacheWriteTokens,
       ...this.usage,
     });
+    this.emitExternalUsage();
+  }
+
+  /**
+   * Replace this turn's assistant-event estimate with the runtime's
+   * authoritative per-turn usage (e.g. Claude `result.usage`). Assistant events
+   * carry partial output counts, so the final figure is authoritative.
+   */
+  protected applyFinalTurnUsage(u: ExternalUsage) {
+    const te = this.turnEstimate;
+    this.usage.totalInputTokens += u.inputTokens - te.input;
+    this.usage.totalOutputTokens += u.outputTokens - te.output;
+    this.usage.totalCacheReadTokens += u.cacheReadTokens - te.cacheRead;
+    this.usage.totalCacheWriteTokens += u.cacheWriteTokens - te.cacheWrite;
+    if (u.reasoningTokens !== undefined) {
+      this.reasoningTokens = (this.reasoningTokens ?? 0) - (te.reasoning ?? 0) + u.reasoningTokens;
+    }
+    this.turnEstimate = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: undefined };
+    this.usageSeen = true;
+    this.turnFinal = true;
+    this.agentEvents.emit(this.eventTypes.tokenUsage, { timestamp: Date.now(), ...this.usage });
+  }
+
+  /** Context-window occupancy reported by the runtime (not billed tokens). */
+  protected setContextUsage(used?: number, size?: number) {
+    if (typeof used === "number" && Number.isFinite(used) && used >= 0) this.contextUsed = used;
+    if (typeof size === "number" && Number.isFinite(size) && size >= 0) this.contextSize = size;
+    this.emitExternalUsage();
   }
 
   /** Update cumulative cost (cost is cumulative for the current runtime process). */
-  protected setProcessCost(costUsd: number) {
-    this.totalCostUsd = this.baseCostUsd + costUsd;
+  protected setProcessCost(costUsd: number, baseUsd = this.baseCostUsd) {
+    if (!Number.isFinite(costUsd) || costUsd < 0) return;
+    this.costSeen = true;
+    this.totalCostUsd = baseUsd + costUsd;
     this.agentEvents.emit(this.eventTypes.costUpdate, this.totalCostUsd);
+    this.emitExternalUsage();
   }
 
   protected onResult(evt: Extract<ExternalRuntimeEvent, { kind: "result" }>) {
     this.turnActive = false;
     if (evt.sessionId) this.runtimeSessionId = evt.sessionId;
+    if (evt.usage) this.applyFinalTurnUsage(evt.usage);
     if (typeof evt.costUsd === "number") this.setProcessCost(evt.costUsd);
+    this.emitExternalUsage();
     this.lastResult = evt.result || (evt.isError ? `${this.runtimeLabel} error: ${evt.subtype ?? "unknown"}` : this.lastResult);
     if (evt.isError) this.log(`${this.runtimeLabel} turn ended with ${evt.subtype}: ${evt.result}`, "warn");
     this.agentEvents.emit(this.eventTypes.threadUpdate, this.threads[this.threads.length - 1]);
@@ -355,7 +511,6 @@ export abstract class ExternalCliAgent implements IAgent {
         this.onRunComplete();
         this.log(err.message, "error");
         this.status = EVENT_TYPES.done;
-        this.agentEvents.emit(this.eventTypes.done, `Error: ${err.message}`);
         reject(err);
       };
       if (this.maxRunTimeMs) {

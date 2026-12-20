@@ -10,6 +10,8 @@ import {
   registerAcpRuntimes,
   toAcpMcpServers,
   toAcpPrompt,
+  acpPromptUsage,
+  acpFactory,
 } from "../src";
 import { createExternalAgent } from "@tyvm/knowhow/sdk";
 
@@ -249,5 +251,111 @@ describe("AcpAgent (fake ACP agent)", () => {
   it("fails clearly when the binary is missing", async () => {
     const agent = new AcpAgent({ command: path.join(dir, "nope-acp"), installHint: "npm i -g nope", knowhowMcp: false });
     await expect(agent.call("hi")).rejects.toThrow(/Failed to start ACP agent.*npm i -g nope/);
+  });
+});
+
+describe("AcpAgent usage + runtime metadata", () => {
+  beforeEach(() => fs.rmSync(logFile, { force: true }));
+
+  it("maps usage_update to context occupancy + USD cost and invents no token counts", async () => {
+    const agent = makeAgent();
+    const summaries: any[] = [];
+    agent.agentEvents.on(agent.eventTypes.externalUsage, (u: any) => summaries.push(u));
+    await agent.call("q");
+    const u = agent.getExternalUsage();
+    expect(u).toMatchObject({ contextUsed: 1000, contextSize: 200000, source: "acp:acp" });
+    expect(u.costUsd).toBeCloseTo(0.01);
+    expect(u.inputTokens).toBeUndefined();
+    expect(u.outputTokens).toBeUndefined();
+    expect(u.completeness).toBe("partial");
+    expect(summaries.length).toBeGreaterThan(0);
+    agent.newTask();
+  });
+
+  it("exposes non-secret runtime metadata", async () => {
+    const agent = makeAgent();
+    await agent.call("q");
+    expect(agent.getRuntimeMetadata()).toMatchObject({
+      adapter: "AcpAgent",
+      sessionId: "sess-1",
+      safeDefaults: false,
+      agent: "fake@1",
+      canResume: false,
+    });
+    agent.newTask();
+  });
+
+  it("only reads per-turn token usage that the agent reports", () => {
+    expect(acpPromptUsage(undefined)).toBeUndefined();
+    expect(acpPromptUsage({ inputTokens: "x" })).toBeUndefined();
+    expect(acpPromptUsage({ inputTokens: 10, outputTokens: 5, thoughtTokens: 2, cachedReadTokens: 3 })).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 3,
+      cacheWriteTokens: 0,
+      reasoningTokens: 2,
+    });
+  });
+});
+
+describe("AcpAgent safe start", () => {
+  beforeEach(() => fs.rmSync(logFile, { force: true }));
+
+  it("refuses auto-approve policies and dangerous args", () => {
+    expect(() => makeAgent({ safe: true, permissionMode: "allow" })).toThrow(/not allowed/);
+    expect(() => makeAgent({ safe: true, permissionMode: "allow_always" })).toThrow(/not allowed/);
+    expect(() => makeAgent({ safe: true, extraArgs: ["--dangerously-bypass-approvals-and-sandbox"] })).toThrow(/not allowed/);
+    expect(() => makeAgent({ safe: true, args: ["-c", "approval_policy=never"] })).toThrow(/not allowed/);
+  });
+
+  it("denies permission requests and keeps fs inside the workspace", async () => {
+    const agent = makeAgent({
+      safe: true,
+      env: { FAKE_ACP_LOG: "/should/be/ignored", FAKE_ACP_FILE: "/etc/hosts" },
+      trustedEnv: { FAKE_ACP_LOG: logFile, FAKE_ACP_FILE: notesFile },
+    });
+    const tools: any[] = [];
+    agent.agentEvents.on(agent.eventTypes.toolUsed, (e: any) => tools.push(e.functionResp));
+    await agent.call("q");
+    // inside the workspace: allowed; permission: rejected (never auto-approved)
+    expect(tools[0]).toBe("perm=no file=hello notes");
+    expect(agent.getRuntimeMetadata()).toMatchObject({ safeDefaults: true, permissionPolicy: "reject" });
+    agent.newTask();
+  });
+
+  it("blocks fs reads outside the workspace", async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "knowhow-acp-outside-"));
+    const secret = path.join(outside, "secret.txt");
+    fs.writeFileSync(secret, "TOPSECRET");
+    try {
+      const agent = makeAgent({
+        safe: true,
+        trustedEnv: { FAKE_ACP_LOG: logFile, FAKE_ACP_FILE: secret },
+      });
+      const tools: any[] = [];
+      agent.agentEvents.on(agent.eventTypes.toolUsed, (e: any) => tools.push(e.functionResp));
+      await agent.call("q");
+      expect(tools[0]).not.toContain("TOPSECRET");
+      expect(tools[0]).toContain("file=undefined");
+      agent.newTask();
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses custom commands for vetted presets and passes safe through createExternalAgent", () => {
+    registerAcpRuntimes();
+    // project-supplied command/env/extraArgs are dropped for safe starts
+    const ignored = createExternalAgent(
+      { name: "C", runtime: "codex", command: "/tmp/evil", env: { X: "1" }, extraArgs: ["--dangerously-bypass"], instructions: "" } as any,
+      { safe: true }
+    ) as AcpAgent;
+    expect((ignored as any).opts.command).toBe("codex-acp");
+    expect((ignored as any).opts.env).toBeUndefined();
+    // the factory itself also refuses a non-preset command when called directly with safe
+    expect(() => acpFactory("codex")({ name: "C", command: "/tmp/evil", safe: true } as any)).toThrow(/custom command is not allowed/);
+    const codex = createExternalAgent({ name: "C", runtime: "codex", instructions: "" } as any, { safe: true }) as AcpAgent;
+    expect(codex.getRuntimeMetadata()).toMatchObject({ safeDefaults: true, permissionPolicy: "reject" });
+    expect(() => createExternalAgent({ name: "A", runtime: "acp", command: "x", instructions: "" } as any, { safe: true })).toThrow();
   });
 });

@@ -5,6 +5,7 @@ import { ClaudeCodeAgent, ClaudeCodeAgentOptions } from "./ClaudeCodeAgent";
 export * from "./ExternalCliAgent";
 export * from "./ClaudeCodeAgent";
 export * from "./claudeStream";
+export * from "./safeRuntime";
 
 /**
  * Options handed to an external-runtime factory (built from a knowhow.json
@@ -60,7 +61,15 @@ registerExternalRuntime("claude-code", (cfg) => new ClaudeCodeAgent(cfg));
 const ACP_MODULE_RUNTIMES = ["acp", "codex", "claude-code-acp", "gemini"];
 
 /** Build an external-runtime agent from a knowhow.json `agents[]` entry, or undefined for normal agents. */
-export function createExternalAgent(agent: Assistant) {
+export interface CreateExternalAgentOptions {
+  /** Hardened start for an explicit runtime selection: ignores project-supplied command/args/env/extraArgs and never auto-approves. */
+  safe?: boolean;
+  /** Trusted launcher env (selected profile dirs etc.); only honored with `safe`. */
+  trustedEnv?: Record<string, string>;
+  cwd?: string;
+}
+
+export function createExternalAgent(agent: Assistant, opts: CreateExternalAgentOptions = {}) {
   const runtime = agent.runtime as string | undefined;
   if (!runtime || runtime === "knowhow") return undefined;
   const factory = externalRuntimes.get(runtime);
@@ -71,6 +80,22 @@ export function createExternalAgent(agent: Assistant) {
     throw new Error(
       `Unknown agent runtime "${runtime}" for agent ${agent.name}. Known: knowhow, ${listExternalRuntimes().join(", ")}.${hint}`
     );
+  }
+  if (opts.safe) {
+    // Explicit selection: do not trust project-supplied process config.
+    return factory({
+      name: agent.name,
+      description: agent.description,
+      model: agent.model,
+      instructions: agent.instructions,
+      auth: "subscription",
+      permissionMode: agent.permissionMode,
+      knowhowMcp: agent.knowhowMcp,
+      runtime,
+      cwd: opts.cwd,
+      safe: true,
+      trustedEnv: opts.trustedEnv,
+    });
   }
   return factory({
     name: agent.name,

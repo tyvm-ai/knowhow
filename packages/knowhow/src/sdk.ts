@@ -158,7 +158,15 @@ export type {
   ExternalRuntimeOptions,
   ExternalRuntimeFactory,
 } from "./agents/external";
-export type { ExternalRuntimeEvent, ExternalUsage } from "./agents/external/claudeStream";
+export type { ExternalRuntimeEvent, ExternalUsage, ExternalRateLimit } from "./agents/external/claudeStream";
+export type { ExternalUsageSummary, ExternalRuntimeMetadata } from "./agents/external/ExternalCliAgent";
+export {
+  buildSafeEnv,
+  assertSafeAcpArgs,
+  assertSafeAcpPolicy,
+  assertSafeClaudeExtraArgs,
+  assertSafeClaudePermissionMode,
+} from "./agents/external/safeRuntime";
 export type { IAgent } from "./agents/interface";
 
 // ── new primitives ──────────────────────────────────────────────────────────

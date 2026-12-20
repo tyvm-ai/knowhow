@@ -17,8 +17,15 @@
 import { spawn, ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
-import type { Message } from "@tyvm/knowhow/sdk";
-import { ExternalCliAgent, buildClaudeMcpConfig, resolveKnowhowCommand } from "@tyvm/knowhow/sdk";
+import type { Message, ExternalUsage } from "@tyvm/knowhow/sdk";
+import {
+  ExternalCliAgent,
+  buildClaudeMcpConfig,
+  buildSafeEnv,
+  assertSafeAcpArgs,
+  assertSafeAcpPolicy,
+  resolveKnowhowCommand,
+} from "@tyvm/knowhow/sdk";
 import { ACP_PROTOCOL_VERSION, JsonRpcError, JsonRpcPeer } from "./jsonRpc";
 import {
   AcpUpdateMapper,
@@ -64,6 +71,16 @@ export interface AcpAgentOptions {
   runtime?: string;
   /** Protocol trace to the agent log (debug). Also $KNOWHOW_ACP_TRACE=1. */
   trace?: boolean;
+  /**
+   * Hardened start for an EXPLICIT runtime selection: approvals are always
+   * rejected (never auto-approved), dangerous args are refused, the child gets
+   * an allowlisted env plus `trustedEnv` only (project `env` is ignored), no
+   * Knowhow MCP bridge unless `knowhowMcp` is set, and fs access is confined
+   * to the workspace. Invalid options throw at construction.
+   */
+  safe?: boolean;
+  /** Trusted launcher env (e.g. CODEX_HOME for the selected profile). Only used with `safe`. */
+  trustedEnv?: Record<string, string>;
 }
 
 function normalizePolicy(p?: string): AcpPermissionPolicy {
@@ -81,7 +98,11 @@ function normalizePolicy(p?: string): AcpPermissionPolicy {
   }
 }
 
-export function buildAcpEnv(opts: Pick<AcpAgentOptions, "auth" | "stripEnv" | "env">, base: NodeJS.ProcessEnv = process.env) {
+export function buildAcpEnv(
+  opts: Pick<AcpAgentOptions, "auth" | "stripEnv" | "env" | "safe" | "trustedEnv">,
+  base: NodeJS.ProcessEnv = process.env
+) {
+  if (opts.safe) return buildSafeEnv(base, opts.trustedEnv);
   const env: NodeJS.ProcessEnv = { ...base };
   if ((opts.auth ?? "subscription") === "subscription") for (const k of opts.stripEnv ?? []) delete env[k];
   return { ...env, ...(opts.env ?? {}) };
@@ -120,8 +141,27 @@ export class AcpAgent extends ExternalCliAgent {
       description: `Runs the ACP agent \`${[opts.command, ...(opts.args ?? [])].join(" ")}\` as the agent loop.`,
     });
     this.opts = { ...opts };
+    this.usageSource = `acp:${opts.runtime ?? "acp"}`;
+    if (opts.safe) {
+      this.safeDefaults = true;
+      assertSafeAcpArgs([...(opts.args ?? []), ...(opts.extraArgs ?? [])]);
+      assertSafeAcpPolicy(opts.permissionMode);
+      this.opts.permissionMode = "reject";
+      this.opts.authMethod = undefined;
+      this.opts.mode = undefined;
+      this.opts.knowhowMcp = opts.knowhowMcp ?? false;
+      this.opts.extraMcpServers = undefined;
+    }
     this.provider = opts.runtime ?? "acp";
     this.runtimeLabel = `${opts.runtime ?? path.basename(opts.command)} (ACP)`;
+  }
+
+  protected describeRuntimeExtras() {
+    return {
+      permissionPolicy: normalizePolicy(this.opts.permissionMode),
+      agent: this.agentInfo?.name ? `${this.agentInfo.name}${this.agentInfo.version ? `@${this.agentInfo.version}` : ""}` : undefined,
+      canResume: !!this.agentCapabilities?.loadSession,
+    };
   }
 
   /** ACP session id (resume handle). */
@@ -196,7 +236,7 @@ export class AcpAgent extends ExternalCliAgent {
     });
     peer.onRequest("session/request_permission", (params) => {
       if (this.cancelled || this.killed) return { outcome: { outcome: "cancelled" } };
-      const policy = normalizePolicy(this.opts.permissionMode);
+      const policy = this.opts.safe ? "reject" : normalizePolicy(this.opts.permissionMode);
       const outcome = choosePermissionOption(params?.options, policy);
       const title = params?.toolCall?.title ?? params?.toolCall?.toolCallId ?? "tool";
       this.log(`Permission for ${title}: ${outcome.outcome === "selected" ? outcome.optionId : "cancelled"} (policy ${policy})`);
@@ -222,16 +262,24 @@ export class AcpAgent extends ExternalCliAgent {
 
   private resolvePath(p: string) {
     if (!p) throw new JsonRpcError(-32602, "path is required");
-    return path.isAbsolute(p) ? p : path.resolve(this.opts.cwd ?? process.cwd(), p);
+    const root = path.resolve(this.opts.cwd ?? process.cwd());
+    const file = path.isAbsolute(p) ? path.resolve(p) : path.resolve(root, p);
+    if (this.opts.safe) {
+      const rel = path.relative(root, file);
+      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        throw new JsonRpcError(-32602, "path is outside the workspace");
+      }
+    }
+    return file;
   }
 
   private onUsageUpdate(u: any) {
-    if (u?.cost && typeof u.cost.amount === "number" && (u.cost.currency ?? "USD").toUpperCase() === "USD") {
+    if (u?.cost && typeof u.cost.amount === "number" && Number.isFinite(u.cost.amount) && u.cost.amount >= 0 && (u.cost.currency ?? "USD").toUpperCase() === "USD") {
       // cost.amount is cumulative for the ACP session, which can span several runs
-      this.totalCostUsd = this.sessionCostBase + u.cost.amount;
-      this.agentEvents.emit(this.eventTypes.costUpdate, this.totalCostUsd);
+      this.setProcessCost(u.cost.amount, this.sessionCostBase);
     }
     if (typeof u?.used === "number") {
+      this.setContextUsage(u.used, typeof u.size === "number" ? u.size : undefined);
       this.agentEvents.emit(this.eventTypes.tokenUsage, {
         timestamp: Date.now(),
         contextUsed: u.used,
@@ -292,7 +340,7 @@ export class AcpAgent extends ExternalCliAgent {
       this.handleEvent({
         kind: "init",
         sessionId,
-        model: this.currentModel(),
+        model: this.currentModel() ?? res?.models?.currentModelId,
         tools: [],
         mcpServers: mcpServers.map((s) => ({ name: s.name })),
         raw: { init, session: res },
@@ -318,7 +366,7 @@ export class AcpAgent extends ExternalCliAgent {
 
   private currentModel(): string | undefined {
     const opt = this.configOptions.find((o) => o?.category === "model" && o?.type === "select");
-    return opt?.currentValue ?? this.model ?? undefined;
+    return opt?.currentValue;
   }
 
   private async applySessionConfig(peer: JsonRpcPeer, sessionId: string, res: any) {
@@ -333,6 +381,7 @@ export class AcpAgent extends ExternalCliAgent {
         } else if (res?.models) {
           // unstable pre-configOptions API (older codex-acp / claude-code-acp)
           await peer.request("session/set_model", { sessionId, modelId: this.model });
+          res.models.currentModelId = this.model;
         } else {
           this.log(`${this.runtimeLabel} does not expose model selection; ignoring model "${this.model}"`, "warn");
         }
@@ -380,6 +429,7 @@ export class AcpAgent extends ExternalCliAgent {
         isError: !ok,
         subtype: stopReason,
         sessionId,
+        usage: acpPromptUsage(res?.usage),
       });
     })().catch((e: any) => {
       if (seq !== this.turnSeq) return;
@@ -442,6 +492,28 @@ export class AcpAgent extends ExternalCliAgent {
     this.firstPrompt = true;
     this.cancelled = false;
   }
+}
+
+/**
+ * Per-turn token usage from a `session/prompt` response (ACP `usage`:
+ * inputTokens/outputTokens/thoughtTokens/cachedReadTokens/cachedWriteTokens).
+ * Absent or malformed => undefined (unknown, not zero). Whitelist-only.
+ */
+export function acpPromptUsage(u: any): ExternalUsage | undefined {
+  if (!u || typeof u !== "object") return undefined;
+  const n = (v: any) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+  const input = n(u.inputTokens);
+  const output = n(u.outputTokens);
+  if (input === undefined && output === undefined) return undefined;
+  const out: ExternalUsage = {
+    inputTokens: input ?? 0,
+    outputTokens: output ?? 0,
+    cacheReadTokens: n(u.cachedReadTokens) ?? 0,
+    cacheWriteTokens: n(u.cachedWriteTokens) ?? 0,
+  };
+  const thought = n(u.thoughtTokens);
+  if (thought !== undefined) out.reasoningTokens = thought;
+  return out;
 }
 
 let cachedVersion: string | undefined;

@@ -22,6 +22,23 @@ export interface ExternalUsage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /** Reasoning/thinking tokens, a subset already counted in outputTokens. Undefined = unknown (not zero). */
+  reasoningTokens?: number;
+}
+
+/**
+ * Sanitized provider rate-limit observation (Claude `rate_limit_event`). Only
+ * whitelisted, bounded fields are kept; unknown fields are dropped.
+ */
+export interface ExternalRateLimit {
+  /** bucket id as reported, e.g. "five_hour" / "seven_day" */
+  bucketId: string;
+  status?: string;
+  /** 0..1 or 0..100 exactly as reported by the provider */
+  utilization?: number;
+  /** epoch seconds */
+  resetsAt?: number;
+  isUsingOverage?: boolean;
 }
 
 export type ExternalRuntimeEvent =
@@ -44,6 +61,7 @@ export type ExternalRuntimeEvent =
       parentToolUseId?: string | null;
     }
   | { kind: "usage"; usage: ExternalUsage }
+  | { kind: "rate_limit"; rateLimit: ExternalRateLimit }
   | {
       kind: "result";
       result: string;
@@ -85,13 +103,38 @@ export function toolResultText(content: any): string {
 
 export function toUsage(usage: any, messageId?: string): ExternalUsage | undefined {
   if (!usage || typeof usage !== "object") return undefined;
-  return {
+  const out: ExternalUsage = {
     messageId,
-    inputTokens: Number(usage.input_tokens ?? 0),
-    outputTokens: Number(usage.output_tokens ?? 0),
-    cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
-    cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
+    inputTokens: finiteOr0(usage.input_tokens),
+    outputTokens: finiteOr0(usage.output_tokens),
+    cacheReadTokens: finiteOr0(usage.cache_read_input_tokens),
+    cacheWriteTokens: finiteOr0(usage.cache_creation_input_tokens),
   };
+  const thinking = usage.output_tokens_details?.thinking_tokens;
+  if (typeof thinking === "number" && Number.isFinite(thinking) && thinking >= 0) out.reasoningTokens = thinking;
+  return out;
+}
+
+function finiteOr0(v: any): number {
+  const n = Number(v ?? 0);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+/** Whitelist-map a Claude `rate_limit_event` (SDK shape: rate_limit_info) to a sanitized observation. */
+export function toRateLimit(evt: any): ExternalRateLimit | undefined {
+  const info = evt?.rate_limit_info;
+  if (!info || typeof info !== "object") return undefined;
+  const bucket = info.rateLimitType ?? info.rate_limit_type;
+  const bucketId = typeof bucket === "string" && /^[\w.:-]{1,64}$/.test(bucket) ? bucket : "unknown";
+  const num = (v: any) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+  const rl: ExternalRateLimit = { bucketId };
+  if (typeof info.status === "string" && /^[\w.-]{1,32}$/.test(info.status)) rl.status = info.status;
+  const util = num(info.utilization);
+  if (util !== undefined) rl.utilization = util;
+  const reset = num(info.resetsAt ?? info.resets_at);
+  if (reset !== undefined) rl.resetsAt = reset;
+  if (typeof info.isUsingOverage === "boolean") rl.isUsingOverage = info.isUsingOverage;
+  return rl;
 }
 
 /** Parse one stdout line. Returns [] for blank / non-JSON lines. */
@@ -173,6 +216,12 @@ export function mapClaudeStreamEvent(evt: any): ExternalRuntimeEvent[] {
         usage: toUsage(evt.usage),
       });
       break;
+
+    case "rate_limit_event": {
+      const rl = toRateLimit(evt);
+      if (rl) out.push({ kind: "rate_limit", rateLimit: rl });
+      break;
+    }
 
     default:
       out.push({ kind: "other", type: String(evt.type), raw: evt });

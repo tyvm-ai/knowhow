@@ -23,6 +23,12 @@ import * as path from "path";
 import { randomUUID } from "crypto";
 import { Message } from "../../clients/types";
 import { ExternalCliAgent } from "./ExternalCliAgent";
+import {
+  SAFE_CLAUDE_PERMISSION_MODE,
+  assertSafeClaudeExtraArgs,
+  assertSafeClaudePermissionMode,
+  buildSafeEnv,
+} from "./safeRuntime";
 import { claudeInterruptLine, claudeUserLine, parseClaudeStreamLine } from "./claudeStream";
 
 export type ClaudeCodeAuthMode = "subscription" | "api-key" | "inherit";
@@ -62,6 +68,16 @@ export interface ClaudeCodeAgentOptions {
   strictMcpConfig?: boolean;
   /** Extra CLI args appended verbatim. */
   extraArgs?: string[];
+  /**
+   * Hardened start for an EXPLICIT runtime selection (see safeRuntime.ts):
+   * no bypassPermissions (default acceptEdits), allowlisted child env, no
+   * project settings/MCP (--setting-sources user, --strict-mcp-config), no
+   * Knowhow MCP bridge unless `knowhowMcp` is set by the trusted launcher, and
+   * dangerous extraArgs rejected. Invalid options throw at construction.
+   */
+  safe?: boolean;
+  /** Trusted launcher env (e.g. CLAUDE_CONFIG_DIR for the selected profile). Only used with `safe`. */
+  trustedEnv?: Record<string, string>;
 }
 
 /** Resolve how to launch this knowhow CLI again (for the MCP bridge). */
@@ -134,6 +150,18 @@ export class ClaudeCodeAgent extends ExternalCliAgent {
         "Runs the Claude Code CLI (claude -p) as the agent loop, using the user's Claude subscription. Has the user's Knowhow MCP servers as mcp__knowhow__* tools.",
     });
     this.opts = { ...opts };
+    this.usageSource = "claude-code:stream-json";
+    if (opts.safe) {
+      this.safeDefaults = true;
+      this.opts.permissionMode = assertSafeClaudePermissionMode(opts.permissionMode);
+      assertSafeClaudeExtraArgs(opts.extraArgs);
+      this.opts.knowhowMcp = opts.knowhowMcp ?? false;
+      this.opts.strictMcpConfig = true;
+    }
+  }
+
+  protected describeRuntimeExtras() {
+    return { permissionMode: this.opts.permissionMode ?? "bypassPermissions", auth: this.opts.auth ?? "subscription" };
   }
 
   /** Claude Code session id (for --resume). */
@@ -149,8 +177,10 @@ export class ClaudeCodeAgent extends ExternalCliAgent {
       "--input-format", "stream-json",
       "--output-format", "stream-json",
       "--verbose",
-      "--permission-mode", this.opts.permissionMode ?? "bypassPermissions",
+      "--permission-mode", this.opts.permissionMode ?? (this.opts.safe ? SAFE_CLAUDE_PERMISSION_MODE : "bypassPermissions"),
     ];
+    // Safe starts never read project settings/hooks.
+    if (this.opts.safe) args.push("--setting-sources", "user");
     if (this.model) args.push("--model", this.model);
     if (this.opts.instructions) args.push("--append-system-prompt", this.opts.instructions);
     if (this.claudeSessionId) args.push("--resume", this.claudeSessionId);
@@ -173,7 +203,9 @@ export class ClaudeCodeAgent extends ExternalCliAgent {
     this.log(`Starting Claude Code: ${bin} ${args.filter((a) => !a.includes("\n")).join(" ")}`);
     const child = spawn(bin, args, {
       cwd: this.opts.cwd ?? process.cwd(),
-      env: buildClaudeEnv(this.opts.auth ?? "subscription"),
+      env: this.opts.safe
+        ? buildSafeEnv(process.env, this.opts.trustedEnv)
+        : buildClaudeEnv(this.opts.auth ?? "subscription"),
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;
