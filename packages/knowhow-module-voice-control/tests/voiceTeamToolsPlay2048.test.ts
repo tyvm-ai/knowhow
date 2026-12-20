@@ -1,5 +1,8 @@
 import { ToolsService } from "@tyvm/knowhow/sdk";
-import { installVoiceTeamTools, play2048Telemetry } from "../src/voiceTeamTools";
+import { installVoiceTeamTools, automationTelemetry } from "../src/voiceTeamTools";
+import "../src/play2048Policy";
+
+const play2048Telemetry = (result: unknown, name = "play2048") => automationTelemetry(result, name);
 
 const board = [2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2, 4, 2, 4, 2, 2];
 const summary = (over: any = {}) => ({

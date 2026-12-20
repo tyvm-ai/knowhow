@@ -9,12 +9,15 @@
  */
 
 import { replyLayoutTool } from './replyLayout';
-import { AutomationHandoff, checkLaunch, is2048Adapter } from './automationHandoff';
+import { AutomationHandoff, checkLaunch } from './automationHandoff';
+import { AutomationPolicy, findAutomationPolicy } from './automationPolicy';
 import { CaptureNotice, Review, watchRun } from './performanceReview';
 
 export interface VoiceTeamControls {
   trace?(message: string): void;
   handoff?(): AutomationHandoff | undefined;
+  /** Optional adapter policies overriding the global registry (see automationPolicy.ts). */
+  policies?: readonly AutomationPolicy[];
   review?(review: Review): void;
   captureNotice?(report: CaptureNotice): void;
   layout?(args: Record<string, unknown>): unknown;
@@ -50,13 +53,14 @@ function text(value: unknown, name: string): string {
 }
 
 /**
- * Builds play2048 telemetry from a computerUseRunAutomation summary. Fails closed
+ * Builds generic run telemetry from a computerUseRunAutomation summary. Fails closed
  * (returns undefined) for malformed, dry-run, errored or mismatched summaries.
+ * Adapter-specific extras come only from a registered AutomationPolicy.
  */
-export function play2048Telemetry(result: unknown, expectedName = 'play2048'): Record<string, unknown> | undefined {
+export function automationTelemetry(result: unknown, expectedName: string, policies?: readonly AutomationPolicy[]): Record<string, unknown> | undefined {
   const summary = typeof result === 'string' ? JSON.parse(result) : result as any;
   if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return undefined;
-  if (!is2048Adapter(expectedName) || (summary.stopped === 'manual' && summary.scriptStopped === false)) return undefined;
+  if (typeof expectedName !== 'string' || (summary.stopped === 'manual' && summary.scriptStopped === false)) return undefined;
   if (summary.name !== expectedName || summary.dryRun !== false) return undefined;
   if (summary.error !== undefined && summary.error !== null) return undefined;
   if (!Array.isArray(summary.logs)) return undefined;
@@ -64,18 +68,19 @@ export function play2048Telemetry(result: unknown, expectedName = 'play2048'): R
   if (!Number.isFinite(elapsedMs) || !Number.isFinite(actionCount)) return undefined;
   const data = summary.logs.map((entry: any) => entry?.data);
   const end = [...data].reverse().find((d: any) => d && typeof d === 'object' && d.stop);
-  const board = end?.cur;
-  const maxTile = Array.isArray(board) && board.length === 16 && board.every(Number.isFinite)
-    ? Math.max(...board) : undefined;
-  const moves = Number.isFinite(end?.moves) && end.moves >= 0 ? end.moves : undefined;
   const profileRaw = [...data].reverse().find((d: any) => d && typeof d === 'object' && d.profile != null)?.profile;
   const profile = typeof profileRaw === 'string' ? profileRaw.slice(0, 200)
     : profileRaw && typeof profileRaw === 'object' && !Array.isArray(profileRaw)
       ? Object.fromEntries(Object.entries(profileRaw)
         .filter(([, v]) => typeof v === 'number' ? Number.isFinite(v) : typeof v === 'string')
         .slice(0, 20)) : undefined;
+  let extras: Record<string, unknown> = {};
+  try {
+    extras = findAutomationPolicy(name, policies)?.telemetryExtras?.(data, end) ?? {};
+  } catch { /* Adapter extras are optional; generic telemetry still applies. */ }
+  const defined = Object.fromEntries(Object.entries(extras).filter(([, v]) => v !== undefined));
   return {
-    name, dryRun: false, elapsedMs, actionCount, stop: end?.stop ?? summary.stopped, maxTile, moves,
+    name, dryRun: false, elapsedMs, actionCount, stop: end?.stop ?? summary.stopped, ...defined,
     ...(profile !== undefined ? { profile } : {}),
   };
 }
@@ -86,12 +91,12 @@ export function installVoiceTeamTools(agent: any, controls: VoiceTeamControls): 
   if (controls.handoff) {
     tools.registerWrapper('computerUseRunAutomation', async (run, args) => {
       await checkLaunch(controls.handoff(), args[0], args[2], () =>
-        tools.getFunction('computerUseGetActiveBrowserTab')());
-      const result = await watchRun(run, args, controls.review ?? (() => {}), controls.captureNotice, controls.trace);
-      if (controls.trace && is2048Adapter(args[0])) {
-        // Read only the runner summary. A completed tool call is not a win.
+        tools.getFunction('computerUseGetActiveBrowserTab')(), controls.policies);
+      const result = await watchRun(run, args, controls.review ?? (() => {}), controls.captureNotice, controls.trace, controls.policies);
+      if (controls.trace) {
+        // Read only the runner summary. A completed tool call is not a success.
         try {
-          const telemetry = play2048Telemetry(result, args[0]);
+          const telemetry = automationTelemetry(result, args[0], controls.policies);
           if (telemetry) controls.trace(`automation result: ${JSON.stringify(telemetry)}`);
         } catch { /* Diagnostics must never turn a completed action into a retry. */ }
       }

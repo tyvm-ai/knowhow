@@ -30,7 +30,8 @@ export class ComputerUseAgent extends BaseAgent {
         role: "system",
         content: operator ? [
           ...instructions.split("\n").filter(line => !/execCommand|browser MCP|computerUseListAutomations|sdk\./.test(line)),
-          "You are the voice desktop operator. Use the available desktop tools directly. Delegate all automation discovery, review, editing and dry runs to voiceEngineer. Never use a shell or terminal. Only launch a READY handoff with current user consent.",
+          "You are the voice desktop operator. For every requested task ask: can the goal or any step be automated, or would existing automation help? If so, involve voiceEngineer immediately to find and review saved automations first, unless already preparing or ready for this goal.",
+          "Make safe manual progress in parallel. Use an applicable READY handoff with current user consent instead of continuing manually. Leave script changes and dry runs to the engineer. Never use a shell or terminal.",
         ].join("\n") :
           `${instructions}\n\nYou are being controlled conversationally by voice. ` +
           "Keep spoken responses concise and act promptly. Your computerUse* tools (including " +

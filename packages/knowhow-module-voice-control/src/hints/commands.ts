@@ -185,12 +185,25 @@ export const HINTS_PACK = defineVoicePack<HintsState, typeof HINTS_CONFIG>({
     command({
       name: "hints.click-hint",
       phrase: "click hint",
-      patterns: ["click {hint:hintphrase}", "click on {hint:hintphrase}"],
-      description: "Click a specific element by hint: 'click button 2', 'click save', 'click link 3'",
+      patterns: ["click {hint:hintphrase}", "click on {hint:hintphrase}",
+        "press {hint:hintphrase}", "tap {hint:hintphrase}", "tap on {hint:hintphrase}"],
+      minVoicedMs: 100,
+      description: "Click a specific element by hint: 'click button 2', 'press start', 'tap save'",
       run: async (ctx) => {
         const ref = hintRefFromSlots(ctx.slots);
         await findAndAct(ctx, ref, "click");
       },
+      maxAudioMs: 10000,
+    }),
+
+    command({
+      name: "hints.double-click-hint",
+      phrase: "double click hint",
+      patterns: ["double click {hint:hintphrase}", "double-click {hint:hintphrase}",
+        "double click on {hint:hintphrase}", "double-click on {hint:hintphrase}"],
+      minVoicedMs: 100,
+      description: "Double-click a named element: 'double click start'",
+      run: async (ctx) => findAndAct(ctx, hintRefFromSlots(ctx.slots), "doubleClick"),
       maxAudioMs: 10000,
     }),
 

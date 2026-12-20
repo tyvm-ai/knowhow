@@ -1,5 +1,6 @@
 import { ToolsService } from '@tyvm/knowhow/sdk';
-import { gameUrl, parseHandoff } from '../src/automationHandoff';
+import { parseHandoff } from '../src/automationHandoff';
+import { gameUrl } from '../src/play2048Policy';
 import { installVoiceTeamTools } from '../src/voiceTeamTools';
 import { VoiceEngineer } from '../src/voiceTeam';
 
@@ -41,16 +42,16 @@ test('only operator launches matching verified automation and tab; shared tools 
 });
 
 
-test('manual play permits background builds and follow-up on the same task', async () => {
+test('manual preparation is read-only and permits explicit follow-up on the same task', async () => {
   const send = jest.fn(), stop = jest.fn();
   const start = jest.fn(async (_options: any) => ({ send, stop, done: new Promise(() => {}), async *events() {} }));
   const worker = new VoiceEngineer({ agent: 'slow', runtime: { start: start as any }, report: jest.fn() });
-  worker.prepare('2048', 'manual play', true);
+  worker.prepare('puzzle', 'manual play', true);
   const prompt = start.mock.calls[0][0].initialInput.content;
-  expect(prompt).toContain('use computerUseWriteAutomation to build a new adapter without waiting');
-  expect(prompt).toContain('never overwrite existing automations');
+  expect(prompt).toContain('Read-only preparation only. Never build or edit');
+  expect(prompt).not.toContain('2048');
   expect(prompt).toContain('Never focus, click, type, navigate, or run live input');
-  expect(prompt).toContain('separately named, focus-gated adapter with @targetUrl');
+  expect(prompt).toContain('separately named focus-gated adapter with @targetUrl');
   const request = 'Build a separate adapter for https://example.org/game';
   await worker.request(request, '');
   expect(send).toHaveBeenCalledWith(expect.objectContaining({ content: request }));

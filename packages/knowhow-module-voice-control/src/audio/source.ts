@@ -7,6 +7,7 @@ import { ContinuousAudioBackend, ContinuousClock, ContinuousLogger, ContinuousTr
 import { frameDurationMs, pcmRms, summariseNoiseFloor } from "./vad";
 import { pcmToWav } from "./wav";
 import type { LipActivityGate } from "./lipGate";
+import type { RecognitionContext } from "../keyGate";
 
 /**
  * Host-owned VAD and wake gating around any continuous PCM source and local
@@ -146,6 +147,10 @@ export class ContinuousTranscriptSource implements TranscriptSource {
 
   setPromptPhrases(phrases: string[]): void {
     this.recognizer.setPromptPhrases?.(phrases);
+  }
+
+  setRecognitionContext(provider: (() => RecognitionContext | undefined) | undefined): void {
+    this.recognizer.setRecognitionContext?.(provider);
   }
 
   async *events(signal: AbortSignal): AsyncIterable<TranscriptEvent> {
@@ -293,7 +298,7 @@ export class ContinuousTranscriptSource implements TranscriptSource {
         emit(detected);
         const cleaned = stripRecognizerArtifacts(raw);
         if (!cleaned) return;
-        const wake = this.extractWakePhrase(cleaned);
+        const wake = ContinuousTranscriptSource.extractWakePhrase(cleaned, this.options.wakePhrase);
         const now = finalizedAt;
 
         // ── Command-mode gate ─────────────────────────────────────────────────
@@ -532,8 +537,7 @@ export class ContinuousTranscriptSource implements TranscriptSource {
     );
   }
 
-  private extractWakePhrase(text: string): { matched: boolean; remainder: string } {
-    const phrase = this.options.wakePhrase;
+  static extractWakePhrase(text: string, phrase?: string): { matched: boolean; remainder: string } {
     if (!phrase) return { matched: false, remainder: text };
     const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const match = new RegExp(`(?:^|\\s)${escaped}(?=$|[\\s,.:;!?-])`, "i").exec(text);

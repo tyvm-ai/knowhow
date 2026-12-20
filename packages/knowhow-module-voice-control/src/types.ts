@@ -4,6 +4,7 @@ import type {
   InteractiveAgentHandle,
 } from "@tyvm/knowhow/sdk";
 import type { VoiceCommandEvent } from "./voiceHub";
+import type { RecognitionContext } from "./keyGate";
 
 export type { VoiceMode } from "./commandMode";
 export type CommandSource = "builtin" | "dynamic" | "module" | "config";
@@ -89,6 +90,8 @@ export interface TranscriptSource {
   setManualSilenceProvider?(provider: (() => number | undefined) | undefined): void;
   /** Update the STT prompt with the current active command phrases. */
   setPromptPhrases?(phrases: string[]): void;
+  /** Tell the recognizer what the session expects next (key words in manual play, etc.). */
+  setRecognitionContext?(provider: (() => RecognitionContext | undefined) | undefined): void;
   close?(): Promise<void>;
 }
 
@@ -118,6 +121,7 @@ export interface VoiceAgentRuntime {
     initialInput: AgentInput;
     controls?: import("./voiceTeamTools").VoiceTeamControls;
     engineer?: boolean;
+    discoverAutomations?: boolean;
     signal?: AbortSignal;
   }): Promise<InteractiveAgentHandle>;
 }

@@ -1255,7 +1255,7 @@ export const computerToolDefinitions: Tool[] = [
       parameters: {
         type: "object",
         positional: true,
-        properties: { query: { type: "string", description: "Filter by automation name substring, e.g. 2048. Prefer this for known games." } },
+        properties: { query: { type: "string", description: "Filter by automation name substring when the task or application is known." } },
         required: [],
       },
     },

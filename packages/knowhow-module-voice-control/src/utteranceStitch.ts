@@ -3,7 +3,7 @@
  *
  * A request that ends on a dangling verb/preposition ("hey knowhow can you
  * open?") is held instead of dispatched. The next confident, short, unaddressed
- * fragment completes it ("2048" → "… open 2048"). Low-confidence fragments
+ * fragment completes it ("notes" → "… open notes"). Low-confidence fragments
  * ("48." with 100ms of voice) never complete or alter it: we never guess.
  * Pure logic only — VoiceSession owns the timer and event emission.
  */

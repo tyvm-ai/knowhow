@@ -35,6 +35,8 @@ async function ensureLogDir(): Promise<void> {
 }
 
 export async function appendCommandDecision(record: CommandDecisionRecord): Promise<void> {
+  // Replays use production timestamps; never mix their synthetic rows into a live recording.
+  if (process.env.KNOWHOW_VOICE_DISABLE_DECISION_LOG === '1' || process.env.JEST_WORKER_ID) return;
   try {
     await ensureLogDir();
     await fs.appendFile(LOG_FILE, JSON.stringify(record) + "\n");

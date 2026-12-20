@@ -7,7 +7,7 @@
  */
 import { spawn, ChildProcess } from "child_process";
 import * as readline from "readline";
-import { is2048Adapter } from '../src/automationHandoff';
+import { is2048Adapter } from '../src/play2048Policy';
 import type { Sample } from '../src/performanceReview';
 
 export type Stage = "spawned" | "ready" | "promptSent" | "runtimeStart" | "firstTool" | "firstOutput" | "exited";

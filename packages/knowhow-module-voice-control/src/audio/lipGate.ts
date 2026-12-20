@@ -1,4 +1,5 @@
 import type { TranscriptEvent, TranscriptSource } from "../types";
+import type { RecognitionContext } from "../keyGate";
 
 /**
  * Lip-activity gate. Speech only reaches the agent/actions if lip activity
@@ -239,6 +240,7 @@ export class LipGatedTranscriptSource implements TranscriptSource {
     if (i.setCommandSilenceMs) this.setCommandSilenceMs = (ms) => i.setCommandSilenceMs!(ms);
     if (i.setManualSilenceProvider) this.setManualSilenceProvider = (p) => i.setManualSilenceProvider!(p);
     if (i.setPromptPhrases) this.setPromptPhrases = (p) => i.setPromptPhrases!(p);
+    if (i.setRecognitionContext) this.setRecognitionContext = (p) => i.setRecognitionContext!(p);
     if (i.close) this.close = () => i.close!();
     // Speech-in-progress signal: the inner source's state PLUS finals this
     // wrapper has pulled but not yet verdicted/yielded (they have already left
@@ -252,6 +254,7 @@ export class LipGatedTranscriptSource implements TranscriptSource {
   setCommandSilenceMs?(ms: number): void;
   setManualSilenceProvider?(provider: (() => number | undefined) | undefined): void;
   setPromptPhrases?(phrases: string[]): void;
+  setRecognitionContext?(provider: (() => RecognitionContext | undefined) | undefined): void;
   close?(): Promise<void>;
   isInputPending?(): boolean;
 

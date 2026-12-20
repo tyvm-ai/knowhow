@@ -1,3 +1,5 @@
+import { TargetUnavailable } from "./targetUnavailable";
+
 /**
  * Command-mode routing and phrase matching (Contract 4).
  *
@@ -48,6 +50,7 @@ export interface CommandMatchResult {
   command?: string;
   /** A matched handler threw; do not mistake dispatch for success. */
   error?: string;
+  targetUnavailable?: boolean;
   /** Epoch ms the command was dispatched (hub post returned / handler finished). */
   dispatchedAt?: number;
 }
@@ -389,6 +392,7 @@ export class ModeRouter {
     const firstSource = sourceKind(firstCommand.source);
 
     let error: string | undefined;
+    let targetUnavailable = false;
     try {
       for (const step of steps) {
         const source = sourceKind(step.command.source);
@@ -408,9 +412,12 @@ export class ModeRouter {
       }
     } catch (cause) {
       error = String(cause);
+      // A chain or repeat may have already dispatched input. Never replay it.
+      targetUnavailable = cause instanceof TargetUnavailable && steps.length === 1 && steps[0].repeat === 1;
     }
     return {
       matched: true,
+      ...(targetUnavailable ? { targetUnavailable } : {}),
       ...(error ? { error } : {}),
       phrase: firstCommand.phrase,
       source: firstSource,

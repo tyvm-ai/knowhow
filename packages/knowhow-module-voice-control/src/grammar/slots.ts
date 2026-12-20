@@ -283,15 +283,30 @@ registerSlotType("hintref", {
 
 // ─── Monitor ─────────────────────────────────────────────────────────────────
 
+// Numeric titles may be spoken in year-style pairs or as thousands.
+function numericTitle(words: string[]): string | undefined {
+  if (words.some(w => /^(?:to|too|for)$/.test(w) || w in ORDINALS)) return;
+  const first = matchNumber(words, 0);
+  if (!first) return;
+  let i = first.consumed;
+  const thousands = words[i] === 'thousand' && first.value > 0 && first.value < 10;
+  if (thousands) {
+    i++;
+    if (words[i] === 'and') i++;
+  } else if (first.value < 10 || first.value > 99) return;
+  const last = matchNumber(words, i);
+  if (!last || i + last.consumed !== words.length || last.value > 99 || (!thousands && last.value < 10)) return;
+  return String(first.value * (thousands ? 1000 : 100) + last.value);
+}
+
 // Unlike free text, the title stops before the destination. Allow numeric
 // game names and multi-word titles without teaching the app alias registry.
 registerSlotType("movetarget", {
   match(tokens, index) {
     const end = tokens.indexOf("to", index);
     if (end <= index || end - index > 8) return undefined;
-    const title = tokens.slice(index, end).join(" ");
-    const value = /^(?:twenty forty eight|two thousand (?:and )?forty eight|20 48)$/.test(title)
-      ? "2048" : title;
+    const words = tokens.slice(index, end);
+    const value = numericTitle(words) ?? words.join(' ');
     return { value, consumed: end - index };
   },
 });

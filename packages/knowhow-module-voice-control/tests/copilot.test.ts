@@ -54,7 +54,8 @@ test("copilot keeps fast commands active and hands off only addressed turns with
   expect(foreground.send).toHaveBeenCalledTimes(2);
 });
 
-test.each(["something is wrong", "hey know how I need your help with this", "stop", "did something happen with the automation?"])(
+test.each(["something is wrong", "hey know how I need your help with this", "stop", "did something happen with the automation?",
+  "stop playing the game. has the engineer automated the game yet?"])(
   "live automation yields to %s without waiting for completion", async text => {
     const handle = {
       ...task(),
@@ -70,6 +71,9 @@ test.each(["something is wrong", "hey know how I need your help with this", "sto
         yield final("can you do this for me");
         await new Promise(resolve => setImmediate(resolve));
         yield final("someone left the milk out");
+        const status = "has the engineer figured out how to automate it?";
+        yield final(status);
+        expect(handle.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining(status) }));
         expect(handle.interrupt).not.toHaveBeenCalled();
         yield final(text);
         handle.finish({ answer: "Stopped", costUsd: 0 });
@@ -155,21 +159,25 @@ test("lip client requires fresh, overlapping, distinct motion samples", async ()
 });
 
 
-test("a game handoff during foreground startup reaches the dispatcher without another preparation", async () => {
+test.each(["Play 2048 for me.", "Can you beat this game?", "Try to win this game.", "Can you beat 2048?"])(
+  "a handoff for %s starts before foreground work without duplicate preparation", async request => {
   const foreground = task(), background = task();
   const worker = jest.fn(async (_: Parameters<VoiceAgentRuntime['start']>[0]) => background);
   const session = new VoiceSession({ start: async ({ initialInput }) => {
+    expect(worker).toHaveBeenCalledTimes(1);
+    expect(initialInput.content).toContain("call voiceEngineer immediately");
+    expect(initialInput.content).toContain("saved automations first");
     expect(initialInput.content).toContain("Engineer working.");
     expect(initialInput.content).toContain("never permission");
     expect(initialInput.content).toContain("Never wait for automation readiness to operate the desktop");
-    expect(initialInput.content).toContain("already PREPARING for this target, act first");
+    expect(initialInput.content).toContain("already PREPARING for this target, don't repeat delegation");
     expect(initialInput.content).toContain("Otherwise tell voiceEngineer");
-    expect(initialInput.content).toContain("Start manually immediately");
+    expect(initialInput.content).toContain("No preliminary manual moves");
     expect(initialInput.content).toContain("On READY switch between actions");
     expect(initialInput.content).not.toContain("Do not simulate autonomous play");
-    expect(initialInput.content).toContain("'Open 2048' means focus the existing game or open it in the browser now");
+    expect(initialInput.content).not.toContain("play2048");
     expect(initialInput.content).toContain("NOW is only a snapshot");
-    expect(initialInput.content).toContain("https://play2048.co/");
+    expect(initialInput.content).not.toContain("https://play2048.co/");
     background.finish({ answer: JSON.stringify({
       state: "READY", target: "play2048 USE WHEN playable; NOW won", targetUrl: "https://play2048.co/",
       reviewed: true, focusGated: true, tested: true, checks: "board verified", missing: "", recovery: "",
@@ -181,7 +189,7 @@ test("a game handoff during foreground startup reaches the dispatcher without an
     return foreground;
   } }, {
     async *events(): AsyncIterable<TranscriptEvent> {
-      for (const text of ["Play 2048 for me.", "Start a new game.", "Now play it yourself until you beat it."]) {
+      for (const text of [request, "Start a new game.", "Now play it yourself until you beat it."]) {
         yield { type: "transcript.final", text, utteranceId: text, timestamp: Date.now(), activation: "programmatic" };
       }
       foreground.finish({ answer: "OK", costUsd: 0 });
@@ -193,7 +201,7 @@ test("a game handoff during foreground startup reaches the dispatcher without an
   await session.run(new AbortController().signal);
   expect(worker).toHaveBeenCalledTimes(1);
   expect(worker.mock.calls[0][0].initialInput.content).toContain("USE WHEN");
-  expect(worker.mock.calls[0][0].initialInput.content).toContain("play:false");
+  expect(worker.mock.calls[0][0].initialInput.content).not.toMatch(/play:false|play2048|maxMoves/);
   expect(foreground.send).toHaveBeenNthCalledWith(1, expect.objectContaining({ kind: "observation", content: expect.stringContaining("play2048 USE WHEN playable; NOW won") }));
   expect(foreground.send).toHaveBeenNthCalledWith(2, expect.objectContaining({ content: expect.stringContaining("play2048 USE WHEN playable; NOW won") }));
   expect(foreground.send).toHaveBeenNthCalledWith(2, expect.objectContaining({ content: expect.stringContaining("Start a new game.") }));

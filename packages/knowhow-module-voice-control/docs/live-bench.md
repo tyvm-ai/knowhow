@@ -2,6 +2,18 @@
 
 Build the workspace CLI and voice module first. Run from the repository root with the workspace `knowhow` on PATH. Live testing requires `--live` or `KNOWHOW_LIVE_BENCH=1`. The driver starts `knowhow voice-agent --copilot --text --vad-debug` and waits for the text harness before writing to stdin.
 
+## Saved automation takeover (real browser input)
+
+With permission to play the current game, leave a playable Cateno Standard board visible in Chrome at https://playcateno.com/. Start the CLI below in a separate terminal pane and send the literal line to its `you>` prompt **without taking focus from Chrome** (e.g. `tmux send-keys -t <pane> 'Hey knowhow can you beat this game' Enter`).
+
+```sh
+KNOWHOW_TEXT_AS_SPEECH=1 knowhow voice-agent --text --vad-debug --quiet-whisper
+```
+
+This exercises wake extraction and the real models, not microphone capture or transcription. Record the initial turn. Require engineer dry-test completion, a READY result for `catenoPlay`, then foreground `computerUseRunAutomation` and an increasing browser turn count during that call. Fail if the foreground plays moves or scrolls before launch. A dry run, a spoken claim, or a launch attempt alone does not pass. Verify the final board independently; winning is a separate metric.
+
+Supervise throughout. Switch focus away to pause input if necessary and send `/stop` to end the session. Do not reset the board for a repeat without permission.
+
 ## Gameplay
 
 This prompt authorizes real desktop input and replacing the current game. Do not run alongside another operator. Keep Chrome focused during play.

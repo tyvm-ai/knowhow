@@ -1,5 +1,5 @@
-import { boardProgress, watchRun } from '../src/performanceReview';
-import { is2048Adapter } from '../src/automationHandoff';
+import { watchRun } from '../src/performanceReview';
+import { boardProgress, is2048Adapter } from '../src/play2048Policy';
 
 const board = (tile: number) => [tile, 2, ...Array(14).fill(0)];
 it('records only observed maxima and ignores malformed or out-of-order data', () => {

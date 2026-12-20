@@ -1,3 +1,4 @@
+import { TargetUnavailable } from "../targetUnavailable";
 import { centerOf } from "../targeting/resolver";
 import { activateElement, postGazeCorrection } from "./activate";
 import { getAdapter, getErrorRadius, getFrontmostAppName, getWindowKey, resolveGazePoint } from "./context";
@@ -16,7 +17,7 @@ import { Candidate, ComputerUseAdapter } from "./types";
 
 // ─── Find best candidate matching a HintRef ───────────────────────────────────
 
-type HintAction = "click" | "focus" | "check" | "rightClick" | "hover";
+type HintAction = "click" | "doubleClick" | "focus" | "check" | "rightClick" | "hover";
 type HintActionOptions = { newTab?: boolean; typeText?: string };
 
 /** Why a numbered label could not be found (pure; the caller logs it and shows fresh labels). */
@@ -180,24 +181,36 @@ async function actOnCandidate(
     return;
   }
 
-  await activateElement(adapter, candidate, action, deps);
+  if (action === "doubleClick") {
+    if (!center) throw new TargetUnavailable("Missing element bounds");
+    await adapter.moveMouse(center);
+    await adapter.click("left", { double: true });
+    await postGazeCorrection(center);
+  } else {
+    await activateElement(adapter, candidate, action, deps);
+  }
   ctx.state.hintMode?.refreshSoon();
   ctx.state.mapWatch?.refreshSoon();
 }
 
 export async function findAndAct(ctx: HintsCtx, ref: HintRef, action: HintAction, extra?: HintActionOptions): Promise<void> {
+  // Never reinterpret an expired numbered label or a role-only clarification.
+  const namedClick = !!ref.name && ref.index === undefined && !extra && (action === "click" || action === "doubleClick");
   const adapter = getAdapter(ctx);
   if (!adapter) {
+    if (namedClick) throw new TargetUnavailable("No computer-use adapter");
     ctx.log("[hints] No computer-use adapter available");
     return;
   }
   const gaze = await resolveGazePoint(ctx, adapter);
   if (!gaze) {
+    if (namedClick) throw new TargetUnavailable("No gaze sample");
     ctx.log("[hints] No gaze sample available");
     return;
   }
 
   const candidate = await resolveHintCandidate(ctx, adapter, ref, gaze);
+  if (!candidate && namedClick) throw new TargetUnavailable("No matching element");
   if (!candidate) return;
 
   ctx.log(`[hints] Acting on: ${candidate.label}${candidate.displayName ? ` (${candidate.displayName})` : ""}`);

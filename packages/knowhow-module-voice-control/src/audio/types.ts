@@ -1,3 +1,4 @@
+import type { RecognitionContext } from "../keyGate";
 import { commandExists } from "./preflight";
 import type { LipActivityGate } from "./lipGate";
 
@@ -18,6 +19,8 @@ export interface UtteranceRecognizer {
   readonly label?: string;
   /** Update the STT prompt with active command phrases (optional). */
   setPromptPhrases?(phrases: string[]): void;
+  /** Live session context (e.g. "key words expected") for the recognizer's contextual gates (optional). */
+  setRecognitionContext?(provider: (() => RecognitionContext | undefined) | undefined): void;
   close?(): Promise<void>;
 }
 

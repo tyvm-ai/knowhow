@@ -6,6 +6,7 @@ import { basename, join } from "path";
 import { throwIfAborted } from "./eventQueue";
 import { ContinuousSpawn, defaultSpawn } from "./sox";
 import { UtteranceRecognizer } from "./types";
+import type { RecognitionContext } from "../keyGate";
 
 export interface CommandUtteranceRecognizerOptions {
   command: string;
@@ -37,6 +38,9 @@ export class CommandUtteranceRecognizer implements UtteranceRecognizer {
   setPromptPhrases(phrases: string[]): void {
     this.promptPhrases = phrases;
   }
+
+  /** No contextual gate for this backend. */
+  setRecognitionContext(_provider: (() => RecognitionContext | undefined) | undefined): void {}
 
   async recognize(wav: Buffer, signal: AbortSignal): Promise<string> {
     throwIfAborted(signal);

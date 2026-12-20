@@ -11,6 +11,7 @@ import {
   TranscriptSource,
 } from "./types";
 import type { UtteranceRecognizer } from "./audio";
+import { ContinuousTranscriptSource } from "./audio/source";
 
 export interface AudioTranscriptionClient {
   createAudioTranscription(
@@ -77,6 +78,7 @@ export class OneShotTranscriptSource implements TranscriptSource {
 }
 
 export class TextTranscriptSource implements TranscriptSource {
+  constructor(private readonly wakePhrase?: string) {}
   private readline?: Interface;
 
   async *events(signal: AbortSignal): AsyncIterable<TranscriptEvent> {
@@ -91,14 +93,16 @@ export class TextTranscriptSource implements TranscriptSource {
         return;
       }
       if (["/stop", "/exit", "/quit"].includes(text.trim().toLowerCase())) return;
+      const speech = process.env.KNOWHOW_TEXT_AS_SPEECH === "1";
+      const wake = speech && ContinuousTranscriptSource.extractWakePhrase(text, this.wakePhrase);
       yield {
         type: "transcript.final",
         utteranceId: randomUUID(),
-        text,
+        text: wake && wake.matched ? wake.remainder || text : text,
         timestamp: Date.now(),
-        // Replay a finalized, non-wake utterance without the typed-input
-        // addressing exemption. No microphone or fabricated audio timings.
-        activation: process.env.KNOWHOW_TEXT_AS_SPEECH === "1" ? "programmatic" : "text",
+        // Match command-mode microphone routing without fabricating audio timings.
+        activation: speech ? "programmatic" : "text",
+        ...(wake && { wakeMatched: wake.matched }),
       };
     }
   }

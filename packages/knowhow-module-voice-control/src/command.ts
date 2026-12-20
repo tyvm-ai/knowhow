@@ -3,6 +3,7 @@ import { resolveSavedInput } from "./audio/inputDevice";
 import { createHubLipGate } from "./lipClient";
 import { installVoiceTeamTools, scopeTools, type VoiceTeamControls } from "./voiceTeamTools";
 import { engineerTools, operatorTools } from "./voiceRoleTools";
+import { withWindowAutomations } from './windowAutomations';
 import { GainAudioBackend, quietWhisperVadOptions } from "./audio/quietMic";
 import { stderrSink, taggedLogger } from "./services/logger";
 import { homedir } from "os";
@@ -327,7 +328,7 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
   // Name the game without priming an executable command.
   const vocabulary = [
     options.wakeWord && `${options.wakeWord}. Knowhow voice control.`,
-    options.copilot && "Chrome, the game 2048, and browser tabs.",
+    options.copilot && "Windows, applications, and browser tabs.",
   ].filter(Boolean).join(" ");
   const sttPrompt = options.sttPrompt ?? (vocabulary || undefined);
   if (
@@ -539,11 +540,15 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
     if (!model || !provider) throw new Error(`Cannot resolve engineer model/provider for ${engineer}`);
     applyModelOverride(agent, model, provider);
   });
+  const discoveryRuntime = withWindowAutomations(engineerRuntime,
+    () => Tools.getFunction('computerUseGetActiveWindow')(),
+    () => Tools.getFunction('computerUseListAutomations')(),
+  );
 
   const transcripts = once
     ? new OneShotTranscriptSource(once)
     : options.text
-      ? new TextTranscriptSource()
+      ? new TextTranscriptSource(options.wakeWord)
       : useContinuous
         ? new ContinuousTranscriptSource(
             options.quietWhisper
@@ -583,7 +588,7 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
       agent: options.agent,
       // Keep typed copilot follow-ups on the same task as microphone turns.
       stayOpen: !!options.copilot && !once,
-      copilot: options.copilot ? { engineer, runtime: engineerRuntime,
+      copilot: options.copilot ? { engineer, runtime: discoveryRuntime,
         historyFile: options.voiceHistory ? join(process.cwd(), '.knowhow', 'voice', 'history.json') : undefined,
         lipGatedFollowUps: useContinuous && !!options.requireLips } : undefined,
       replyCanvas: canvas,

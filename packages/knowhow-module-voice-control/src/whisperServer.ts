@@ -13,12 +13,24 @@ import { createServer } from "net";
 import { existsSync } from "fs";
 import { basename } from "path";
 import { CommandUtteranceRecognizer, UtteranceRecognizer } from "./audio";
+import { contextAcceptsShortKey, type RecognitionContext } from "./keyGate";
+
+/** Result of one whisper pass: text plus what we know about its reliability. */
+interface InferResult {
+  text: string;
+  /** verbose_json segments were present and every avg_logprob >= CONFIDENT_LOGPROB_THRESHOLD. */
+  confident: boolean;
+  /** The pass was discarded by the confidence gate (so "" does NOT mean silence). */
+  rejected: boolean;
+}
 
 export type ServerSpawn = (command: string, args: readonly string[]) => ChildProcessWithoutNullStreams;
 
 /** F2: Confidence thresholds for whisper verbose_json. */
 export const NO_SPEECH_PROB_THRESHOLD = 0.5;
 export const AVG_LOGPROB_THRESHOLD = -0.8;
+/** Stricter bar for the contextual empty-plain-pass exception (a lone key word). */
+export const CONFIDENT_LOGPROB_THRESHOLD = -0.5;
 
 /** F2: Parsed verbose_json segment fields we care about. */
 export interface WhisperSegment {
@@ -159,6 +171,7 @@ export class WhisperServerRecognizer implements UtteranceRecognizer {
   private stderrTail = "";
   private exited = false;
   private promptPhrases: string[] = [];
+  private contextProvider?: () => RecognitionContext | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly onProcessExit = () => this.kill();
 
@@ -230,14 +243,41 @@ export class WhisperServerRecognizer implements UtteranceRecognizer {
     this.promptPhrases = phrases;
   }
 
+  /** Session context for the contextual prompt-bias guard (cleared with `undefined`). */
+  setRecognitionContext(provider: (() => RecognitionContext | undefined) | undefined): void {
+    this.contextProvider = provider;
+  }
+
+  private currentContext(): RecognitionContext | undefined {
+    try {
+      return this.contextProvider?.();
+    } catch {
+      return undefined;
+    }
+  }
+
   async recognize(wav: Buffer, signal: AbortSignal): Promise<string> {
     if (!this.isRunning()) throw new Error("whisper-server is not running");
     const prompt = combinePrompt(this.options.prompt, this.promptPhrases);
-    const text = await this.infer(wav, signal, prompt);
+    const first = await this.inferDetailed(wav, signal, prompt);
+    const text = first.text;
     // Prompt-bias guard: short prompted results must survive an unprompted pass.
     if (prompt && text && !isNonSpeechTranscript(text) && words(text).length <= UNPROMPTED_CHECK_MAX_WORDS) {
-      const plain = await this.infer(wav, signal, undefined, true);
+      const plainResult = await this.inferDetailed(wav, signal, undefined, true);
+      const plain = plainResult.text;
       if (!unpromptedAgrees(text, plain)) {
+        // Contextual gate (manual control / mid direction run only): a clipped
+        // "up" often comes back plain as nothing at all (or "app" in manual).
+        // Needs a confident prompted lone direction; blank markers, conflicting
+        // words and confidence-rejected passes still fail below.
+        const ctx = this.currentContext();
+        if (contextAcceptsShortKey(ctx, text, plain, {
+          confident: first.confident,
+          plainEmpty: !plainResult.rejected && plain.trim() === "",
+        })) {
+          this.log(`contextual gate (${ctx?.reason ?? "keys expected"}): kept "${text}" — unprompted heard "${plain.trim()}"`);
+          return text;
+        }
         // The prompt can swallow half of a made-up word (prompted "kubectl."
         // vs unprompted "cube control get"). If a recoverer can work with the unprompted pass,
         // hand that on so intent recovery can use it.
@@ -253,6 +293,10 @@ export class WhisperServerRecognizer implements UtteranceRecognizer {
   }
 
   private async infer(wav: Buffer, signal: AbortSignal, prompt: string | undefined, quiet = false): Promise<string> {
+    return (await this.inferDetailed(wav, signal, prompt, quiet)).text;
+  }
+
+  private async inferDetailed(wav: Buffer, signal: AbortSignal, prompt: string | undefined, quiet = false): Promise<InferResult> {
     const useVerbose = this.options.verboseJson ?? false;
     const form = new FormData();
     form.append("file", new Blob([new Uint8Array(wav)], { type: "audio/wav" }), "utterance.wav");
@@ -277,16 +321,20 @@ export class WhisperServerRecognizer implements UtteranceRecognizer {
         const check = checkVerboseJsonConfidence(parsed as WhisperVerboseJson);
         if (!check.ok) {
           if (!quiet) this.log(`rejected (whisper confidence): ${check.reason} — "${parsed.text.trim()}"`);
-          return "";
+          return { text: "", confident: false, rejected: true };
         }
-        return parsed.text.trim();
+        const segs = parsed.segments as WhisperSegment[];
+        const confident = segs.length > 0 && segs.every(
+          (seg) => typeof seg.avg_logprob === "number" && seg.avg_logprob >= CONFIDENT_LOGPROB_THRESHOLD,
+        );
+        return { text: parsed.text.trim(), confident, rejected: false };
       }
-      if (parsed && typeof parsed.text === "string") return parsed.text.trim();
+      if (parsed && typeof parsed.text === "string") return { text: parsed.text.trim(), confident: false, rejected: false };
       if (parsed && typeof parsed.error === "string") throw new Error(`whisper-server error: ${parsed.error}`);
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("whisper-server error")) throw error;
     }
-    return body.trim();
+    return { text: body.trim(), confident: false, rejected: false };
   }
 
   private kill(): void {
@@ -326,6 +374,11 @@ export class FallbackRecognizer implements UtteranceRecognizer {
   setPromptPhrases(phrases: string[]): void {
     this.primary.setPromptPhrases?.(phrases);
     this.fallback.setPromptPhrases?.(phrases);
+  }
+
+  setRecognitionContext(provider: (() => RecognitionContext | undefined) | undefined): void {
+    this.primary.setRecognitionContext?.(provider);
+    this.fallback.setRecognitionContext?.(provider);
   }
 
   async recognize(wav: Buffer, signal: AbortSignal): Promise<string> {
