@@ -5,10 +5,11 @@ import type {
   ModulePlugin,
 } from "@tyvm/knowhow/sdk";
 import { runVoiceAgent, VoiceAgentCommandOptions } from "./command";
+import { closeVoiceCanvases } from "./replyCanvas";
 import { runVoiceCommandsList } from "./commandsCli";
 import { runEyeTracking } from "./eyeTracking";
 import { GazePlugin } from "./GazePlugin";
-import { gazeExtension, voiceExtension } from "./extensions";
+import { gazeExtension, handsExtension, voiceExtension } from "./extensions";
 import { allPacks, voiceCommandExtensions } from "./packs/index";
 import { registerPackSlots } from "./packs/define";
 import { hintsExtension } from "./extensions";
@@ -27,7 +28,9 @@ export * from "./audio";
 export * from "./mlxSpeech";
 export * from "./command";
 export * from "./eyeTracking";
+export * from "./lips";
 export * from "./GazePlugin";
+export * from "./hands";
 export * from "./voiceHub";
 export * from "./commandMode";
 export * from "./extensions";
@@ -53,6 +56,12 @@ type VoiceControlOptions = VoiceAgentCommandOptions & Record<string, any>;
 export const voiceControlAction = normalizeCommandAction<VoiceControlOptions>(async (args, options) => {
   const [subcommand, ...extraArgs] = args;
   if (subcommand === undefined) {
+    // Keep one-shot requests and custom agents on their existing routing unless
+    // explicitly opted in. Commander 2 can expose EventEmitter.once here.
+    if (options.copilot === undefined && options.agent === "ComputerUseAgent" &&
+        typeof options.once !== "string" && typeof options.input !== "string") {
+      options.copilot = true;
+    }
     return runVoiceAgent(options);
   }
   if (subcommand === "commands") {
@@ -169,6 +178,7 @@ const plugins: ModulePlugin[] = [
 const voiceControlModule: KnowhowModule = {
   extensions: [
     gazeExtension,
+    handsExtension,
     voiceExtension,
     hintsExtension,
     // Built-ins + every pack (meta, gaze-mouse, text, keys, windows, system,
@@ -205,6 +215,15 @@ const voiceControlModule: KnowhowModule = {
           "Registered Knowhow agent to run",
           "ComputerUseAgent"
         )
+        .option("--copilot", "Allow addressed requests without a wake word and background engineering (default for interactive ComputerUseAgent)")
+        .option("--voice-history", "Save and reuse recent copilot dialogue in .knowhow/voice/history.json (plaintext, opt-in)")
+        .option("--no-copilot", "Use legacy command and wake-word routing without background engineering")
+        .option("--no-canvas", "Disable desktop replies and status in interactive macOS sessions")
+        .option("--engineer <name>", "Background agent for --copilot", "Patcher")
+        .option("--engineer-model <model>", "Override the background reasoning model")
+        .option("--engineer-provider <provider>", "Override the background provider")
+        .option("--quiet-whisper", "Boost microphone gain 6x before VAD and recognition (also amplifies noise)")
+        .option("--require-lips", "Drop audio without overlapping mouth movement from the local gesture server")
         .option(
           "--model <model>",
           "Override the selected agent's reasoning model"
@@ -231,7 +250,7 @@ const voiceControlModule: KnowhowModule = {
         )
         .option(
           "--wake-word <phrase>",
-          "Gate turns on a wake phrase",
+          "Set the wake phrase (copilot also accepts addressed requests without it)",
           "hey knowhow"
         )
         .option(
@@ -254,8 +273,7 @@ const voiceControlModule: KnowhowModule = {
         .option("--device <name>", "SoX/CoreAudio input device")
         .option(
           "--vad-threshold <rms>",
-          "Local VAD RMS threshold (0..1)",
-          "0.012"
+          "Local VAD RMS threshold (0..1; default 0.012, quiet whisper 0.015 post-gain)"
         )
         .option(
           "--speech-threshold <rms>",
@@ -280,8 +298,11 @@ const voiceControlModule: KnowhowModule = {
         )
         .option(
           "--command-silence-ms <ms>",
-          "Silence duration that ends an utterance in command mode (default: 350)",
-          "350"
+          "Silence duration that ends an utterance in command mode (default: 1000 with copilot, otherwise 350). An explicit value disables the dynamic manual-control shortening unless --manual-command-silence-ms is also set"
+        )
+        .option(
+          "--manual-command-silence-ms <ms>",
+          "Shorter silence that ends an utterance only during manual command control, never dictation (default: 200 unless --command-silence-ms is set; 0 disables)"
         )
         .option(
           "--max-task-cost-usd <usd>",
@@ -368,8 +389,13 @@ const voiceControlModule: KnowhowModule = {
       program
         .command("eye-tracking")
         .alias("gaze-control")
+        .alias("gesture-server")
+        .option("--no-eyes", "Skip gaze tracking and eye calibration")
+        .option("--no-hands", "Disable native hand tracking")
+        .option("--no-lips", "Disable native mouth activity tracking")
+        .option("--lip-threshold <number>", "Mouth movement sensitivity threshold (default 0.015; lower is more sensitive)")
         .description(
-          "Calibrate webcam gaze tracking and start the native background tracker"
+          "Start the shared webcam gesture server for eyes, hands and mouth activity"
         )
         .option(
           "--port <port>",
@@ -388,10 +414,9 @@ const voiceControlModule: KnowhowModule = {
         )
         .option("--python <path>", "Python executable with mediapipe/opencv", eye?.python)
         .option("--camera-index <index>", "Webcam index for the native tracker (default: the camera saved with calibration)", eye?.cameraIndex === undefined ? undefined : String(eye.cameraIndex))
-        .option(
-          "--no-native-overlay",
-          "Disable the click-through desktop gaze box"
-        )
+        .option("--no-marker", "Track gaze without showing the desktop marker")
+        .option("--no-native-overlay", "Alias for --no-marker (disables either renderer)")
+        .option("--marker-renderer <renderer>", "Desktop marker renderer: web (default on macOS) or native")
         .option("--no-open", "Do not open the calibration page automatically")
         .option("--json", "Stream desktop gaze estimates as JSON Lines")
         .action(runEyeTracking);
@@ -401,6 +426,7 @@ const voiceControlModule: KnowhowModule = {
     // Slot types contributed by packs (the shipped `hint` slot is built into the grammar).
     registerPackSlots(allPacks());
   },
+  destroy: closeVoiceCanvases,
   tools: [],
   agents: [],
   plugins,

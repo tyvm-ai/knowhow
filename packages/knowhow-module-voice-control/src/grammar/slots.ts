@@ -283,6 +283,19 @@ registerSlotType("hintref", {
 
 // ─── Monitor ─────────────────────────────────────────────────────────────────
 
+// Unlike free text, the title stops before the destination. Allow numeric
+// game names and multi-word titles without teaching the app alias registry.
+registerSlotType("movetarget", {
+  match(tokens, index) {
+    const end = tokens.indexOf("to", index);
+    if (end <= index || end - index > 8) return undefined;
+    const title = tokens.slice(index, end).join(" ");
+    const value = /^(?:twenty forty eight|two thousand (?:and )?forty eight|20 48)$/.test(title)
+      ? "2048" : title;
+    return { value, consumed: end - index };
+  },
+});
+
 const MONITOR_ALIASES: Record<string, string | number> = {
   one: 1, "1": 1, two: 2, "2": 2, three: 3, "3": 3,
   left: "left", right: "right", this: "this", other: "other",

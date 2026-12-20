@@ -10,6 +10,8 @@
  *   sox             SoxAudioBackend (microphone capture through SoX)
  *   recognizer      CommandUtteranceRecognizer (whisper-cli etc.)
  *   preflight       `--preflight` checks
+ *   quietMic        opt-in quiet-whisper gain + VAD tuning
+ *   lipGate         fail-closed lip-activity gate for transcripts
  */
 
 export * from "./types";
@@ -21,3 +23,5 @@ export * from "./source";
 export * from "./sox";
 export * from "./recognizer";
 export * from "./preflight";
+export * from "./quietMic";
+export * from "./lipGate";

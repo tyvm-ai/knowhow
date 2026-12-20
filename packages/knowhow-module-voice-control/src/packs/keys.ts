@@ -405,6 +405,11 @@ export const KEYS_PACK = defineVoicePack({
       phrase: "press",
       description: "Press a key combination",
       run: async (ctx) => {
+        // ctx.text spans the whole chain. Use this step's parsed key instead.
+        if (typeof ctx.slots?.key === "string" && !ctx.slots.app) {
+          await press(ctx, ctx.slots.key);
+          return;
+        }
         const raw = ctx.text.replace(/^press\s+/i, "");
         const { base, app } = extractInApp(raw);
         // Parse combo: "command shift p" → "mod+shift+p"

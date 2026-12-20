@@ -2,6 +2,84 @@
 
 Voice control is a transport around an existing interactive Knowhow agent. It owns microphone capture, local voice activity detection (VAD), final-utterance transcription, speech playback, and barge-in; the selected agent continues to own reasoning, models, tools, and computer use.
 
+## Two-display browser game demo
+
+Reuse a running `knowhow gesture-server` with calibrated gaze and lip tracking. Otherwise start it once without `--no-eyes`. Run `knowhow voice-agent --copilot --quiet-whisper --require-lips --vad-debug` separately.
+
+1. “Open 2048 in Chrome.” Wait until the game is the active tab of a visible window.
+2. “Move 2048 to the right monitor.” Local title matching prefers the front window, otherwise requires one visible match. It does not search hidden tabs.
+3. “Follow my instructions.” (Or “Please follow my instructions.”) Keep the game focused; keys go to the focused app.
+4. “Left.” “Right.” “Up, down, left, left.” These go directly to the local keyboard pack.
+5. “Can you play the game yourself?” This explicit handoff can reach the conversationalist even during manual control. Or say “Agent mode” to resume ordinary conversation.
+
+In manual copilot control, “Okay, now you play the game” and “Alright, stop following my instructions” return directly to conversation. For other speech, two consecutive unmatched utterances less than eight seconds apart are sent together. A local command breaks the sequence. An unmatched sentence of eight or more words or speech reaching the live chunk limit can start a conversation on its own. This can include incidental speech; use lip gating where possible. Returning to conversation alone does not authorize game input.
+
+Game discussion, opening a tab, resetting a game and entering manual control do not automatically start engineering. A direct request like “play 2048 for me” can start preparation in parallel. For other requests the conversationalist decides whether there is concrete automation work to delegate. The engineer can decline with `NO_WORK` without producing a blocker or waking the operator.
+
+In copilot mode the operator handles the desktop, not shell commands or automation source. The engineer can read scripts and use the automation authoring and dry-run tools, but cannot use live input tools. For a takeover on a user-selected site the operator should explicitly delegate recalibration or creation of a separate adapter. For an unspecified 2048 site the default is `https://play2048.co/`.
+
+`voiceStatus` reports PREPARING, READY, TARGET_MISMATCH, NEEDS_CALIBRATION, BLOCKED or FAILED. Only READY is reusable. The operator's live launch tool checks the reported name, params (except the 2048 move budget) and active Chrome URL for browser handoffs. Review and dry-run evidence is reported by the engineer, not independently certified; the operator must still verify the visible target, focus, geometry and current user consent. A speculative report never grants permission to run.
+
+The conversationalist can search enabled commands with `voiceCommands` and dispatch one filled-in phrase via `voiceFast`, e.g. `move chrome to monitor right`. Dispatch alone is not proof of success. These tools are local to the copilot task.
+
+“Draw hello” uses the current turn's gaze display (primary fallback); left, right, primary and other display requests override the default. Ask explicitly to draw at the gaze point. Ordinary replies use the stationary reply canvas.
+
+On macOS, ask the copilot “move your replies to the bottom right,” “make your text larger,” “keep replies visible for ten seconds,” or “reset your reply layout.” The session-local `voiceReplyLayout` tool adjusts the current and future replies, moves the status badge with them, and leaves drawings alone. It supports nine positions, pixel offsets, width, maximum height, font size, and duration (0 = automatic). Gaze still selects the monitor. A new session restores the top-center default.
+
+## Voice copilot and quiet input
+
+`knowhow voice-control` starts interactive ComputerUseAgent sessions with copilot enabled, including `--text`. Addressed requests can reach the agent without a wake word, and the agent can delegate background work. Use `--no-copilot` for legacy routing. Custom agents and `--once`/`--input` still require explicit `--copilot` to opt in.
+
+For optional quiet input with lip gating, run in separate terminals (stop older instances first):
+
+```sh
+knowhow gesture-server --no-eyes --no-hands
+knowhow voice-agent --quiet-whisper --require-lips --vad-debug
+```
+
+`gesture-server` is also available as `eye-tracking` or `gaze-control`. Omit the two negative flags for all native modalities (gaze needs calibration); `--no-lips` disables mouth tracking. Without gaze, camera index 0 is used unless you pass `--camera-index`. Visit [Mouth](http://127.0.0.1:7465/mouth) for live metrics and four-second silent/speaking trials. Try speaking at your actual whisper level. The suggestion is not saved; restart the server with `--lip-threshold 0.015` (replace with your value). Lower thresholds pick up smaller movements but also more noise.
+
+`--quiet-whisper` applies 6× gain before VAD and transcription. `--speech-threshold` sets **post-gain** RMS (quiet default 0.015); raise it if typing keeps triggering capture. `--require-lips` checks for fresh movement around the utterance **before** transcription, rejecting missing/stale feeds. Mouth features stay local. Accepted audio can still go to remote STT if local Whisper isn't configured; check the startup log. Motion is neither speaker authentication nor visual speech transcription. Someone else talking while you move your mouth may still get through.
+
+`--copilot` waits for 1 second of silence and allows up to 8 seconds per audio chunk so addressed requests can finish. “Command mode” and “follow my instructions” favor local actions without disabling addressed conversation. Short arrows work before the hint too. During manual control, A and B send literal keys and Start sends Enter (not a gamepad button). “Move window right” moves the front window to the right monitor. “Can you take back control?” or “Alright, never mind, I'm done with that” resumes conversation with recent dispatch history. Unmatched room speech can still be transcribed and logged. Use `--text --copilot` without audio (commands still execute). Explicit “agent mode” selects the legacy agent path.
+
+Manual control shortens the silence threshold to 200 ms except in dictation. Set `--manual-command-silence-ms 0` to disable; specifying `--command-silence-ms` alone also disables the override. Manual directions accept 80 ms of voiced audio. “Are you following?” and “Hello?” get local replies; “Hello? Down?” sends a move. Incomplete addressed requests like “Can you open?” can wait for a confident continuation rather than starting an agent mid-request.
+
+Dialogue is held in memory by default. Use `knowhow voice-control --voice-history` in the same working directory on each run to share recent dialogue across restarts. This saves up to 12 entries (12,000 characters total) in plaintext at `.knowhow/voice/history.json`. It can include sensitive speech or replies and is sent as context to the selected models. Delete the file while stopped to forget it. Do not share a history file between simultaneous sessions.
+
+History does not restore tool state, automation readiness or permission to act. The engineer gets dialogue when invoked, not a stream of transcripts. New engineering tasks can incur additional model costs.
+
+On macOS the click-through status badge above replies shows mode, activity, tool name, last local command and background preparation as applicable. It selects the gaze monitor on updates. “Asleep · Commands active” means the conversation stopped, not that the mic is muted. `--no-canvas` hides both badge and replies.
+
+The conversationalist (`--agent`, `--model`, `--provider`) can check `voiceStatus`, dispatch an exact phrase or mode with `voiceFast`, delegate or send feedback with `voiceEngineer`, and stop the job with `voiceCancel`. The engineer (`--engineer Patcher`, `--engineer-model`, `--engineer-provider`) is started on demand, not on every transcript. Each has its own model context and per-task cost limit. Bounded dialogue and recent command names are shared as context, not a shared provider cache. Reports are logged and delivered to the active conversationalist or included on the next turn. Ending the session cancels outstanding work; use a persistent session, not `--once`, for background jobs.
+
+With continuous microphone input, `--copilot` keeps one conversationalist task open between turns. A reply parks on `waitForInput` until speech, a message or a report arrives. The task cost limit is cumulative across these turns. Sleep, shutdown and task limits still end the task. `--once` and text mode retain finite turns. Conversation history (including screen captures) can grow until normal SDK compaction; provider caching is not guaranteed.
+
+Speech activity, pending recognition and transcript routing hold the response boundary, including when lip gating defers the speech-start event. The background engineer is still one task per job. Its completion is sent automatically, so don't also subscribe to that job. For other tasks use `observeAgent` for asynchronous status/results, `waitForAgentCompleted` for a join, or `sendAgentMessage` for feedback. Memory-only tasks are addressable within the same process; filesystem or remote channels are required for other processes.
+
+## Gesture Studio
+
+**No UI needed for hand automations.** With saved gaze calibration, `knowhow eye-tracking` runs hand detection automatically on camera A (up to 20 Hz, latest frame only). Only landmarks go to the local hub. The hand model downloads on first use. Set `KNOWHOW_EYE_HANDS=0` to disable native hand tracking. Studio takes priority while it posts frames; native input resumes after a second of inactivity plus polling delay. Use Studio for body tracking, preview and teaching.
+
+Run `knowhow eye-tracking`, visit http://127.0.0.1:7465/hands and start the camera. Enter a name, press Record, demonstrate once, then pause. A steady pose also saves automatically. Check the inferred type and live recognition before attaching actions. For poses, body examples and movement recordings, repeat under the same name to add examples. Use a different name for a different sequence or compound rule.
+
+Try **Next** and **Previous** with either hand. Start centered, flick several fingers together sideways in the mirrored preview, hold the endpoint briefly, then reset slowly. A short cooldown suppresses the immediate return. A clean flick saves as a directional motion alias, not a personalized speed threshold. Repeating confirms that direction. `Swipe left` and `Swipe right` are built in; demonstrations with those names get a `My ` prefix. A wave can start like a swipe, so test before mapping shortcuts.
+
+Keep shoulders visible for body-only or combined demonstrations. Hand locations near forehead, nose, chin, chest or shoulders use approximate pose landmarks, not facial expression analysis. If the local pose model fails, hands still work. The first model requests may require network access. The hands client exposes unmirrored `live().body` (33 normalized x/y/z/visibility points when available), mirrored `hands[i].image` and wrist `position`; recent samples include `posture`. Register 6–40 fresh sample timestamps within 30 seconds with `register({type:'demo', name:'Dismiss', timestamps})`.
+
+With the camera running, try `knowhow computer run-automation aslILoveYou` (see [installation and guide](examples/asl-i-love-you/README.md)). The overlay compares individual fingers and acknowledges a stable handshape. It does not translate ASL.
+
+**Offline benchmark** is opt-in and separate from teaching. Capture distinct training and held-out examples with matching labels plus unrelated negative tests. Up to 100 landmark clips stay in the tab until discarded or reloaded; Download JSONL exports all retained clips, without video. Treat landmarks as private. From this package:
+
+```sh
+../../node_modules/.bin/ts-node --transpile-only scripts/landmarkEval.ts --data /path/to/clips.jsonl --out report.json
+../../node_modules/.bin/ts-node --transpile-only scripts/landmarkEval.ts --synthetic --out synthetic.json
+```
+
+See [evaluation methodology](docs/landmark-eval.md) for signer splits and licensed local video conversion. Synthetic recall was 14/16 with 24/48 false positives, not a real-world accuracy estimate. Replay uses fixed time steps, so verify speed-sensitive motions live.
+
+**macOS dual displays:** the web overlay now checks panel placement on display changes and every two seconds. To load the fix, stop eye tracking with Ctrl+C, then run `curl -fsS -X POST http://127.0.0.1:17466/shutdown -d '{}'` (default port; stops all shared web overlays), restart `knowhow eye-tracking` and reload the page. After Done, alternate between monitor centers. Correct panel placement alone does not verify camera-based monitor selection.
+
 ## Architecture
 
 Packs, services, recoverers, app adapters, configuration and the replay corpus are described in [docs/architecture.md](docs/architecture.md).
@@ -22,7 +100,7 @@ accept explicit reasoning-model overrides without changing project config:
 
 ```bash
 knowhow voice-control --once "Look at this game and beat all 10 rounds" \
-  --agent ComputerUseAgent --model gpt-5.6-luna --provider openai
+  --agent ComputerUseAgent --model gpt-6-luna --provider openai
 ```
 
 
@@ -40,6 +118,57 @@ The module registers both `knowhow voice-control` and its equivalent alias, `kno
 Run `knowhow eye-tracking`. Without a trained model it opens the local training
 page; with one, the native tracker starts directly (open the printed URL to train
 more — this stops the worker so the browser can use the camera).
+
+### Hand playground
+
+Open **Hand playground** from calibration or visit `http://127.0.0.1:7465/hands`.
+Choose one camera and start it to track up to two hands. The hand model downloads
+on first use. Video stays in the browser; numeric landmarks go to the local hub.
+Capture one hand after a countdown, or enter a rule (thumb to pinky, `1` extended,
+`0` folded, `*` either). Pose templates match either hand regardless of rotation.
+Custom shapes persist in `hand-shapes.json` in the eye cache, separately from gaze.
+
+Agents use the same bearer token as `/api/gaze`. `GET /api/hands` returns the
+latest classifications (empty after one second). `GET /api/hand-shapes` lists
+the library. POST JSON to `/api/hand-shapes`: `{"name":"My pose","hand":0}`
+to capture the first live hand, or `{"name":"My rule","mask":"01*00"}`.
+Hand indices are frame-local. DELETE with `{"name":"My pose"}` to remove it.
+
+**Gesture Studio** also supports recording a movement (6–40 frames), combining
+two simultaneous poses/motions in either order, and sequences. Save more examples
+under the same pose or recording name. Recordings compare normalized trajectories
+at different speeds using dynamic time warping. Keep both hands visible and start
+in the same order for two-hand recordings. The built-in spatial rules (Pray,
+Heart, etc.) and confidence scores are heuristics; check the event log first.
+
+Use the same POST endpoint or `await sdk.ext.hands.registerGesture(def)`:
+
+```json
+{"name":"Dial","type":"motion","pose":"Point","motion":"Circle clockwise"}
+{"name":"Pair","type":"compound","hands":["Fist","Open palm"]}
+{"name":"Shortcut","type":"sequence","steps":["Pair","Dial"],"withinMs":4000}
+```
+
+Names in rules are case sensitive. Steps are ordered activation events across
+either hand. Use `sdk.ext.hands.onGesture(name, callback)` for activation,
+`live()` for continuous control, and `history()` for recent demonstrations.
+Desktop overlays receive `window` events named `knowhow:gesture` with
+`detail.{name,id,timestamp,active}`. Keep one Studio tab running and visible.
+`GET /api/hands?history=1` returns up to 30 seconds of timestamped numeric samples
+including pose templates and mirrored wrist positions (x right, y down). Voice
+agent demonstrative requests can include summaries of this movement in the AI
+prompt. Timing is approximate; ask for another demonstration if ambiguous.
+
+**macOS volume example** (from this package after building):
+
+```sh
+node ts_build/handVolume.js                 # overlay preview only
+node ts_build/handVolume.js --apply         # change system output volume
+```
+
+Hold a pinch with one hand for 350 ms, then move up/down; release to hide.
+Use `--pose="My pose"`, `--horizontal` or `--reverse` to adapt the example.
+Ctrl+C exits. Requires the computer-use module and an adjustable output device.
 
 ### Training (per monitor, combined into one desktop model)
 
@@ -149,9 +278,14 @@ knowhow eye-tracking            # camera index defaults to the one saved at trai
 curl http://127.0.0.1:7465/api/gaze
 ```
 
-By default the computer-use native overlay renders the latest coordinate as a
-click-through green box over any application. It is cleared on shutdown; use
-`--no-native-overlay` to disable it. The `gaze` plugin also consumes `/api/gaze`.
+On macOS the click-through green marker uses the shared web overlay by default.
+It starts the daemon if needed and removes the marker on shutdown. Use
+`--marker-renderer native` for the native fallback, or `--no-marker` (also
+`--no-native-overlay`) to hide the marker without disabling tracking, `/api/gaze`,
+or gaze events for other running overlays. Desktop samples use one persistent
+localhost connection to the overlay daemon; older daemons use POST `/gaze`
+until restarted. `KNOWHOW_OVERLAY_GAZE=0` disables that feed and selects the
+native marker unless hidden. The `gaze` plugin also consumes `/api/gaze`.
 Gaze is approximate context and never authorizes clicks. Keep the camera and
 your seating position consistent with training. Changing the camera discards
 existing training.
@@ -201,7 +335,7 @@ knowhow voice-control \
   --speak
 ```
 
-Continuous capture is the default; `--continuous` remains accepted for compatibility. When local Whisper is unavailable, every completed candidate utterance—including inactive background and wake utterances—is sent to OpenAI so the phrase can be recognized. Non-wake speech is displayed as `heard:` but suppressed before it reaches the agent. Accepted input is displayed separately as `you:`.
+Continuous capture is the default; `--continuous` remains accepted for compatibility. When local Whisper is unavailable, every completed candidate utterance—including inactive background and wake utterances—is sent to OpenAI so the phrase can be recognized. Copilot can forward speech without a wake phrase, including incidental speech misclassified as a request. `--no-copilot` restores legacy routing but does not disable transcription. Accepted input is displayed separately as `you:`.
 
 A wake match opens a conversational window. It returns to sleep 30 seconds
 after the latest task completes; override this with `--wake-window-ms`. Say
@@ -262,7 +396,7 @@ Explicit `--local-stt-command` and `--local-stt-model` values override discovery
 
 ## Agent and computer-use configuration
 
-The computer-use module registers `ComputerUseAgent`, which defaults to `openai` and `gpt-5.6-luna` and retains access to its lazily enabled computer-use tools. Existing `computerUse.agent.provider` and `computerUse.agent.model` settings override those defaults. Another agent can be selected with `--agent`, or a local reasoning agent can be added to `.knowhow/knowhow.json`:
+The computer-use module registers `ComputerUseAgent`, which defaults to `openai` and `gpt-6-luna` and retains access to its lazily enabled computer-use tools. Existing `computerUse.agent.provider` and `computerUse.agent.model` settings override those defaults. Another agent can be selected with `--agent`, or a local reasoning agent can be added to `.knowhow/knowhow.json`:
 
 ```json
 {
@@ -425,7 +559,7 @@ Hub URL is the `gaze.url` service setting: `KNOWHOW_EYE_HUB_URL` (older aliases 
 
 The voice session now starts in **agent mode** by default (same as before). The CLI (`knowhow voice-agent`) starts in **command mode**:
 
-- **Command mode**: utterances are matched against built-in and dynamic hooks. They are NOT sent to the agent. No wake phrase needed.
+- **Command mode**: local commands run without a wake phrase. With copilot enabled, addressed requests can also reach the agent.
 - **Agent mode**: utterances go to the agent (existing behavior).
 
 #### Mode switching
@@ -455,7 +589,8 @@ Automations register phrases via `sdk.ext.voice.onCommand("slice", handler)`. Th
 
 #### New CLI options
 
-- `--command-silence-ms <ms>` (default 350): endpointing silence in command mode (shorter than agent mode for lower latency).
+- `--command-silence-ms <ms>` (default 1000 with copilot, otherwise 350): endpointing silence in command mode.
+- `--manual-command-silence-ms <ms>` (default 200): an even shorter endpoint applied dynamically only while manual command control is active (not dictation or agent mode). An explicit `--command-silence-ms` without this flag disables the dynamic shortening; `0` disables it.
 - `--speech-threshold <rms>`, `--stt-backend <cli|server>`, `--vad-debug`, `--no-latency-log` — see [Voice latency](#voice-latency).
 
 #### New session events
@@ -624,7 +759,7 @@ Each matched command prints one line and appends a JSON record to `~/.cache/know
 [voice] latency slice: speech 410ms + endpoint 352ms + queue 0ms + stt 88ms + dispatch 9ms = 859ms (onset→dispatched) [whisper-server, silence 350ms, audio 540ms]
 ```
 
-- **speech** onset → last voiced frame; **endpoint** last voiced frame → trailing-silence endpoint (`--command-silence-ms`, 350 ms default in command mode); **queue** waiting behind an earlier recognition; **stt** recognizer; **dispatch** hub POST / handler.
+- **speech** onset → last voiced frame; **endpoint** last voiced frame → trailing-silence endpoint (`--command-silence-ms`, 1000 ms with copilot, otherwise 350 ms by default); **queue** waiting behind an earlier recognition; **stt** recognizer; **dispatch** hub POST / handler.
 - `transcript.final` events carry `timing` (`spokenAt`, `speechEndAt`, `finalizedAt`, `sttStartAt`, `sttEndAt`, `audioMs`, `voicedMs`, `silenceMs`, `mode`, `sttBackend`), as do hub `VoiceCommandEvent`s (`+ dispatchedAt`, `hubReceivedAt`).
 - Gaze is not awaited before dispatching hub commands: the hub attaches the sample nearest `spokenAt`. In-process commands look it up with a 150 ms timeout (`gazeMs` in the log).
 - **STT backend**: by default a persistent `whisper-server` is started once with the same model on a free localhost port (≈85 ms per short command vs ≈350 ms for spawning `whisper-cli`, which reloads the model each time). It falls back to `whisper-cli` if the server isn't installed, fails to start, or a request fails. Override with `--stt-backend cli|server`.

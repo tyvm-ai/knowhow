@@ -96,7 +96,9 @@ export class TextTranscriptSource implements TranscriptSource {
         utteranceId: randomUUID(),
         text,
         timestamp: Date.now(),
-        activation: "text",
+        // Replay a finalized, non-wake utterance without the typed-input
+        // addressing exemption. No microphone or fabricated audio timings.
+        activation: process.env.KNOWHOW_TEXT_AS_SPEECH === "1" ? "programmatic" : "text",
       };
     }
   }

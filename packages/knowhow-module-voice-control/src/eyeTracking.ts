@@ -1,11 +1,17 @@
+import { handLibrary } from "./handShapes";
+import { mouthPage, staticAsset } from "./eyeTrackingPage";
+import { createLipsTracker, LipsStatus, parseLipsFrame } from "./lips";
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, unlinkSync } from "fs";
 import { createServer, IncomingMessage, ServerResponse } from "http";
+import { gazeFeed, gestureFeed, markerScript } from "./gazeOverlay";
 import { get } from "https";
 import { homedir } from "os";
 import { dirname, join } from "path";
 import { ChildProcess, spawn, spawnSync } from "child_process";
-import { randomUUID } from "crypto";
-import { createStandaloneComputerService } from "./computerService";
+import { createHash, randomUUID } from "crypto";
+import { SmartSnapper, SmartSnapService, SnapResult } from "./smartSnap";
+import { VisualDiffSnapper, VisualDiffSnapSettings } from "./visualDiffSnap";
+import { createStandaloneComputerService, htmlGazeService } from "./computerService";
 import { EYE_SERVICE_CONFIG, getDefaultConfig } from "./config";
 import {
   HUB_TOKEN_ENV,
@@ -21,7 +27,7 @@ import { archiveSamples, listArchive, readArchiveSession, removeArchiveSession, 
 
 /** The eye tracker's stdout can carry JSON lines, so its logs go to stderr. */
 const eyeLog = (tag: "eye" | "eye-worker") => taggedLogger(tag, stderrSink);
-import { EYE_EXPANDED_FEATURES, EYE_HEAD_FEATURES, EYE_MAX_CAMERAS, EYE_RAW_FEATURES, eyeTrackingPage, eyeTrackingScript } from "./eyeTrackingPage";
+import { EYE_EXPANDED_FEATURES, EYE_EXPANDED_FEATURES_POSE, EYE_HEAD_FEATURES, EYE_MAX_CAMERAS, EYE_RAW_FEATURES, EYE_RAW_FEATURES_POSE, eyeTrackingPage, eyeTrackingScript } from "./eyeTrackingPage";
 
 const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task";
 export const DEFAULT_EYE_MODEL = join(homedir(), ".cache", "knowhow", "eye-tracking", "face_landmarker.task");
@@ -36,6 +42,11 @@ export interface GazeSample {
   timestamp: number;
   /** "page" when posted by the calibration page (which draws its own gaze box); absent for the desktop worker. */
   source?: string;
+  /** Smart Snap (only present while it is enabled): the pre-snap gaze point, whether it snapped, and the element. */
+  rawX?: number;
+  rawY?: number;
+  snapped?: boolean;
+  snappedElement?: { role?: string; title?: string; bounds?: { x: number; y: number; width: number; height: number } };
 }
 
 export interface EyeTrackingOptions {
@@ -56,7 +67,28 @@ export interface EyeTrackingOptions {
   authToken?: string;
   /** Path to persist the per-run Bearer token (`0600`). Pass `null` to skip writing a file. */
   tokenFilePath?: string | null;
+  /** Smart Snap backend (default: the macOS Accessibility helper). Injectable for tests. */
+  smartSnapService?: SmartSnapper;
+  /** Injectable visual-diff snap service for tests. */
+  visualDiffSnapper?: VisualDiffSnapper;
+  /** Gaze tracking (default true). false = headless: no calibration needed, only hands and/or lips run. */
+  eyes?: boolean;
+  /** Hand tracking from the worker (default true; env KNOWHOW_EYE_HANDS=0 also disables). */
+  hands?: boolean;
+  /** Mouth activity from the face landmarks (default true; env KNOWHOW_EYE_LIPS=0 also disables). */
+  lips?: boolean;
+  lipThreshold?: number;
+  /** Called for every lips frame the worker posts (numbers only, no images). */
+  onLips?: (status: LipsStatus) => void;
 }
+
+/** Smart Snap settings, persisted to <cacheDir>/settings.json. */
+export interface SmartSnapSettings { enabled: boolean; radius: number }
+export const SMART_SNAP_MIN_RADIUS = 20;
+export const SMART_SNAP_MAX_RADIUS = 400;
+const SMART_SNAP_INTERVAL_MS = 60;
+/** A snap result is reused for this long while the gaze stays within the radius of where it was computed. */
+const SMART_SNAP_TTL_MS = 500;
 
 export interface EyeMonitorRect { x: number; y: number; width: number; height: number }
 
@@ -76,7 +108,9 @@ export interface EyeRidge { mean: number[]; std: number[]; wx: number[]; wy: num
 export type EyeVariants = Record<string, EyeRidge>;
 export interface EyeMonitorModel { key?: string; monitor: EyeMonitorRect; variants: EyeVariants; head: (number[] | null)[]; cvErrorPx?: number | null; samples?: number }
 /** Per-monitor drift correction (desktop px) added after the model; measured by Recenter or an accuracy test. */
-export interface EyeBias { key: string; monitor: EyeMonitorRect; dx: number; dy: number; time?: number; source?: string }
+export interface EyeAffine { a: number; b: number; c: number; d: number; tx: number; ty: number }
+/** affine (optional, from the 5-point Recenter) acts in monitor-relative units about the monitor centre; dx/dy stay as the fallback. */
+export interface EyeBias { key: string; monitor: EyeMonitorRect; dx: number; dy: number; affine?: EyeAffine; time?: number; source?: string }
 /** Combined desktop model, optionally with a head-direction router and one model per monitor. */
 export interface EyeModel { version: 4; fit?: number; ncam?: number; variants: EyeVariants; perMonitor?: EyeMonitorModel[]; headSd?: (number[] | null)[]; bias?: EyeBias[]; cvErrorPx?: number | null; routedCvErrorPx?: number | null; samples?: number; dots?: number }
 
@@ -190,7 +224,7 @@ const VARIANT = /^(0|1|01)$/;
 export function validSamples(value: unknown): value is EyeSample[] {
   return Array.isArray(value) && value.length <= 40000 && value.every((s) =>
     !!s && Array.isArray(s.c) && s.c.length >= 1 && s.c.length <= EYE_MAX_CAMERAS
-    && s.c.every((f: unknown) => f === null || finite(f, EYE_RAW_FEATURES)) && s.c.some((f: unknown) => f !== null)
+    && s.c.every((f: unknown) => f === null || finite(f, EYE_RAW_FEATURES) || finite(f, EYE_RAW_FEATURES_POSE)) && s.c.some((f: unknown) => f !== null)
     && Number.isFinite(s.x) && Number.isFinite(s.y)
     && (s.g === undefined || typeof s.g === "string") && (s.w === undefined || Number.isFinite(s.w)));
 }
@@ -205,15 +239,20 @@ function validKrr(k: any, n: number): boolean {
 function validVariants(vs: any): boolean {
   if (!vs || typeof vs !== "object" || !Object.keys(vs).length) return false;
   return Object.entries<any>(vs).every(([key, m]) => {
-    const n = EYE_EXPANDED_FEATURES * key.length;
-    return VARIANT.test(key) && !!m && finite(m.mean, n) && finite(m.std, n) && finite(m.wx, n + 1) && finite(m.wy, n + 1) && validKrr(m.krr, n);
+    if (!VARIANT.test(key) || !m || !Array.isArray(m.mean)) return false;
+    // Legacy models have 14 features per camera, upgraded (6-DoF pose) ones 20.
+    const n = m.mean.length === EYE_EXPANDED_FEATURES_POSE * key.length ? EYE_EXPANDED_FEATURES_POSE * key.length : EYE_EXPANDED_FEATURES * key.length;
+    return finite(m.mean, n) && finite(m.std, n) && finite(m.wx, n + 1) && finite(m.wy, n + 1) && validKrr(m.krr, n);
   });
 }
 
 const validHead = (h: unknown, n: number) => Array.isArray(h) && h.length >= 1 && h.length <= n && h.every((v) => v === null || finite(v, EYE_HEAD_FEATURES.length));
 
+const validAffine = (a: any) => a === undefined || a === null || (typeof a === "object" && [a.a, a.b, a.c, a.d, a.tx, a.ty].every(Number.isFinite)
+  && [a.a, a.d].every((v) => v >= 0.25 && v <= 2) && [a.b, a.c].every((v) => Math.abs(v) <= 1) && Math.abs(a.tx) <= 2000 && Math.abs(a.ty) <= 2000);
+
 const validBias = (b: unknown) => b === undefined || b === null || (Array.isArray(b) && b.length <= 16 && b.every((e) =>
-  !!e && typeof e.key === "string" && validRect(e.monitor) && Number.isFinite(e.dx) && Number.isFinite(e.dy) && Math.abs(e.dx) <= 2000 && Math.abs(e.dy) <= 2000));
+  !!e && typeof e.key === "string" && validRect(e.monitor) && Number.isFinite(e.dx) && Number.isFinite(e.dy) && Math.abs(e.dx) <= 2000 && Math.abs(e.dy) <= 2000 && validAffine(e.affine)));
 
 export function validModel(value: unknown): value is EyeModel {
   const m = value as Partial<EyeModel>;
@@ -357,7 +396,7 @@ function download(url: string, destination: string): Promise<void> {
       }
       if (response.statusCode !== 200) {
         response.resume();
-        reject(new Error(`Could not download MediaPipe face model: HTTP ${response.statusCode}`));
+        reject(new Error(`Could not download MediaPipe model: HTTP ${response.statusCode}`));
         return;
       }
       const output = createWriteStream(destination);
@@ -393,6 +432,9 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
+/** Request-body cap for the hands routes (>= 128 KB: frames and recorded gestures are large). */
+export const HANDS_BODY_LIMIT = 256_000;
+
 async function body(req: IncomingMessage, maxBytes = 64_000): Promise<string> {
   let value = "";
   for await (const chunk of req) {
@@ -423,10 +465,22 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
   const port = options.port ?? 7465;
   let actualPort = port;
   const authToken = options.authToken || generateHubToken();
+  const useEyes = options.eyes !== false;
+  const useLips = options.lips !== false && process.env.KNOWHOW_EYE_LIPS !== "0";
+  const modelPath = useEyes || useLips ? await ensureEyeTrackingModel(options.modelPath, options.modelUrl)
+    : options.modelPath || DEFAULT_EYE_MODEL;
   const writtenTokenPath = options.tokenFilePath === null ? undefined : writeHubToken(authToken, options.tokenFilePath);
-  const modelPath = await ensureEyeTrackingModel(options.modelPath, options.modelUrl);
   const vendor = mediaPipeRoot();
   const cacheDir = options.cacheDir || DEFAULT_CACHE_DIR;
+  const downloads = new Map<string, Promise<void>>();
+  const studioModels = new Map([
+    ["/model/hand_landmarker.task", "hand_landmarker/hand_landmarker"],
+    ["/model/pose_landmarker_lite.task", "pose_landmarker/pose_landmarker_lite"],
+  ]);
+  let hands: ReturnType<typeof handLibrary> | undefined;
+  let studioUntil = 0;
+  const useHands = options.hands !== false && process.env.KNOWHOW_EYE_HANDS !== "0";
+  const lipsTracker = createLipsTracker({ enabled: useLips, onChange: options.onLips, moveThreshold: options.lipThreshold });
   const calibrationPath = join(cacheDir, "calibration.json");
   const accuracyPath = join(cacheDir, "accuracy.jsonl");
   const sessionsPath = join(cacheDir, "sessions.jsonl");
@@ -441,6 +495,54 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
   let latestRaw: GazeSample | undefined;
   let latestRawAt = 0;
   const corrections = new Map<string, { dx: number; dy: number; n: number; time: number }>();
+
+  // ─── Smart Snap (macOS Accessibility) ─────────────────────────────────────
+  const settingsPath = join(cacheDir, "settings.json");
+  const smartSnap: SmartSnapSettings = { enabled: false, radius: 140 };
+  const clampRadius = (r: number) => Math.min(SMART_SNAP_MAX_RADIUS, Math.max(SMART_SNAP_MIN_RADIUS, Math.round(r)));
+  try {
+    const saved = JSON.parse(readFileSync(settingsPath, "utf8"))?.smartSnap;
+    if (saved && typeof saved.enabled === "boolean") smartSnap.enabled = saved.enabled;
+    if (saved && Number.isFinite(saved.radius)) smartSnap.radius = clampRadius(saved.radius);
+  } catch { /* no settings yet */ }
+  const visualDiffSnapper = options.visualDiffSnapper ?? new VisualDiffSnapper();
+  try {
+    const savedVd = JSON.parse(readFileSync(settingsPath, "utf8"))?.visualDiffSnap;
+    if (savedVd && typeof savedVd === "object") visualDiffSnapper.configure(savedVd as Partial<VisualDiffSnapSettings>);
+  } catch { /* no settings yet */ }
+  const saveSettings = () => {
+    let all: Record<string, unknown> = {};
+    try { all = JSON.parse(readFileSync(settingsPath, "utf8")) || {}; } catch { /* new file */ }
+    mkdirSync(cacheDir, { recursive: true });
+    const vd = visualDiffSnapper.status();
+    const visualDiffSnap = { enabled: vd.enabled, radius: vd.radius, fps: vd.fps, scale: vd.scale, roiSize: vd.roiSize, regionTtlMs: vd.regionTtlMs };
+    writeFileSync(settingsPath, JSON.stringify({ ...all, smartSnap, visualDiffSnap }, null, 2));
+  };
+  const snapper: SmartSnapper = options.smartSnapService ?? new SmartSnapService({ cacheDir });
+  let snapInFlight = false;
+  let snapLastAt = 0;
+  let snapCache: { result: SnapResult; at: number; fromX: number; fromY: number } | undefined;
+  /** Never blocks: starts at most one query per interval and reuses the latest result while it is still near the gaze. */
+  const applySmartSnap = (sample: GazeSample): GazeSample => {
+    const now = Date.now();
+    if (!snapInFlight && now - snapLastAt >= SMART_SNAP_INTERVAL_MS) {
+      snapInFlight = true;
+      snapLastAt = now;
+      const fromX = sample.x, fromY = sample.y;
+      void snapper.query(fromX, fromY, smartSnap.radius)
+        .then((result) => { snapCache = { result, at: Date.now(), fromX, fromY }; })
+        .catch(() => { snapCache = undefined; })
+        .finally(() => { snapInFlight = false; });
+    }
+    const c = snapCache;
+    const base = { ...sample, rawX: sample.x, rawY: sample.y };
+    if (!c || !c.result.snapped || now - c.at > SMART_SNAP_TTL_MS || !Number.isFinite(c.result.x) || !Number.isFinite(c.result.y)
+      || Math.hypot(sample.x - c.result.x!, sample.y - c.result.y!) > smartSnap.radius) return { ...base, snapped: false };
+    const m = sample.monitor;
+    const x = Math.min(m.x + m.width - 1, Math.max(m.x, c.result.x!)), y = Math.min(m.y + m.height - 1, Math.max(m.y, c.result.y!));
+    return { ...base, x: Math.round(x), y: Math.round(y), normalized: { x: (x - m.x) / m.width, y: (y - m.y) / m.height }, snapped: true,
+      snappedElement: { role: c.result.role, title: c.result.title, bounds: c.result.bounds } };
+  };
 
   // ─── Live display watcher ─────────────────────────────────────────────────
   let liveDisplays: DisplayInfo[] = [];
@@ -539,9 +641,10 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
   displayWatcherTimer = setInterval(() => { void refreshDisplays(); }, 5000).unref();
   const startWorker = (): number => {
     stopWorker();
-    const store = readStore();
-    if (!store?.model) throw new Error("No trained gaze model yet; train at least one monitor first");
-    const labels = (store.cameras || []).map((c) => c.label || "");
+    const store = useEyes ? readStore() : undefined;
+    if (useEyes && !store?.model) throw new Error("No trained gaze model yet; train at least one monitor first");
+    if (!useEyes && !useHands && !useLips) throw new Error("Eyes, hands and lips are all disabled; nothing to track");
+    const labels = useEyes ? (store?.cameras || []).map((c) => c.label || "") : [];
     if (options.worker === false) return Math.max(1, labels.length);
     const python = resolveEyePython(options.python);
     const preflight = spawnSync(python, ["-c", "import cv2, mediapipe; from mediapipe.tasks.python import vision"], { encoding: "utf8" });
@@ -559,7 +662,10 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
     if (!indices) indices = labels.length > 1 ? labels.map((_, i) => i) : [0];
     if (options.cameraIndex !== undefined) indices[0] = options.cameraIndex;
     eyeLog("eye").info(`desktop tracker cameras: ${indices.map((ix, i) => `${i ? "B" : "A"}=${ix}${labels[i] ? ` (${labels[i]})` : ""}`).join(", ")}`);
-    const args = [workerPath, "--calibration", calibrationPath, "--model", modelPath, "--url", `http://${host}:${actualPort}/api/gaze`];
+    const args = [workerPath, "--model", modelPath, "--url", `http://${host}:${actualPort}/api/gaze`];
+    if (useEyes) args.push("--calibration", calibrationPath); else args.push("--no-eyes");
+    if (!useHands) args.push("--no-hands");
+    if (!useLips) args.push("--no-lips");
     for (const ix of indices) args.push("--camera", String(ix));
     const info: { code?: number | null; tail: string[]; startedAt?: number } = { tail: [], startedAt: Date.now() };
     workerInfo = info;
@@ -604,6 +710,12 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
     return cameras;
   };
 
+  const overlayPort = Number(process.env.KNOWHOW_OVERLAY_PORT || 17466);
+  const feed = process.env.KNOWHOW_OVERLAY_GAZE !== "0" && Number.isInteger(overlayPort) && overlayPort > 0 && overlayPort <= 65535
+    ? gazeFeed(overlayPort) : undefined;
+  const gestures = process.env.KNOWHOW_OVERLAY_GESTURE !== "0" && Number.isInteger(overlayPort) && overlayPort > 0 && overlayPort <= 65535
+    ? gestureFeed(overlayPort) : undefined;
+
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url || "/", `http://${host}`);
@@ -631,6 +743,75 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
         res.end(eyeTrackingScript());
         return;
       }
+      if (["/hands", "/hands.js", "/gesture-export.js"].includes(url.pathname)) {
+        const page = url.pathname === "/hands";
+        res.writeHead(200, { "content-type": (page ? "text/html" : "text/javascript") + "; charset=utf-8", "cache-control": "no-store" });
+        res.end(page ? staticAsset("hands.html").replace("__TOKEN__", () => JSON.stringify(authToken).replace(/</g, "\\u003c")) : staticAsset(url.pathname.slice(1)));
+        return;
+      }
+      if (url.pathname === "/api/hands" || url.pathname === "/api/hand-shapes") {
+        hands ??= handLibrary(join(cacheDir, "hand-shapes.json"));
+        const live = url.pathname === "/api/hands";
+        if (req.method === "GET") {
+          json(res, 200, live ? (url.searchParams.get("history") === "1" ? hands.history() : hands.live()) : hands.library());
+          return;
+        }
+        if (req.method !== "POST" && (live || req.method !== "DELETE")) {
+          json(res, 405, { error: "Unsupported method" });
+          return;
+        }
+        try {
+          // Hand frames (2 × 21 landmarks) and recorded gestures exceed the 64 KB default.
+          const data = JSON.parse(await body(req, HANDS_BODY_LIMIT));
+          if (live) {
+            // Never interleave two camera streams in one temporal recognizer.
+            const native = url.searchParams.get("source") === "worker";
+            if (native && Date.now() < studioUntil) {
+              res.writeHead(204).end();
+              return;
+            }
+            const result = hands.frame(data);
+            if (!native) studioUntil = Date.now() + 1000;
+            // frame() reports only NEW events; forward each exactly once to desktop overlays as knowhow:gesture.
+            if (result.events?.length) gestures?.send(result.events, result.active);
+            json(res, 200, result);
+          } else {
+            json(res, 200, hands.edit(data, req.method === "DELETE"));
+          }
+        } catch (error) {
+          json(res, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+        return;
+      }
+      if (url.pathname === "/mouth" && req.method === "GET") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+        res.end(mouthPage(authToken));
+        return;
+      }
+      if (url.pathname === "/mouth.js" && req.method === "GET") {
+        res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+        res.end(staticAsset("mouth.js"));
+        return;
+      }
+      if (url.pathname === "/api/lips") {
+        if (req.method === "GET") {
+          const within = Number(url.searchParams.get("withinMs"));
+          // Always 200: enabled/running tell "no signal" apart from "silent".
+          json(res, 200, lipsTracker.status(Number.isFinite(within) && within > 0 ? Math.min(within, 30_000) : undefined));
+          return;
+        }
+        if (req.method === "POST") {
+          // Numbers only: a frame is {present, open, width}; anything else (e.g. images) is rejected.
+          let frame;
+          try { frame = parseLipsFrame(JSON.parse(await body(req, 2_000))); } catch { frame = undefined; }
+          if (!frame) { json(res, 400, { error: "Invalid lips frame" }); return; }
+          if (!lipsTracker.enabled) { res.writeHead(204).end(); return; }
+          json(res, 200, lipsTracker.push(frame));
+          return;
+        }
+        json(res, 405, { error: "Unsupported method" });
+        return;
+      }
       if (url.pathname === "/api/gaze" && req.method === "GET") {
         json(res, latest ? 200 : 204, latest || {});
         return;
@@ -654,10 +835,58 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
             sample = { ...candidate, x: Math.round(x), y: Math.round(y), normalized: { x: (x - m.x) / m.width, y: (y - m.y) / m.height } };
           }
         }
+        if (smartSnap.enabled && sample.source !== "page") sample = applySmartSnap(sample);
+        if (sample.source !== "page" && !sample.snapped) {
+          sample = visualDiffSnapper.snap(sample);
+        }
         latest = sample;
         if (sample.source !== "page") pushGazeHistory(sample);
         options.onGaze?.(sample);
+        feed?.send(sample);
         json(res, 200, { ok: true });
+        return;
+      }
+      if (url.pathname === "/api/smart-snap" && req.method === "GET") {
+        json(res, 200, { ...smartSnap, ...(snapper.status?.() ?? { available: true }), min: SMART_SNAP_MIN_RADIUS, max: SMART_SNAP_MAX_RADIUS,
+          snapped: !!latest?.snapped, element: latest?.snappedElement ?? null });
+        return;
+      }
+      if (url.pathname === "/api/smart-snap" && req.method === "POST") {
+        const b: any = JSON.parse(await body(req));
+        const okEnabled = b && (b.enabled === undefined || typeof b.enabled === "boolean");
+        const okRadius = b && (b.radius === undefined || (typeof b.radius === "number" && Number.isFinite(b.radius)));
+        if (!okEnabled || !okRadius || (b.enabled === undefined && b.radius === undefined)) {
+          json(res, 400, { error: "Body must be { enabled?: boolean, radius?: number }" });
+          return;
+        }
+        if (b.enabled !== undefined) smartSnap.enabled = b.enabled;
+        if (b.radius !== undefined) smartSnap.radius = clampRadius(b.radius);
+        if (!smartSnap.enabled) snapCache = undefined;
+        try { saveSettings(); } catch (e: any) { json(res, 500, { error: `Could not save settings: ${e?.message ?? e}` }); return; }
+        json(res, 200, { ...smartSnap, ...(snapper.status?.() ?? { available: true }) });
+        return;
+      }
+      if (url.pathname === "/api/visual-diff-snap" && req.method === "GET") {
+        json(res, 200, { ...visualDiffSnapper.status(), snapped: !!latest?.snapped, element: latest?.snappedElement ?? null });
+        return;
+      }
+      if (url.pathname === "/api/visual-diff-snap" && req.method === "POST") {
+        const b: any = JSON.parse(await body(req));
+        const validKeys = ["enabled", "radius", "fps", "scale", "roiSize", "regionTtlMs"];
+        if (!b || typeof b !== "object" || !validKeys.some((k) => b[k] !== undefined)) {
+          json(res, 400, { error: "Body must include at least one of { enabled, radius, fps, scale, roiSize, regionTtlMs }" });
+          return;
+        }
+        visualDiffSnapper.configure({
+          enabled: typeof b.enabled === "boolean" ? b.enabled : undefined,
+          radius: typeof b.radius === "number" ? b.radius : undefined,
+          fps: typeof b.fps === "number" ? b.fps : undefined,
+          scale: typeof b.scale === "number" ? b.scale : undefined,
+          roiSize: typeof b.roiSize === "number" ? b.roiSize : undefined,
+          regionTtlMs: typeof b.regionTtlMs === "number" ? b.regionTtlMs : undefined,
+        });
+        try { saveSettings(); } catch (e: any) { json(res, 500, { error: `Could not save settings: ${e?.message ?? e}` }); return; }
+        json(res, 200, visualDiffSnapper.status());
         return;
       }
       if (url.pathname === "/api/correct" && req.method === "GET") {
@@ -800,6 +1029,40 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
         const legacy = !store && existsSync(calibrationPath);
         json(res, 200, { ...(store || { version: 4, monitors: {} }), epoch, ...(legacy ? { warning: "Saved calibration uses an older feature format (pre two-camera); please retrain each monitor." } : {}) });
         return;
+      }
+      if (url.pathname === "/api/calibration/profile" && req.method === "POST") {
+        const candidate = JSON.parse(await body(req, 16384));
+        const cameras: EyeCameraInfo[] = candidate?.cameras;
+        if (!validCameras(cameras) || !cameras?.length || cameras.some(c => !c.label?.trim())) {
+          json(res, 400, { error: "Expected named cameras" }); return;
+        }
+        if (candidate.epoch !== epoch) { json(res, 409, { error: "Calibration changed; reload the page" }); return; }
+        // The native worker reads calibration.json. Park inactive profiles by ordered camera labels.
+        const pathFor = (signature: string) => join(cacheDir, `profile-${createHash("sha256").update(signature).digest("hex")}.json`);
+        const current = loadCalibrationStore(calibrationPath);
+        const signature = cameraSignature(cameras);
+        if (current && cameraSignature(current.cameras) === signature) {
+          json(res, 200, { store: current, epoch }); return;
+        }
+        const source = pathFor(signature);
+        const saved = loadCalibrationStore(source);
+        if (existsSync(source) && (!saved || cameraSignature(saved.cameras) !== signature)) {
+          json(res, 409, { error: "Invalid saved camera profile" }); return;
+        }
+        const store = saved ?? { version: 4, cameras, monitors: {} };
+        stopWorker();
+        mkdirSync(cacheDir, { recursive: true });
+        const temp = calibrationPath + "." + randomUUID();
+        writeFileSync(temp, JSON.stringify(store));
+        if (existsSync(calibrationPath)) {
+          const old = cameraSignature(current?.cameras);
+          writeFileSync(old ? pathFor(old) : `${calibrationPath}.${randomUUID()}.bak`, readFileSync(calibrationPath));
+        }
+        renameSync(temp, calibrationPath);
+        if (saved) unlinkSync(source);
+        epoch = randomUUID();
+        writeFileSync(epochPath, epoch);
+        json(res, 200, { store, epoch }); return;
       }
       if (url.pathname === "/api/calibration" && req.method === "POST") {
         const candidate: unknown = JSON.parse(await body(req, 64_000_000));
@@ -957,6 +1220,20 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
       }
       let file: string | undefined;
       if (url.pathname === "/model/face_landmarker.task") file = modelPath;
+      else if (studioModels.has(url.pathname)) {
+        const name = url.pathname.slice("/model/".length);
+        const target = join(cacheDir, name);
+        if (!existsSync(target)) {
+          if (!downloads.has(name)) {
+            const temp = target + "." + randomUUID();
+            const source = `https://storage.googleapis.com/mediapipe-models/${studioModels.get(url.pathname)}/float16/1/${name}`;
+            downloads.set(name, download(source, temp).then(() => renameSync(temp, target))
+              .finally(() => { downloads.delete(name); if (existsSync(temp)) unlinkSync(temp); }));
+          }
+          await downloads.get(name);
+        }
+        file = target;
+      }
       else if (url.pathname === "/vendor/vision_bundle.mjs") file = join(vendor, "vision_bundle.mjs");
       else if (url.pathname.startsWith("/vendor/wasm/")) {
         const name = url.pathname.slice("/vendor/wasm/".length);
@@ -980,7 +1257,13 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
   const address = server.address();
   actualPort = typeof address === "object" && address ? address.port : port;
   let restored = false;
-  if (existsSync(calibrationPath)) {
+  if (!useEyes) {
+    // Headless: no calibration, no page; just start the worker for hands/lips.
+    if (options.worker !== false) {
+      try { startWorker(); } catch (error) { eyeLog("eye").info(`headless tracker could not start: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+    restored = true;
+  } else if (existsSync(calibrationPath)) {
     try {
       if (readStore()?.model) { startWorker(); restored = true; }
       else eyeLog("eye").info("saved calibration is missing or from an older format; open the page to train");
@@ -998,9 +1281,15 @@ export async function startEyeTrackingServer(options: EyeTrackingOptions = {}) {
     url,
     authToken,
     getLatest: () => latest,
+    getLips: (withinMs?: number): LipsStatus => lipsTracker.status(withinMs),
     getConnectedDisplays: () => liveDisplays,
+    recordOverlayRect: (rect: { x: number; y: number; width: number; height: number }) => visualDiffSnapper.recordExclusionRect(rect),
     close: () => new Promise<void>((resolve, reject) => {
+      feed?.close();
+      gestures?.close();
       stopWorker();
+      try { snapper.close(); } catch { /* helper already gone */ }
+      try { visualDiffSnapper.stop(); } catch { /* ignore */ }
       if (displayWatcherTimer) clearInterval(displayWatcherTimer);
       if (writtenTokenPath) removeHubTokenIfMatches(authToken, writtenTokenPath);
       server.close((error) => error ? reject(error) : resolve());
@@ -1016,7 +1305,14 @@ export interface EyeTrackingCommandOptions {
   json?: boolean;
   python?: string;
   cameraIndex?: string;
+  /** commander --no-eyes / --no-hands / --no-lips give false; undefined keeps the default (on). Env KNOWHOW_EYE_EYES=0 also disables eyes. */
+  eyes?: boolean;
+  hands?: boolean;
+  lips?: boolean;
+  lipThreshold?: string;
   nativeOverlay?: boolean;
+  marker?: boolean;
+  markerRenderer?: string;
 }
 
 export async function runEyeTracking(options: EyeTrackingCommandOptions): Promise<void> {
@@ -1026,7 +1322,13 @@ export async function runEyeTracking(options: EyeTrackingCommandOptions): Promis
   const cameraIndex = options.cameraIndex === undefined ? undefined : Number(options.cameraIndex);
   if (cameraIndex !== undefined && (!Number.isInteger(cameraIndex) || cameraIndex < 0)) throw new Error("--camera-index must be a non-negative integer");
   let overlay: { showOverlay(items: unknown[]): Promise<void>; clearOverlay(): Promise<void> } | undefined;
-  if (options.nativeOverlay !== false) {
+  const markerId = `gaze-marker-${process.pid}`;
+  let web: ReturnType<typeof htmlGazeService> | undefined;
+  const showMarker = options.nativeOverlay !== false && options.marker !== false && options.eyes !== false && process.env.KNOWHOW_EYE_EYES !== "0";
+  if (options.markerRenderer && !["web", "native"].includes(options.markerRenderer)) {
+    throw new Error("--marker-renderer must be web or native");
+  }
+  function useNative() {
     try {
       // Optional at runtime so gaze capture still works without computer-use.
       const service = createStandaloneComputerService();
@@ -1037,49 +1339,92 @@ export async function runEyeTracking(options: EyeTrackingCommandOptions): Promis
     }
   }
   let overlayFailed = false;
-  // The native overlay call is synchronous on Node's main thread (it rebuilds a full-screen panel per
-  // display). Calling it for every gaze POST starved the HTTP server – saves and health checks queued for
-  // tens of seconds, so pressing Enter in training appeared to do nothing. Skip page-originated samples
-  // (the page draws its own box) and adaptively rate-limit the rest based on how long a draw takes.
+  // Native panel updates are synchronous. Drop excess samples and stop drawing
+  // if the compositor stalls; tracking and the independent HTML feed stay live.
+  let slowDraws = 0;
   let overlayNextAt = 0;
   let overlayLast: { x: number; y: number } | undefined;
+  let overlayInFlight = false;
+  let recordOverlayRect: ((rect: { x: number; y: number; width: number; height: number }) => void) | undefined;
   const renderGaze = (sample: GazeSample) => {
     if (options.json) process.stdout.write(`${JSON.stringify(sample)}\n`);
-    if (!overlay || overlayFailed || sample.source === "page") return;
+    if (web && sample.source !== "page") {
+      // Include the short interpolation path as well as the border.
+      recordOverlayRect?.({ x: sample.x - 56, y: sample.y - 56, width: 112, height: 112 });
+    }
+    if (!overlay || overlayFailed || overlayInFlight || sample.source === "page") return;
     const now = Date.now();
     if (now < overlayNextAt) return;
     if (overlayLast && Math.hypot(sample.x - overlayLast.x, sample.y - overlayLast.y) < 8) return;
     overlayLast = { x: sample.x, y: sample.y };
+    overlayInFlight = true;
+    const rect = { x: Math.round(sample.x) - 46, y: Math.round(sample.y) - 36, width: 92, height: 72 };
+    recordOverlayRect?.(rect);
     const started = Date.now();
-    overlay.showOverlay([{ kind: "rect", x: sample.x - 46, y: sample.y - 36, width: 92, height: 72, color: "#42ff79", lineWidth: 4 }])
+    overlay.showOverlay([{ kind: "rect", ...rect, color: "#42ff79", lineWidth: 4 }])
       .then(() => {
-        // Keep the overlay to at most ~20% of the main thread, and never more than ~15 updates/s.
         const took = Date.now() - started;
-        overlayNextAt = Date.now() + Math.max(66, took * 4);
+        slowDraws = took >= 150 ? slowDraws + 1 : 0;
+        if (took >= 1000 || slowDraws >= 3) {
+          overlayFailed = true;
+          eyeLog("eye").info(`native gaze overlay disabled after slow draw (${took} ms)`);
+          return overlay?.clearOverlay();
+        }
+        overlayNextAt = Date.now() + Math.max(67, took * 3);
       })
-      .catch((error) => { overlayFailed = true; eyeLog("eye").info(`native gaze overlay failed: ${error instanceof Error ? error.message : String(error)}`); });
+      .catch((error) => { overlayFailed = true; eyeLog("eye").info(`native gaze overlay failed: ${error instanceof Error ? error.message : String(error)}`); })
+      .finally(() => { overlayInFlight = false; });
   };
+  const eyes = options.eyes !== false && process.env.KNOWHOW_EYE_EYES !== "0";
+  const hands = options.hands !== false && process.env.KNOWHOW_EYE_HANDS !== "0";
+  const lips = options.lips !== false && process.env.KNOWHOW_EYE_LIPS !== "0";
+  if (!eyes && !hands && !lips) throw new Error("--no-eyes --no-hands --no-lips leaves nothing to track");
+  const lipThreshold = options.lipThreshold === undefined ? undefined : Number(options.lipThreshold);
+  if (lipThreshold !== undefined && !(lipThreshold > 0 && lipThreshold <= 1)) {
+    throw new Error("--lip-threshold must be greater than 0 and at most 1");
+  }
   const tracker = await startEyeTrackingServer({
     port,
     host: options.host,
-    open: options.open !== false,
+    eyes,
+    hands,
+    lips,
+    lipThreshold,
+    open: options.open !== false && eyes,
     modelPath: options.model,
     python: options.python,
     cameraIndex,
     onGaze: renderGaze,
   });
-  eyeLog("eye").info(`webcam-only gaze calibration is ready at ${tracker.url}`);
-  eyeLog("eye").info("press Ctrl-C to stop; GET /api/gaze returns the latest desktop gaze estimate");
+  recordOverlayRect = tracker.recordOverlayRect;
+  eyeLog("eye").info(`gesture server: ${[eyes && tracker.url, hands && tracker.url + "hands", lips && tracker.url + "mouth"].filter(Boolean).join("  ")}`);
+  eyeLog("eye").info("press Ctrl-C to stop");
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   try {
-    await new Promise<void>((resolve) => controller.signal.addEventListener("abort", () => resolve(), { once: true }));
+    if (showMarker) {
+      if (options.markerRenderer === "native" || process.platform !== "darwin" || process.env.KNOWHOW_OVERLAY_GAZE === "0") {
+        useNative();
+      } else {
+        try {
+          web = htmlGazeService();
+          await web.evalJs(markerScript(markerId));
+        } catch (error) {
+          eyeLog("eye").info(`web marker unavailable; trying native: ${String(error)}`);
+          await web?.unmountLayer(markerId).catch(() => {});
+          web = undefined;
+          useNative();
+        }
+      }
+    }
+    if (!controller.signal.aborted) await new Promise<void>((resolve) => controller.signal.addEventListener("abort", () => resolve(), { once: true }));
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
     await tracker.close();
+    await web?.unmountLayer(markerId).catch(() => {});
     await overlay?.clearOverlay().catch(() => {});
   }
 }

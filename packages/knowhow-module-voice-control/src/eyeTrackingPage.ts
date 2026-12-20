@@ -8,9 +8,13 @@ import { join } from "path";
 // v4 supports one or two cameras. Each frame is a list of per-camera raw feature vectors (null when
 // that camera lost the face). A model variant exists per subset of cameras ("01", "0", "1") so the
 // tracker degrades gracefully when one camera cannot see the face.
-export const EYE_FEATURE_VERSION = 4;
+export const EYE_FEATURE_VERSION = 5;
 /** Raw per-camera features: per-eye iris x/y (right, left), lid metrics, head pose, face position. */
 export const EYE_RAW_FEATURES = 13;
+/** Raw features with the appended 6-DoF head pose [yaw, pitch, roll, tx, ty, tz] (raw 13..18). Rows of 13 are legacy. */
+export const EYE_RAW_FEATURES_POSE = 19;
+/** Expanded per-camera features of an upgraded model: raw 0..8, the 6 pose values, and the 5 interaction terms. */
+export const EYE_EXPANDED_FEATURES_POSE = 20;
 /**
  * Expanded per-camera features fed to the ridge model: raw 0..8 (iris, lids, head offset/pitch/yaw) plus 5
  * iris/head interaction terms. Raw 9..12 (roll, face position in the frame, face size) are still recorded but
@@ -50,3 +54,11 @@ export function eyeTrackingPage(authToken?: string): string {
 export function eyeTrackingScript(): string {
   return staticAsset("eye-tracking.js");
 }
+
+/** The mouth activity diagnostics/training page (`/mouth`; loads `/mouth.js`). Token is injected like /hands. */
+export function mouthPage(authToken?: string): string {
+  return staticAsset("mouth.html").replace("__TOKEN__", () => JSON.stringify(authToken ?? "").replace(/</g, "\\u003c"));
+}
+
+/** Static hub scripts served as JavaScript at `/<name>`. */
+export const HUB_SCRIPTS = ["/hands.js", "/gesture-export.js", "/mouth.js"] as const;

@@ -7,6 +7,7 @@
 
 import type { PackCommandContext } from "./define";
 import { defineVoicePack } from "./define";
+import { lookupAppAlias } from "../grammar";
 import type { PlatformActions, MonitorInfo, WindowInfo, Rect, SnapPosition } from "../actions/types";
 import { snapRect, resolveMonitor } from "../actions/types";
 import { monitorForPoint, sortAndIndexMonitors } from "../actions/snap";
@@ -118,6 +119,33 @@ async function findWindow(ctx: ExtendedCtx, app: string | undefined) {
     }
   }
   return win;
+}
+
+/** Browser tabs are not app aliases. Resolve only a visible window, never a hidden tab. */
+async function findMoveTarget(ctx: ExtendedCtx): Promise<WindowInfo | undefined> {
+  const target = slot(ctx, "target");
+  if (!target) return findWindow(ctx, slot(ctx, "app"));
+  if (/^(?:it|this|that|(?:this |that |the )?(?:screen|window))$/.test(target)) return findWindow(ctx, undefined);
+  const app = lookupAppAlias(target);
+  if (app) return findWindow(ctx, app);
+
+  const matches = (title?: string) => title?.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim().split(" ").join(" ");
+  const contains = (title?: string) => ` ${matches(title) ?? ""} `.includes(` ${target} `);
+  const actions = getActions(ctx);
+  const front = await actions.frontWindow();
+  if (front && contains(front.title)) return front;
+  const computer = ctx.services.computer;
+  const candidates = (await computer?.listWindows?.() ?? []).filter(w => contains(w.title));
+  if (candidates.length !== 1) {
+    ctx.log(`move: ${candidates.length} visible windows match "${target}"; focus the intended window first`);
+    return undefined;
+  }
+  const candidate = candidates[0];
+  if (candidate.id == null || !await computer?.focusWindowById?.(candidate.id)) return undefined;
+  const focused = await actions.frontWindow();
+  return focused && contains(focused.title) && (!candidate.app || focused.app === candidate.app)
+    ? focused : undefined;
 }
 
 /** snap to side on the window's current monitor */
@@ -469,26 +497,20 @@ export const WINDOWS_PACK = defineVoicePack({
     command({
       name: "move-to-monitor",
       phrase: "move to monitor {mon:monitor}",
-      description: "Move front window to the given monitor (keep relative size)",
+      description: "Move front window, app or visible window title to a monitor (keep relative size)",
       run: async (ctx) => {
         const actions = getActions(ctx);
-        const app = slot(ctx, "app");
         const monSpoken = slot(ctx, "mon");
         const monitors = await actions.listMonitors();
-        const win = await findWindow(ctx, app);
-        if (!win) {
-          ctx.log("move to monitor: no window");
-          return;
-        }
+        const win = await findMoveTarget(ctx);
+        if (!win) throw new Error("No unique visible window verified; focus the target tab or window first");
 
         const currentMon = await monitorForWindow(win, actions);
         const targetMon = resolveMonitor(monSpoken, monitors, currentMon);
-        if (!targetMon) {
-          ctx.log(`move to monitor: monitor "${monSpoken}" not found`);
-          return;
+        if (!targetMon || (monSpoken === "other" && targetMon.id === currentMon?.id)) {
+          throw new Error(`move to monitor: monitor "${monSpoken}" not found`);
         }
 
-        recordUndo(ctx, win);
         // Compute relative position on source monitor, apply to target
         const srcArea = currentMon?.workArea ?? currentMon?.bounds ?? win.bounds;
         const tgtArea = targetMon.workArea ?? targetMon.bounds;
@@ -504,8 +526,16 @@ export const WINDOWS_PACK = defineVoicePack({
           height: Math.round(relH * tgtArea.height),
         };
         await actions.setWindowBounds(win, newRect);
+        recordUndo(ctx, win);
       },
-      patterns: ["move [to] monitor {mon:monitor}", "move {app:app} [to] monitor {mon:monitor}"],
+      patterns: [
+        "move [to] monitor {mon:monitor}", "move {app:app} [to] monitor {mon:monitor}",
+        "move {target:movetarget} to [the] {mon:monitor} monitor",
+        "move {target:movetarget} to [the] {mon:monitor} screen",
+        "move [window] to [the] {mon:monitor} monitor",
+        "move window {mon:monitor}",
+        "move {target:movetarget} to monitor {mon:monitor}",
+      ],
     }),
 
     // ── Throw it (move to the other monitor) ─────────────────────────────────

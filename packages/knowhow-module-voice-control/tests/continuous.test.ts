@@ -84,6 +84,24 @@ async function collect(source: ContinuousTranscriptSource) {
 }
 
 describe("ContinuousTranscriptSource", () => {
+  test("adaptive mic endpoints over amplified noise and links live chunks before silence", async () => {
+    const frames = Array.from({ length: 260 }, (_, i) => ({
+      at: i * FRAME_MS, value: i >= 50 && i < 210 ? 5000 : 1650,
+    }));
+    const recognizer = new Answers(["can you tell me", "about that window"]);
+    const source = new ContinuousTranscriptSource(new Frames(frames), recognizer, sourceOptions({
+      adaptiveThreshold: true, speechThreshold: 0.015, maxUtteranceMs: 2400,
+    }));
+    source.setGateMode("command");
+    const finals = (await collect(source)).filter(e => e.type === "transcript.final");
+    expect(finals).toHaveLength(2);
+    expect(finals[0]).toMatchObject({ atLimit: true, spokenAt: 1020 });
+    expect(finals[1]).toMatchObject({ continuationOf: finals[0].utteranceId });
+    expect(finals[1]).not.toHaveProperty("atLimit");
+    // The last second is all above the fixed threshold but should be trimmed.
+    expect(recognizer.calls[1].length).toBeLessThan(2044);
+  });
+
   test("uses local VAD for repeated no-Enter utterances", async () => {
     const audio = new Frames(utterances(0, 100));
     const recognizer = new Answers(["first turn", "second turn"]);

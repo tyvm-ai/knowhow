@@ -23,7 +23,7 @@ const MISHEAR_TABLE: Array<[RegExp, string]> = [
   // Only AFTER a numbered noun ("monitor to" → "monitor two"). The old rule
   // rewrote "to" BEFORE those words, turning "move chrome to monitor 1" into
   // "move chrome two monitor 1" so it never matched.
-  [/\b(monitor|pane|window|tab|desktop|screen|button|input|link|field)\s+(?:to|too)\b/g, "$1 two"],
+  [/\b(monitor|pane|window|tab|desktop|screen|button|input|link|field)\s+(?:to|too)\b(?!\s+(?:the )?(?:(?:left|right|other|primary) )?(?:monitor|screen)\b)/g, "$1 two"],
   // "snap chrome monitor to write" (whisper) → "monitor two right"
   [/\b(monitor (?:one|two|three|[1-3]))\s+write\b/g, "$1 right"],
   // Common noise words that get transcribed

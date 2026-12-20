@@ -30,8 +30,29 @@ except ImportError:
     fail("mediapipe is missing; install with: pip install 'mediapipe==0.10.21'")
 
 
-def feature(l):
-    """FEATURE_VERSION 4. Must stay identical to feature() in src/static/eye-tracking.js. l = [(x, y, z)]."""
+def pose_features(M):
+    """6-DoF head pose [yaw, pitch, roll, tx, ty, tz] from a row-major 4x4 facial transformation matrix (or None).
+    Must stay identical to poseFeatures() in src/static/eye-tracking.js. R = Rz(roll)*Ry(yaw)*Rx(pitch);
+    tx, ty are divided by |tz|, tz is in units of 50 cm. Six zeros when the matrix is absent or degenerate."""
+    zero = [0.0] * 6
+    try:
+        if M is None or len(M) < 3:
+            return zero
+        yaw = math.atan2(-M[2][0], math.hypot(M[0][0], M[1][0]))
+        pitch = math.atan2(M[2][1], M[2][2])
+        roll = math.atan2(M[1][0], M[0][0])
+        tz = float(M[2][3])
+        if not abs(tz) >= 1e-6:
+            return zero
+        d = abs(tz)
+        out = [yaw, pitch, roll, float(M[0][3]) / d, float(M[1][3]) / d, tz / 50]
+        return out if all(math.isfinite(v) for v in out) else zero
+    except Exception:
+        return zero
+
+
+def feature(l, mat=None):
+    """FEATURE_VERSION 5 (13 gaze/face values + 6 head pose). Must stay identical to feature() in src/static/eye-tracking.js. l = [(x, y, z)]."""
     def d(a, b):
         return max(1e-4, math.hypot(l[b][0] - l[a][0], l[b][1] - l[a][1]))
 
@@ -48,18 +69,47 @@ def feature(l):
             (l[1][0] - (l[234][0] + l[454][0]) / 2) / fw, (l[1][1] - (l[10][1] + l[152][1]) / 2) / fw,
             (l[234][2] - l[454][2]) / fw,
             math.atan2(l[263][1] - l[33][1], l[263][0] - l[33][0]),
-            (l[234][0] + l[454][0]) / 2, (l[10][1] + l[152][1]) / 2, fw]
+            (l[234][0] + l[454][0]) / 2, (l[10][1] + l[152][1]) / 2, fw] + pose_features(mat)
 
 
 # Only raw 0..8 enter the model (must match MODEL_RAW in src/static/eye-tracking.js): roll, face position and face size
 # drift with posture over a session and caused a systematic downward shift.
+# Models saved before the 6-DoF pose (EXPANDED = 14 per camera) keep using only raw 0..8; upgraded models (EXPANDED_FULL = 20)
+# also take the pose raw[13..18]. The layout is picked per variant from len(mean) / len(key), like isFull() in the page.
 MODEL_RAW = 9
+POSE_AT = 13
+POSE_N = 6
 EXPANDED = MODEL_RAW + 5
+EXPANDED_FULL = MODEL_RAW + POSE_N + 5
 
 
-def expand(f):
+def is_full(m, key):
+    return len(m["mean"]) > EXPANDED * len(key)
+
+
+def expand(f, full=False):
     mx, my = (f[0] + f[2]) / 2, (f[1] + f[3]) / 2
-    return list(f[:MODEL_RAW]) + [mx * mx, my * my, mx * my, mx * f[6], my * f[7]]
+    b = list(f[:MODEL_RAW])
+    if full:
+        b += [(f[POSE_AT + i] if POSE_AT + i < len(f) else 0) for i in range(POSE_N)]
+    return b + [mx * mx, my * my, mx * my, mx * f[6], my * f[7]]
+
+
+def mouth_metrics(l):
+    """Scale-free mouth numbers from the face landmarks (no pixels leave the worker). Must stay identical to mouthMetrics()
+    in src/lips.ts: open = inner-lip gap / mouth width, width = mouth width / face width. None without a usable face."""
+    try:
+        if l is None or len(l) < 455:
+            return None
+        def d(a, b):
+            return math.hypot(l[a][0] - l[b][0], l[a][1] - l[b][1])
+        mw, fw = d(61, 291), d(234, 454)
+        if not (mw > 1e-4 and fw > 1e-4):
+            return None
+        out = {"present": True, "open": d(13, 14) / mw, "width": mw / fw}
+        return out if math.isfinite(out["open"]) and math.isfinite(out["width"]) else None
+    except Exception:
+        return None
 
 
 HEAD = [6, 8]  # noseX offset and yaw; must match HEAD in src/static/eye-tracking.js
@@ -69,10 +119,10 @@ def has(c, key):
     return all(int(k) < len(c) and c[int(k)] is not None for k in key)
 
 
-def vec(c, key):
+def vec(c, key, full=False):
     out = []
     for k in key:
-        out += expand(c[int(k)])
+        out += expand(c[int(k)], full)
     return out
 
 
@@ -102,15 +152,15 @@ def variant_order(vs):
 def predict_with(vs, c):
     for k in variant_order(vs or {}):
         if has(c, k):
-            x, y = apply_model(vs[k], vec(c, k))
+            x, y = apply_model(vs[k], vec(c, k, is_full(vs[k], k)))
             return x, y, k
     return None
 
 
 def check_variants(vs, where):
     for k, v in (vs or {}).items():
-        if len(v["mean"]) != EXPANDED * len(k):
-            raise ValueError("%s variant %s has %d features, expected %d (model from an older page version) – open the page so it refits, then press Done" % (where, k, len(v["mean"]), EXPANDED * len(k)))
+        if len(v["mean"]) not in (EXPANDED * len(k), EXPANDED_FULL * len(k)):
+            raise ValueError("%s variant %s has %d features, expected %d or %d (model from an older page version) – open the page so it refits, then press Done" % (where, k, len(v["mean"]), EXPANDED * len(k), EXPANDED_FULL * len(k)))
         krr = v.get("krr")
         if krr and (len(krr["ax"]) != len(krr["C"]) or len(krr["ay"]) != len(krr["C"]) or any(len(c) != len(v["mean"]) for c in krr["C"])):
             raise ValueError("%s variant %s has a malformed kernel correction – open the page so it refits, then press Done" % (where, k))
@@ -267,6 +317,22 @@ class DisplayWatcher:
             return list(self._live)
 
 
+def apply_bias(b, x, y):
+    """Drift correction (mirrors applyBias in the page). b['affine'] = {a,b,c,d,tx,ty} acts in monitor-relative units
+    about the monitor centre: x' = cx + W*(a*u + b*v) + tx, y' = cy + H*(c*u + d*v) + ty. Falls back to dx, dy."""
+    r, A = b.get("monitor"), b.get("affine")
+    try:
+        if A and r and r["width"] > 0 and r["height"] > 0:
+            a_, b_, c_, d_, tx, ty = [float(A[k]) for k in ("a", "b", "c", "d", "tx", "ty")]
+            if all(math.isfinite(v) for v in (a_, b_, c_, d_, tx, ty)):
+                cx, cy = r["x"] + r["width"] / 2, r["y"] + r["height"] / 2
+                u, v = (x - cx) / r["width"], (y - cy) / r["height"]
+                return cx + r["width"] * (a_ * u + b_ * v) + tx, cy + r["height"] * (c_ * u + d_ * v) + ty
+    except (KeyError, TypeError, ValueError):
+        pass
+    return x + b["dx"], y + b["dy"]
+
+
 def build_mapper(cal):
     """Return (predict(frame, prev) -> (x, y, monitor_index, variant) | None, monitors). Mirrors predict() in the page."""
     m = cal.get("model")
@@ -318,14 +384,17 @@ def build_mapper(cal):
                 x, y = p[0], p[1]
                 b = bias_for(per[i].get("key"))
                 if b:
-                    x, y = x + b["dx"], y + b["dy"]
+                    x, y = apply_bias(b, x, y)
                 r = per[i]["monitor"]
                 return min(max(x, r["x"]), r["x"] + r["width"] - 1), min(max(y, r["y"]), r["y"] + r["height"] - 1), i, p[2]
         p = predict_with(m["variants"], c)
         if not p:
             return None
         b = bias_for(None, p[0], p[1])
-        return (p[0] + b["dx"], p[1] + b["dy"], -1, p[2]) if b else (p[0], p[1], -1, p[2])
+        if b:
+            q = apply_bias(b, p[0], p[1])
+            return q[0], q[1], -1, p[2]
+        return p[0], p[1], -1, p[2]
 
     print("[eye-worker] model: %d monitor(s), %s per-monitor CV %s px (combined %s px), variants %s, drift corrections %s" % (
         len(monitors), "head-routed," if len(per) >= 2 else "no routing,", m.get("routedCvErrorPx", "-"), m.get("cvErrorPx", "?"),
@@ -384,7 +453,8 @@ def monitor_for(x, y, monitors):
 class Camera:
     """Reads frames on a background thread so two cameras never block each other."""
 
-    def __init__(self, index, width, height, model):
+    def __init__(self, index, width, height, model, eyes=True, lips=True):
+        self.eyes, self.lips = eyes, lips
         self.index = index
         self.cap = cv2.VideoCapture(index)
         if not self.cap.isOpened():
@@ -393,11 +463,15 @@ class Camera:
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         print("[eye-worker] camera %d at %dx%d" % (index, int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))), file=sys.stderr)
-        options = vision.FaceLandmarkerOptions(base_options=BaseOptions(model_asset_path=model), running_mode=vision.RunningMode.VIDEO, num_faces=1)
-        self.landmarker = vision.FaceLandmarker.create_from_options(options)
+        self.landmarker = None
+        if eyes or lips:
+            options = vision.FaceLandmarkerOptions(base_options=BaseOptions(model_asset_path=model), running_mode=vision.RunningMode.VIDEO, num_faces=1, output_facial_transformation_matrixes=eyes)
+            self.landmarker = vision.FaceLandmarker.create_from_options(options)
         self.frame, self.seq, self.done_seq = None, 0, 0
         self.frame_t, self.f_frame_t = 0.0, 0.0
         self.f, self.t, self.blink, self.opens, self.last_ts = None, 0.0, False, [], 0
+        self.lip_extractor, self.lip_shape = None, None  # optional local experiment only
+        self.mouth, self.mouth_t = None, 0.0  # latest mouth_metrics() (numbers only) and its monotonic time
         self.lock = threading.Lock()
         self.running = True
         threading.Thread(target=self._read, daemon=True).start()
@@ -421,8 +495,14 @@ class Camera:
         self.last_ts = ts
         out = self.landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)), ts)
         f = None
-        if out.face_landmarks and len(out.face_landmarks[0]) >= 478:
-            f = feature([(p.x, p.y, p.z) for p in out.face_landmarks[0]])
+        pts = [(p.x, p.y, p.z) for p in out.face_landmarks[0]] if out.face_landmarks else None
+        if self.lips:
+            if self.lip_extractor:
+                self.lip_shape = self.lip_extractor(out.face_landmarks[0], frame.shape[1] / frame.shape[0]) if pts else None
+            self.mouth, self.mouth_t = (mouth_metrics(pts) if pts else None), time.monotonic()
+        if self.eyes and pts and len(pts) >= 478:
+            mats = getattr(out, "facial_transformation_matrixes", None)
+            f = feature(pts, mats[0] if mats is not None and len(mats) else None)
         self.f, self.t, self.f_frame_t = f, time.monotonic(), frame_t
         if f is not None:
             # Blink: lid opening well below its running median.
@@ -436,12 +516,126 @@ class Camera:
     def close(self):
         self.running = False
         self.cap.release()
-        self.landmarker.close()
+        if self.landmarker:
+            self.landmarker.close()
+
+
+def align_camera_pair(cams, variants):
+    """AVFoundation's ffmpeg indices can differ from OpenCV's. Compare relative
+    face yaw (raw feature 8) across both views, independent of where we look.
+    Only reverse on strong, repeated evidence, before binding hands and lips.
+    """
+    if len(cams) != 2 or '01' not in variants:
+        return
+    mean = variants['01']['mean']
+    expected = mean[8] - mean[len(mean) // 2 + 8]
+    if abs(expected) < 0.35:
+        return
+    deadline = time.monotonic() + 1.5
+    votes = []
+    while time.monotonic() < deadline and len(votes) < 5:
+        a, b = cams
+        if not (a.process() and b.process()):
+            time.sleep(0.005)
+            continue
+        if a.f and b.f and abs(a.f_frame_t - b.f_frame_t) < 0.1:
+            observed = a.f[8] - b.f[8]
+            votes.append(abs(observed + expected) < abs(expected) * 0.5)
+    if sum(votes) >= 4:
+        cams.reverse()
+        cams[0].lips, cams[1].lips = cams[1].lips, cams[0].lips
+        print('[eye-worker] corrected reversed camera pair: A=%d B=%d' %
+              (cams[0].index, cams[1].index), file=sys.stderr)
+
+
+def hand_payload(result, aspect):
+    def points(groups):
+        return [[dict(x=p.x, y=p.y, z=p.z) for p in group] for group in groups]
+
+    # Like Gesture Studio, OpenCV supplies an unmirrored image.
+    return dict(hands=points(result.hand_world_landmarks), image=points(result.hand_landmarks),
+                sides=["Right" if h[0].category_name == "Left" else "Left" for h in result.handedness],
+                aspect=aspect)
+
+
+def track_hands(camera, gaze_url):
+    """Independent latest-frame consumer; never drain the gaze reader or queue video."""
+    base = gaze_url.rsplit('/api/gaze', 1)[0]
+    headers = {"content-type": "application/json",
+               "authorization": "Bearer " + os.environ.get("KNOWHOW_EYE_HUB_TOKEN", "").strip()}
+    try:
+        # Use the hub's existing cached model, not another installation/download.
+        with urllib.request.urlopen(base + '/model/hand_landmarker.task', timeout=60) as response:
+            model = response.read()
+        options = vision.HandLandmarkerOptions(base_options=BaseOptions(model_asset_buffer=model),
+                                               running_mode=vision.RunningMode.VIDEO, num_hands=2)
+        with vision.HandLandmarker.create_from_options(options) as detector:
+            print("[eye-worker] tracking hands on camera A", file=sys.stderr)
+            last_seq = 0
+            failures = 0
+            while camera.running:
+                start = time.monotonic()
+                with camera.lock:
+                    frame, seq = camera.frame, camera.seq
+                if frame is None or seq == last_seq:
+                    time.sleep(.01)
+                    continue
+                last_seq = seq
+                height, width = frame.shape[:2]
+                if width > 960:
+                    frame = cv2.resize(frame, (960, round(height * 960 / width)))
+                image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                result = detector.detect_for_video(image, int(start * 1000))
+                payload = hand_payload(result, width / height)
+                request = urllib.request.Request(base + '/api/hands?source=worker', headers=headers,
+                                                 data=json.dumps(payload, allow_nan=False).encode())
+                try:
+                    with urllib.request.urlopen(request, timeout=.5) as response:
+                        if response.status == 204:  # Studio currently owns the stream
+                            time.sleep(.5)
+                    failures = 0
+                except OSError as exc:
+                    failures += 1
+                    if failures == 1 or failures % 100 == 0:
+                        print("[eye-worker] hand post failed:", exc, file=sys.stderr)
+                    time.sleep(.25)
+                time.sleep(max(0, .05 - (time.monotonic() - start)))
+    except Exception as exc:
+        print("[eye-worker] hands disabled; gaze continuing:", exc, file=sys.stderr)
+
+
+class LipsPoster:
+    """Posts numeric mouth metrics (never images) to the hub at <= hz; a missing face posts present=false."""
+
+    def __init__(self, gaze_url, hz=20.0):
+        self.url = gaze_url.rsplit('/api/gaze', 1)[0] + '/api/lips?source=worker'
+        self.min_gap = 1.0 / max(1.0, hz)
+        self.last = 0.0
+        self.fail = 0
+        self.headers = {"content-type": "application/json"}
+        token = os.environ.get("KNOWHOW_EYE_HUB_TOKEN", "").strip()
+        if token:
+            self.headers["authorization"] = "Bearer " + token
+
+    def post(self, mouth):
+        now = time.monotonic()
+        if now - self.last < self.min_gap:
+            return
+        self.last = now
+        body = mouth if mouth else {"present": False}
+        req = urllib.request.Request(self.url, data=json.dumps(body, allow_nan=False).encode(), headers=self.headers, method="POST")
+        try:
+            urllib.request.urlopen(req, timeout=0.25).close()
+            self.fail = 0
+        except Exception as e:
+            self.fail += 1
+            if self.fail == 30 or self.fail % 600 == 0:
+                print("[eye-worker] cannot post lips (%d failures): %s" % (self.fail, e), file=sys.stderr)
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--calibration", required=True)
+    ap.add_argument("--calibration", help="calibration.json (required unless --no-eyes)")
     ap.add_argument("--url", required=True)
     ap.add_argument("--model", required=True, help="face_landmarker.task path")
     ap.add_argument("--camera", type=int, action="append", help="OpenCV camera index; repeat for camera B (order must match training)")
@@ -450,27 +644,51 @@ def main():
     ap.add_argument("--smoothing", type=float, default=0.2, help="EMA weight of the newest sample during fixations")
     ap.add_argument("--max-hz", type=float, default=60.0, help="upper bound on posted gaze samples per second")
     ap.add_argument("--saccade-px", type=float, default=250.0, help="jumps larger than this snap (EMA weight 0.9) instead of easing in")
+    ap.add_argument("--no-eyes", action="store_true", help="headless: no gaze, no calibration needed (hands and/or lips only)")
+    ap.add_argument("--no-hands", action="store_true")
+    ap.add_argument("--no-lips", action="store_true")
     a = ap.parse_args()
-    try:
-        cal = json.load(open(a.calibration))
-        predict, monitors = build_mapper(cal)
-    except Exception as e:
-        fail("cannot read calibration: " + str(e))
+    use_eyes = not a.no_eyes
+    use_hands = not a.no_hands and os.environ.get('KNOWHOW_EYE_HANDS', '1') != '0' and a.url.endswith('/api/gaze')
+    use_lips = not a.no_lips and os.environ.get('KNOWHOW_EYE_LIPS', '1') != '0' and a.url.endswith('/api/gaze')
+    if not (use_eyes or use_hands or use_lips):
+        fail("nothing to track: eyes, hands and lips are all disabled")
+    predict, monitors, watcher, cal_monitors_dict, per_monitors = None, [], None, {}, []
+    if use_eyes:
+        if not a.calibration:
+            fail("--calibration is required unless --no-eyes")
+        try:
+            cal = json.load(open(a.calibration))
+            predict, monitors = build_mapper(cal)
+        except Exception as e:
+            fail("cannot read calibration: " + str(e))
 
-    # Build a dict of calibration monitor entries for display remapping.
-    cal_monitors_dict = {k: v for k, v in (cal.get("monitors") or {}).items()}
-    per_monitors = (cal.get("model") or {}).get("perMonitor") or []
+        # Build a dict of calibration monitor entries for display remapping.
+        cal_monitors_dict = {k: v for k, v in (cal.get("monitors") or {}).items()}
+        per_monitors = (cal.get("model") or {}).get("perMonitor") or []
 
-    # Start live display watcher.
-    watcher = DisplayWatcher(cal_monitors_dict)
+        # Start live display watcher.
+        watcher = DisplayWatcher(cal_monitors_dict)
 
-    cams = [Camera(ix, a.width, a.height, a.model) for ix in (a.camera or [0])]
+    indices = a.camera or [0]
+    cams = [Camera(ix, a.width, a.height, a.model, use_eyes, use_lips and i == 0)
+            for i, ix in enumerate(indices if use_eyes else indices[:1])]
+    if use_eyes:
+        align_camera_pair(cams, cal['model']['variants'])
+    if use_hands:
+        threading.Thread(target=track_hands, args=(cams[0], a.url), daemon=True).start()
+    lips = LipsPoster(a.url) if use_lips else None
+    if lips:
+        print("[eye-worker] tracking lips on camera A", file=sys.stderr)
     smoothed = None
     route = -1
     last_post = 0.0
     post_fail = 0
     try:
         while True:
+            if not (use_eyes or use_lips):
+                time.sleep(0.25)  # hand thread consumes the latest frame independently
+                continue
             now = time.monotonic()
             emit = False
             for cam in cams:
@@ -481,6 +699,10 @@ def main():
                     emit = True
             if not emit:
                 time.sleep(0.004)
+                continue
+            if lips and now - cams[0].mouth_t < 0.15:
+                lips.post(cams[0].mouth)
+            if not use_eyes:
                 continue
             now = time.monotonic()
             c = [cam.f if cam.f is not None and now - cam.t < 0.15 else None for cam in cams]

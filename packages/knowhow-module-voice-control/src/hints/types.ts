@@ -23,6 +23,9 @@ export interface AXElement {
 // ─── Computer-use adapter interface (avoids hard dep on computer-use pkg) ────
 
 export interface ComputerUseAdapter {
+  listWindows?(): Promise<Array<{ id?: number; title: string; app?: string }>>;
+  getActiveBrowserTab?(): Promise<{ title: string; url: string; windowId?: number }>;
+  focusWindowById?(id: number): Promise<boolean>;
   accessibilityElements(opts?: {
     maxDepth?: number;
     maxElements?: number;

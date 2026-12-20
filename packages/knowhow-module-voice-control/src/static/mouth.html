@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Mouth activity · Knowhow</title>
+<style>
+*{box-sizing:border-box}
+body{color:#eef4ff;background:#0c111b;font:15px/1.5 system-ui;margin:3vw auto;width:min(94%,980px)}
+.hub-nav a{padding:5px 12px;border-radius:999px;border:1px solid #40516c;background:#202f47;color:#eef4ff;text-decoration:none}.hub-nav a.on{background:#62e6c1;color:#08121c;border-color:#62e6c1}
+article{background:#151e2e;padding:18px;border:1px solid #29364e;border-radius:16px;margin-bottom:16px}
+h1,h2{margin:8px 0 12px}h2{font-size:18px}p,small,.muted{color:#aec0d9}
+button{background:#202f47;color:inherit;padding:9px 14px;border-radius:8px;border:1px solid #40516c;font:inherit;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.pill{padding:4px 12px;border-radius:999px;font-weight:600;background:#29364e}.pill.on{background:#62e6c1;color:#08121c}.pill.bad{background:#5a1020;color:#fff}
+.meter{position:relative;height:22px;background:#0c111b;border:1px solid #29364e;border-radius:6px;overflow:hidden;margin:6px 0 12px}
+.meter>i{display:block;height:100%;width:0;background:#62e6c1;transition:width .08s}.meter>b{position:absolute;top:0;bottom:0;width:2px;background:#ff9d37;left:0}
+canvas{width:100%;height:120px;background:#0c111b;border:1px solid #29364e;border-radius:8px}
+table{border-collapse:collapse;width:100%}td,th{padding:4px 8px;border-bottom:1px solid #29364e;text-align:left}
+.prompt{font-size:22px;font-weight:700;color:#62e6c1;min-height:34px}
+</style></head>
+<body>
+<nav class="hub-nav" aria-label="Voice hub" style="display:flex;gap:6px;margin:0 0 12px;font:600 14px system-ui"><a href="/" data-nav="eyes">👁 Eyes</a><a href="/hands" data-nav="hands">✋ Hands</a><a href="/mouth" data-nav="mouth" class="on" aria-current="page">👄 Mouth</a></nav>
+<h1>Mouth activity</h1>
+<p>Live lip/mouth movement from the local tracker (<code>GET /api/lips</code>). Nothing leaves this machine.</p>
+<article>
+  <div class="row"><span id="conn" class="pill bad">connecting…</span><span id="state" class="pill">idle</span><span id="age" class="muted"></span></div>
+  <h2>Diagnostics</h2>
+  <div>Openness <output id="openV">–</output></div><div class="meter"><i id="openBar"></i></div>
+  <div>Activity <output id="actV">–</output> <small>(orange line = threshold <output id="thrV">–</output>)</small></div><div class="meter"><i id="actBar"></i><b id="thrMark"></b></div>
+  <canvas id="plot" width="900" height="120"></canvas>
+  <table><tbody id="diag"></tbody></table>
+</article>
+<article>
+  <h2>Training practice</h2>
+  <p>Practice so you can see how the detector responds. Each round samples activity for 4 seconds, then suggests a threshold between your silent and speaking levels.</p>
+  <div class="prompt" id="prompt">Press a button to start.</div>
+  <div class="row"><button id="bSilent">1 · Stay silent, mouth closed</button><button id="bSpeak">2 · Talk normally</button><button id="bReset">Reset</button></div>
+  <table><tbody id="stats"></tbody></table>
+  <p id="advice" class="muted"></p>
+</article>
+<script>window.mouthToken = __TOKEN__;</script>
+<script type="module" src="/mouth.js"></script>
+</body>
+</html>

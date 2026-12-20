@@ -2,47 +2,120 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Knowhow Webcam Eye Tracking</title>
 <style>
-:root{color-scheme:dark;font-family:Inter,system-ui,sans-serif;background:#090d15;color:#eef4ff}*{box-sizing:border-box}body{margin:0;overflow:hidden}
+
+:root{color-scheme:dark;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;background:#090d15;color:#eef4ff;--bg:#090d15;--card:#0f1828;--card2:#131f33;--line:#26364f;--line2:#344563;--txt:#eef4ff;--mut:#9fb0c9;--acc:#2f7df0;--acc2:#4a92ff;--ok:#7dffa6;--warn:#ffcc37;--bad:#ff6b6b}
+*{box-sizing:border-box}body{margin:0;overflow:hidden}
 #stage{position:fixed;inset:0;background:radial-gradient(circle at 50% 45%,#17233a,#090d15 70%)}
-#panel{position:fixed;z-index:20;top:20px;left:20px;max-width:640px;max-height:calc(100vh - 40px);overflow:auto;padding:18px 20px;border:1px solid #344563;border-radius:14px;background:#0d1422ee;box-shadow:0 8px 30px #0008}
-h1{font-size:20px;margin:0 0 8px}.muted{color:#aebbd0;font-size:13px;line-height:1.45}.status{margin:10px 0;font-weight:650}
-button,select{font:inherit;border-radius:8px;padding:7px 11px;border:1px solid #52698d;background:#17243a;color:#fff;margin:3px 4px 3px 0}button{cursor:pointer;background:#1769e0;border-color:#3485f4}button.secondary{background:#17243a;border-color:#52698d}button:disabled{opacity:.5;cursor:default}
-#monitors{margin:10px 0;display:grid;gap:6px}.mon{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid #2b3a55;border-radius:10px;background:#111b2c}.mon.here{border-color:#42ff79}.mon b{color:#fff}.ok{color:#7dffa6}.todo{color:#ffcc37}.bad{color:#ff6b6b}
-#diag{position:fixed;right:14px;bottom:14px;width:384px;z-index:10;background:#0d1422e6;border:1px solid #344563;border-radius:12px;padding:8px;pointer-events:none}
+#panel{container:panel/inline-size;position:fixed;z-index:20;top:16px;left:16px;width:min(1180px,calc(100vw - 32px));max-height:calc(100vh - 72px);overflow:auto;padding:20px 22px 22px;border:1px solid var(--line2);border-radius:16px;background:#0b1220f2;box-shadow:0 12px 40px #000a;scrollbar-width:thin;scrollbar-color:#344563 transparent}
+.hdr{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:14px}
+h1{font-size:20px;line-height:1.25;margin:0;letter-spacing:-.01em}.sub{margin-top:4px;color:var(--mut);font-size:12.5px}
+.muted{color:var(--mut);font-size:13px;line-height:1.5}
+.status{margin:0;font-weight:600;font-size:13px;padding:7px 14px 7px 30px;border-radius:999px;background:#12203a;border:1px solid var(--line2);color:#dbe7fb;position:relative;max-width:100%}
+.status::before{content:'';position:absolute;left:12px;top:50%;width:8px;height:8px;margin-top:-4px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;margin-bottom:14px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.bar .sp{flex:1}
+.dash{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:14px;align-items:start}
+.col{display:grid;gap:14px;min-width:0}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:14px 16px;min-width:0}
+.card>h2,details.card>summary{margin:0 0 10px;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#c3d2ea}
+details.card>summary{cursor:pointer;list-style:none;margin:0}details.card>summary::-webkit-details-marker{display:none}
+details.card>summary::before{content:'▸';display:inline-block;width:14px;color:var(--mut);transition:transform .15s}details.card[open]>summary::before{transform:rotate(90deg)}
+details.card[open]>summary{margin-bottom:10px}
+.full{margin-top:14px;display:grid;gap:14px}
+label{color:#d3def0;font-size:13px}
+button,select,input[type=number]{font:inherit;font-size:13px;border-radius:8px;border:1px solid #3b5278;background:#16233a;color:#fff;outline:none;transition:background .12s,border-color .12s,box-shadow .12s}
+select,input[type=number]{padding:6px 9px;min-width:0}select{max-width:100%}
+input[type=number]{width:78px;font-variant-numeric:tabular-nums}
+button:focus-visible,select:focus-visible,input:focus-visible{border-color:var(--acc2);box-shadow:0 0 0 3px #2f7df044}
+select:hover,input[type=number]:hover{border-color:#5b78a6}
+button{cursor:pointer;padding:7px 13px;margin:0;font-weight:600;background:var(--acc);border-color:var(--acc2)}button:hover:not(:disabled){background:#4a92ff}button:active:not(:disabled){transform:translateY(1px)}
+button.secondary{background:#16233a;border-color:#3b5278;font-weight:500;color:#e4edfb}button.secondary:hover:not(:disabled){background:#1e3050;border-color:#5b78a6}
+button.success{background:#1a9a4f;border-color:#34c070}button.success:hover:not(:disabled){background:#22b45e}
+button.danger{background:#2a1520;border-color:#7a2f43;color:#ffb3bf}button.danger:hover:not(:disabled){background:#4a1b2b;border-color:#c0475f}
+button:disabled{opacity:.45;cursor:not-allowed}
+input[type=checkbox]{appearance:none;-webkit-appearance:none;width:34px;height:20px;margin:0;border-radius:999px;background:#2a3a58;border:1px solid #3b5278;position:relative;cursor:pointer;vertical-align:middle;flex:none;transition:background .15s}
+input[type=checkbox]::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#dbe7fb;transition:transform .15s}
+input[type=checkbox]:checked{background:var(--acc);border-color:var(--acc2)}input[type=checkbox]:checked::after{transform:translateX(14px)}
+input[type=checkbox]:focus-visible{box-shadow:0 0 0 3px #2f7df044}
+.form{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 12px;align-items:center}.form>label{white-space:nowrap}
+.snap{padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card2)}.snap+.snap{margin-top:10px}
+.snap .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.snap .top label{display:flex;align-items:center;gap:10px;font-weight:600;color:#fff;font-size:14px}
+.snap .st{margin-left:auto;font-size:12px;color:var(--mut);padding:2px 9px;border:1px solid var(--line);border-radius:999px;background:#0b1220;max-width:100%;overflow-wrap:anywhere}
+.snap .fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:10px;margin-top:10px}
+.fld{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em;font-weight:600}
+.fld .inp{display:flex;align-items:center;gap:6px;text-transform:none;letter-spacing:0;font-weight:400;font-size:12px}.fld input{flex:1;width:100%;max-width:92px}
+#monitors{display:grid;gap:8px}
+.mon{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 13px;border:1px solid var(--line);border-radius:10px;background:var(--card2);line-height:1.5;font-size:13px}
+.mon>div:first-child{flex:1 1 260px;min-width:0}.mon>div:last-child:not(:first-child){display:flex;flex-wrap:wrap;gap:6px}
+.mon.here{border-color:#42ff79aa;box-shadow:inset 3px 0 0 #42ff79}.mon b{color:#fff}.ok{color:var(--ok)}.todo{color:var(--warn)}.bad{color:var(--bad)}
+.monx{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;margin:-2px 0 4px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px}.monx>.muted{flex:1 1 240px;font-size:12px}
+.hm{display:grid;grid-template-columns:repeat(4,56px);gap:2px}.hm div{height:34px;border:1px solid #ffffff14;border-radius:4px;font:11px system-ui;display:flex;flex-direction:column;align-items:center;justify-content:center}.hm small{font-size:9px;color:#9ab}
+#display-notice{display:none;margin:0 0 12px;padding:9px 13px;background:#3d2a00;border:1px solid #8a6200;color:#ffe8a0;border-radius:10px;font-size:13px}
+#result{white-space:pre-line;color:#80f5a7;font-size:13px}#result:empty{display:none}
+#history,#archive{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:14px 16px;overflow-x:auto}#history:empty,#archive:empty{display:none}
+#history .status,#archive .status{padding:0;margin:0 0 8px!important;background:none;border:0;border-radius:0;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#c3d2ea}
+#history .status::before,#archive .status::before{display:none}
+table{border-collapse:collapse;font:12px ui-monospace,SFMono-Regular,Menlo,monospace;margin-top:6px}td,th{padding:4px 9px;border-bottom:1px solid #22314a;text-align:right;white-space:nowrap}th{color:#8fa3c2;font-weight:600}tr:hover td{background:#ffffff06}
+#archive table{width:100%}#archActions{margin-top:10px;display:flex;gap:6px;flex-wrap:wrap}code{font-size:12px;color:#b8d0f5;word-break:break-all}
+.help{font-size:12.5px}.help b{color:#fff}.help kbd{font:11px ui-monospace,monospace;padding:1px 5px;border:1px solid #3b5278;border-bottom-width:2px;border-radius:4px;background:#16233a}
+.hidden{display:none!important}
+#diag{position:fixed;right:14px;bottom:14px;width:384px;z-index:25;background:#0d1422ee;border:1px solid var(--line2);border-radius:12px;padding:8px;pointer-events:auto;cursor:pointer;box-shadow:0 6px 24px #0008}
+#diag::after{content:'Click to hide (D)';display:block;margin-top:5px;text-align:right;font:10px system-ui;color:#7e90ad;letter-spacing:.04em}
+#diag:hover{border-color:var(--acc2)}
 #eyes{width:368px;border-radius:8px;background:#000;display:block}
 #diagText{font:11px/1.45 ui-monospace,monospace;color:#b8c6db;white-space:pre-line;margin-top:6px}
 .cams{display:none}
+@media (max-width:1620px){body:has(#diag:not(.hidden)) #panel{width:calc(100vw - 432px);min-width:min(640px,calc(100vw - 32px))}}
+@container panel (max-width:780px){.dash{grid-template-columns:1fr}.form{grid-template-columns:1fr}}
+@media (max-width:900px){#panel{padding:14px;left:8px;top:8px;width:calc(100vw - 16px);max-height:calc(100vh - 64px)}.form{grid-template-columns:1fr}#diag{width:260px}#eyes{width:244px!important}}
 .point{position:fixed;width:34px;height:34px;border-radius:50%;background:#ffcc37;border:4px solid #fff;transform:translate(-50%,-50%);box-shadow:0 0 30px #ffcc37;z-index:12}
 .point::after{content:'';position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:#07111e}
 .point.shrink{animation:shrink .7s ease-out forwards}@keyframes shrink{from{width:70px;height:70px}to{width:22px;height:22px}}
 .point.verify{background:#ff9d37;box-shadow:0 0 30px #ff9d37}.point.hit{background:#42ff79;box-shadow:0 0 40px #42ff79}
+.pursuit{position:fixed;width:44px;height:44px;border-radius:50%;border:3px solid #42ff79;background:radial-gradient(circle,#ffcc37 0%,#ffcc37 36%,#ffcc3733 58%,transparent 100%);transform:translate(-50%,-50%);box-shadow:0 0 28px #42ff7988,inset 0 0 10px #ffcc37aa;z-index:14;pointer-events:none;will-change:left,top}
+.pursuit::after{content:'';position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:#07111e;box-shadow:0 0 0 1.5px #fff}
+.pursuit.lost{border-color:#ff9d37;box-shadow:0 0 28px #ff9d3788}
+.pursuit.paused{border-color:#8fa3c2;opacity:.65}
+.pursuit-trail{position:fixed;border-radius:50%;background:#42ff79;transform:translate(-50%,-50%);pointer-events:none;z-index:13;will-change:left,top}
 .tol{position:fixed;z-index:11;border:2px dashed #ffffff55;transform:translate(-50%,-50%);pointer-events:none}
 #gaze{display:none;position:fixed;z-index:15;width:92px;height:72px;border:4px solid #42ff79;border-radius:12px;transform:translate(-50%,-50%);box-shadow:0 0 20px #42ff7988;pointer-events:none;transition:left 45ms linear,top 45ms linear;color:#42ff79;font:700 12px system-ui;align-items:center;justify-content:center;text-align:center}
 #banner{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:19;font:600 14px system-ui;color:#c9d6ea;background:#0d1422c0;padding:6px 14px;border-radius:999px;display:none;white-space:nowrap}
 #hud{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:19;background:#0d1422d9;padding:8px 14px;border-radius:10px;font:12px ui-monospace,monospace;color:#b8c6db;display:none;white-space:nowrap}
-#metrics{position:fixed;bottom:16px;left:18px;z-index:20;background:#0d1422d9;padding:9px 12px;border-radius:8px;font:12px ui-monospace,monospace;color:#b8c6db}
+#metrics{position:fixed;bottom:14px;left:16px;z-index:20;background:#0d1422e6;border:1px solid #344563;padding:8px 12px;border-radius:999px;font:12px ui-monospace,monospace;color:#b8c6db}
 #server{position:fixed;top:10px;right:14px;z-index:30;font:600 13px system-ui;padding:6px 12px;border-radius:999px;background:#5a1020;color:#fff;display:none}
-#display-notice{display:none;margin:8px 0;padding:8px 12px;background:#5a3a00;color:#ffe8a0;border-radius:6px;font-size:13px}
-#result{white-space:pre-line;color:#80f5a7;margin-top:8px}.hidden{display:none!important}
-table{border-collapse:collapse;font:12px ui-monospace,monospace;margin-top:6px}td,th{padding:2px 8px;border-bottom:1px solid #22314a;text-align:right}th{color:#8fa3c2;font-weight:600}
 #cov{position:fixed;inset:0;z-index:10;pointer-events:none;display:grid}#cov>div{border:1px solid #ffffff14;display:flex;align-items:flex-end;justify-content:flex-end;padding:6px 8px;font:12px system-ui;color:#ffffffaa}#cov.off{display:none}
 svg#map{position:fixed;inset:0;width:100vw;height:100vh;z-index:13;pointer-events:none}
-.monx{display:flex;gap:12px;align-items:center;margin:-2px 0 4px 10px}.hm{display:grid;grid-template-columns:repeat(4,56px);gap:2px}.hm div{height:34px;border:1px solid #ffffff14;border-radius:4px;font:11px system-ui;display:flex;flex-direction:column;align-items:center;justify-content:center}.hm small{font-size:9px;color:#9ab}#archive table{width:100%}#archActions{margin-top:6px;display:flex;gap:6px;flex-wrap:wrap}
-</style></head><body><main id="stage"></main><div id="gaze"></div><div id="banner"></div><div id="hud"></div><div id="server"></div><div id="display-notice"></div>
-<div id="diag"><canvas id="eyes" width="368" height="123"></canvas><div id="diagText">waiting for camera…</div></div>
+</style></head><body><main id="stage"></main><div id="gaze"></div><div id="banner"></div><div id="hud"></div><div id="server"></div>
+<div id="diag" title="Click to hide eye view (press D to toggle)"><canvas id="eyes" width="368" height="123"></canvas><div id="diagText">waiting for camera…</div></div>
 <div class="cams"><video id="cam0" autoplay muted playsinline></video><video id="cam1" autoplay muted playsinline></video></div>
-<section id="panel"><h1>Knowhow webcam gaze calibration</h1>
-<div class="muted">Video is processed locally by MediaPipe and never leaves the browser; only numeric eye features and quality stats are saved. Put one camera centred on each monitor if you have two – both cameras are combined into one estimate, and if one loses your face the other keeps tracking.</div>
-<div id="status" class="status">Loading face tracker…</div>
-<div class="muted">Camera A: <select id="camA"></select> Camera B: <select id="camB"></select></div>
-<div class="muted">Advance to the next dot when gaze is within: <select id="verify"><option value="box">the green box (±46×36 px)</option><option value="150">150 px</option><option value="250" selected>250 px</option><option value="400">400 px</option><option value="off">don't wait (timed only)</option></select>
- give up after <select id="verifyTimeout"><option value="3000">3 s</option><option value="5000" selected>5 s</option><option value="8000">8 s</option></select></div>
-<div class="muted">Region target (a screen region counts as covered when the model predicts its dots within this, before learning them): <select id="target"><option value="150">150 px</option><option value="200" selected>200 px</option><option value="250">250 px</option><option value="300">300 px</option></select> · press H while training to hide the coverage map</div>
-<div id="monitors"></div>
-<div id="actions"><button id="done" class="secondary" disabled>Done – hand off to desktop tracker</button><button id="trainAll" class="secondary">Train all monitors</button><button id="reset" class="secondary" title="Archived, not deleted">Forget all training (archived)</button><button id="diagToggle" class="secondary">Hide eye view (D)</button></div>
-<div class="muted" style="margin-top:8px">During training: look at each dot – no clicking. The dot turns <span style="color:#ff9d37">orange</span> while it waits for your gaze to land inside the dashed zone, and <span class="ok">green</span> when it registers. <b>Space</b> pause/resume · <b>Enter</b>/<b>Esc</b> save &amp; finish. <b>Test accuracy</b> shows 12 fixed dots with no learning and records a baseline you can compare over time.</div>
-<div id="result"></div>
-<div id="history"></div>
-<div id="archive"></div></section>
+<section id="panel">
+<header class="hdr"><div><h1>Knowhow webcam gaze calibration</h1><div class="sub">Video is processed locally by MediaPipe and never leaves the browser – only numeric eye features and quality stats are saved.</div></div>
+<style>.hub-nav a{padding:5px 12px;border-radius:999px;border:1px solid #40516c;background:#202f47;color:#eef4ff;text-decoration:none}.hub-nav a.on{background:#62e6c1;color:#08121c;border-color:#62e6c1}</style><nav class="hub-nav" aria-label="Voice hub" style="display:flex;gap:6px;margin:0 0 12px;font:600 14px system-ui"><a href="/" data-nav="eyes" class="on" aria-current="page">👁 Eyes</a><a href="/hands" data-nav="hands">✋ Hands</a><a href="/mouth" data-nav="mouth">👄 Mouth</a></nav>
+<div id="status" class="status">Loading face tracker…</div></header>
+<div id="display-notice"></div>
+<div id="actions" class="bar"><button id="done" class="success" disabled>Done – hand off to desktop tracker</button><button id="trainAll" class="secondary">Train all monitors</button><span class="sp"></span><button id="diagToggle" class="secondary">Hide eye view (D)</button><button id="reset" class="danger" title="Archived, not deleted">Forget all training (archived)</button></div>
+<div class="dash">
+<div class="col">
+<section class="card"><h2>Monitors &amp; calibration</h2><div id="monitors"></div><div id="result"></div></section>
+<details class="card help"><summary>How training works</summary><div class="muted">During dot training: look at each dot – no clicking. The dot turns <span style="color:#ff9d37">orange</span> while it waits for your gaze to land inside the dashed zone, and <span class="ok">green</span> when it registers. <b>Follow target</b> sweeps a smooth-pursuit bullseye across corners, edges, and diagonals (~45 s) to collect dense calibration data effortlessly. <b>Space</b> pause/resume · <b>Enter</b>/<b>Esc</b> save &amp; finish · <b>H</b> hide coverage map. <b>Test accuracy</b> shows 12 fixed dots with no learning and records a baseline you can compare over time.</div></details>
+</div>
+<div class="col">
+<section class="card" id="cameras"><h2>Cameras</h2><div class="form"><label for="camA">Camera A</label><select id="camA"></select><label for="camB">Camera B</label><select id="camB"></select></div>
+<div class="muted" style="margin-top:10px;font-size:12px">Put one camera centred on each monitor if you have two – both are combined into one estimate, and if one loses your face the other keeps tracking.</div></section>
+<section class="card"><h2>Training options</h2><div class="form">
+<label for="verify" title="Advance to the next dot when gaze is within…">Advance when gaze is within</label><select id="verify"><option value="box">the green box (±46×36 px)</option><option value="150">150 px</option><option value="250" selected>250 px</option><option value="400">400 px</option><option value="off">don't wait (timed only)</option></select>
+<label for="verifyTimeout">Give up after</label><select id="verifyTimeout"><option value="3000">3 s</option><option value="5000" selected>5 s</option><option value="8000">8 s</option></select>
+<label for="target" title="A screen region counts as covered when the model predicts its dots within this, before learning them">Region target</label><select id="target"><option value="150">150 px</option><option value="200" selected>200 px</option><option value="250">250 px</option><option value="300">300 px</option></select></div></section>
+<section class="card"><h2>Gaze snapping</h2>
+<div id="snapRow" class="snap"><div class="top"><label title="macOS only: pull the gaze point onto the nearest button, link or field within the radius (needs Accessibility permission)"><input type="checkbox" id="snapOn"> Smart Snap</label><span id="snapStatus" class="st">off</span></div>
+<div class="fields"><div class="fld">Radius<div class="inp"><input type="number" id="snapRadius" min="20" max="400" step="10" value="140"> px</div></div></div></div>
+<div id="vdiffRow" class="snap"><div class="top"><label title="Snap gaze onto recent localized UI changes (cursor, typing, hover, etc.) using native ScreenCaptureKit ring-buffer diff"><input type="checkbox" id="vdiffOn"> Visual-Diff Snap</label><span id="vdiffStatus" class="st">off</span></div>
+<div class="fields"><div class="fld">Radius<div class="inp"><input type="number" id="vdiffRadius" min="30" max="400" step="10" value="160"> px</div></div>
+<div class="fld">FPS<div class="inp"><input type="number" id="vdiffFps" min="5" max="60" step="5" value="30"> fps</div></div>
+<div class="fld">Scale<div class="inp"><input type="number" id="vdiffScale" min="0.1" max="1" step="0.05" value="0.25"> ×</div></div>
+<div class="fld">ROI<div class="inp"><input type="number" id="vdiffRoi" min="200" max="2400" step="100" value="800"> px</div></div>
+<div class="fld">TTL<div class="inp"><input type="number" id="vdiffTtl" min="200" max="5000" step="100" value="1200"> ms</div></div></div></div></section>
+</div></div>
+<div class="full"><div id="history"></div><div id="archive"></div></div></section>
 <div id="metrics">face: waiting · gaze: untrained</div>
 <script type="module" src="/eye-tracking.js"></script></body></html>

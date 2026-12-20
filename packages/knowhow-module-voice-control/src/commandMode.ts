@@ -46,6 +46,8 @@ export interface CommandMatchResult {
   source: CommandSource;
   /** Registered command name (not set for dynamic hub phrases). */
   command?: string;
+  /** A matched handler threw; do not mistake dispatch for success. */
+  error?: string;
   /** Epoch ms the command was dispatched (hub post returned / handler finished). */
   dispatchedAt?: number;
 }
@@ -153,6 +155,8 @@ export const BUILTIN_COMMAND_SPECS: VoiceCommandSpec[] = BUILTIN_VOICE_COMMANDS.
 export type GazeInput = GazeSample | undefined | (() => Promise<GazeSample | undefined>);
 
 export interface RouteExtras {
+  /** A tool call may request only one action, not a spoken sequence. */
+  singleToolCommand?: boolean;
   /** Epoch ms STT finished (defaults to now). */
   recognizedAt?: number;
   /** Latency breakdown from the transcript source. */
@@ -171,6 +175,7 @@ export interface RegisteredCommandInvocation {
 }
 
 export interface ModeRouterOptions {
+  initialMode?: VoiceMode;
   /**
    * Called when a dynamic hub command is matched; the router posts the
    * VoiceCommandEvent to the hub then calls this.
@@ -222,6 +227,7 @@ export class ModeRouter {
   private commands: RegisteredVoiceCommand[];
 
   constructor(private readonly options: ModeRouterOptions = {}) {
+    this.mode = options.initialMode ?? "command";
     this.commands = options.commands ?? collectVoiceCommands();
   }
 
@@ -321,6 +327,10 @@ export class ModeRouter {
     // Dynamic (automation hub) specs win over registered commands.
     const dynamicMatch = matchPhrase(text, this.dynamicSpecs);
     if (dynamicMatch.matched) {
+      if (extras.singleToolCommand && !this.dynamicSpecs.some(s => s.phrase === dynamicMatch.phrase &&
+          [s.phrase, ...(s.aliases ?? [])].some(p => p.toLowerCase() === text.trim().toLowerCase()))) {
+        return { matched: false };
+      }
       // Never wait for a gaze lookup here: the hub owns gaze history and
       // attaches the sample nearest spokenAt itself.
       const event: VoiceCommandEvent = {
@@ -351,6 +361,13 @@ export class ModeRouter {
       this.options.onUnmatched?.(text);
       return { matched: false };
     }
+    if (extras.singleToolCommand) {
+      if (parsed.kind !== "match" || parsed.result.repeat !== 1) return { matched: false };
+      const c = parsed.result.command;
+      const exact = [c.phrase, ...(c.aliases ?? [])].some(p => p.toLowerCase() === text.trim().toLowerCase());
+      // Preserve the exact-phrase gate for plain commands without grammar patterns.
+      if (!exact && !c.pattern && !c.patterns?.length) return { matched: false };
+    }
 
     // Build a list of commands to execute (chain or single).
     const steps: Array<{ command: RegisteredVoiceCommand; slots: Record<string, unknown>; repeat: number }> =
@@ -371,6 +388,7 @@ export class ModeRouter {
     const firstCommand = steps[0].command;
     const firstSource = sourceKind(firstCommand.source);
 
+    let error: string | undefined;
     try {
       for (const step of steps) {
         const source = sourceKind(step.command.source);
@@ -388,11 +406,12 @@ export class ModeRouter {
           repeat: step.repeat,
         });
       }
-    } catch {
-      // command errors don't propagate
+    } catch (cause) {
+      error = String(cause);
     }
     return {
       matched: true,
+      ...(error ? { error } : {}),
       phrase: firstCommand.phrase,
       source: firstSource,
       command: firstCommand.name,
@@ -406,7 +425,7 @@ export class ModeRouter {
    */
   detectModeSwitch(text: string): VoiceMode | undefined {
     const n = normalisePhrase(text);
-    if (/^(?:command mode|go to command mode|switch to command mode)$/.test(n)) return "command";
+    if (/^(?:command mode|go to command mode|switch to command mode|(?:(?:can|could|would) you )?(?:please )?follow my instructions(?: here)?)$/.test(n)) return "command";
     if (/^(?:agent mode|go to agent mode|switch to agent mode)$/.test(n)) return "agent";
     return undefined;
   }

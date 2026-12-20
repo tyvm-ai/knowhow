@@ -319,21 +319,21 @@ JSON.stringify(out);
   }
 
   async setWindowBounds(win: WindowInfo, rect: Rect): Promise<void> {
-    try {
-      await this.jxa(`
-        const se = Application("System Events");
-        const procs = se.applicationProcesses.whose({ name: "${win.app}" });
-        if (procs.length > 0) {
-          const proc = procs[0];
-          const wins = proc.windows();
-          if (wins.length > 0) {
-            wins[0].position = [${rect.x}, ${rect.y}];
-            wins[0].size = [${rect.width}, ${rect.height}];
-          }
-        }
-      `);
-    } catch {
-      // ignore
+    const actual: number[] = JSON.parse(await this.jxa(`
+      const se = Application("System Events");
+      const proc = se.applicationProcesses.whose({ name: ${JSON.stringify(win.app)} })[0];
+      const title = ${JSON.stringify(win.title ?? null)};
+      const w = proc.windows().find(w => !w.attributes.byName("AXMinimized").value());
+      if (!w || (title !== null && w.name() !== title)) throw Error("Window changed before resize");
+      w.position = [${rect.x}, ${rect.y}];
+      w.size = [${rect.width}, ${rect.height}];
+      w.position = [${rect.x}, ${rect.y}];
+      delay(0.06);
+      JSON.stringify(w.position().concat(w.size()));
+    `));
+    const expected = [rect.x, rect.y, rect.width, rect.height];
+    if (expected.some((n, i) => !Number.isFinite(actual[i]) || Math.abs(n - actual[i]) > 2)) {
+      throw new Error(`Window bounds not confirmed: requested ${expected}, observed ${actual}`);
     }
   }
 

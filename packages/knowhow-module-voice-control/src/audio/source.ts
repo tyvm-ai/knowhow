@@ -6,20 +6,36 @@ import { editDistance, isMeaningfulCommandTranscript, isMeaningfulTranscript, st
 import { ContinuousAudioBackend, ContinuousClock, ContinuousLogger, ContinuousTranscriptOptions, PcmFrame, UtteranceRecognizer } from "./types";
 import { frameDurationMs, pcmRms, summariseNoiseFloor } from "./vad";
 import { pcmToWav } from "./wav";
+import type { LipActivityGate } from "./lipGate";
 
 /**
  * Host-owned VAD and wake gating around any continuous PCM source and local
  * final-utterance recognizer. It deliberately never emits noise, partial
  * recognition, or a wake-only utterance into agent context.
  */
+/** Per-`events()`-run bookkeeping behind {@link ContinuousTranscriptSource.isInputPending}. */
+interface PendingState {
+  /** VAD has opened an utterance that has not been finalized yet (set at first voiced frame, even if speech.started is deferred behind a lip gate). */
+  vadOpen: boolean;
+  /** Finalized chunks whose lip gate / STT / event emission has not finished (covers rejection paths too). */
+  inFlight: number;
+  /** transcript.final events queued but not yet handed to the consumer. */
+  undeliveredFinals: number;
+  /** After an atLimit split, a continuation chunk may follow until this clock time. */
+  continuationUntil: number;
+}
+
 export class ContinuousTranscriptSource implements TranscriptSource {
-  private readonly options: Required<ContinuousTranscriptOptions>;
+  private readonly options: Required<Omit<ContinuousTranscriptOptions, "lipGate">>;
+  private readonly lipGate?: LipActivityGate;
   private log: ContinuousLogger = () => undefined;
   private readonly ownAbort = new AbortController();
   private closed = false;
   private activeUntil = Number.NEGATIVE_INFINITY;
   private gateMode: "command" | "agent" = "agent";
   private commandSilenceMs: number;
+  private manualSilenceProvider?: () => number | undefined;
+  private pendingState?: PendingState;
 
   constructor(
     private readonly audio: ContinuousAudioBackend,
@@ -29,12 +45,15 @@ export class ContinuousTranscriptSource implements TranscriptSource {
     logger?: ContinuousLogger
   ) {
     if (logger) this.log = logger;
+    this.lipGate = options.lipGate;
     this.options = {
       sampleRate: options.sampleRate ?? 16_000,
       channels: options.channels ?? 1,
       speechThreshold: options.speechThreshold ?? 0.012,
+      adaptiveThreshold: options.adaptiveThreshold ?? false,
       minSpeechMs: options.minSpeechMs ?? 80,
       silenceMs: options.silenceMs ?? 1_000,
+      tailMs: options.tailMs ?? 120,
       preRollMs: options.preRollMs ?? 120,
       maxUtteranceMs: options.maxUtteranceMs ?? 30_000,
       wakePhrase: options.wakePhrase?.trim() ?? "",
@@ -78,13 +97,51 @@ export class ContinuousTranscriptSource implements TranscriptSource {
     this.commandSilenceMs = ms;
   }
 
+  /**
+   * Dynamic, even shorter command-mode endpoint while the session is in manual
+   * command bias (never dictation). The provider is polled per frame; it returns
+   * undefined when the bias does not apply. The value can only SHORTEN the
+   * command-mode threshold and is ignored outside command mode.
+   */
+  setManualSilenceProvider(provider: (() => number | undefined) | undefined): void {
+    this.manualSilenceProvider = provider;
+  }
+
+  /**
+   * True while speech is in progress or not yet fully delivered: from VAD onset
+   * (including when speech.started is deferred by a lip gate), through lip-gate
+   * and pending STT, until the resulting transcript.final has been handed to the
+   * consumer (or the chunk was rejected/dropped). Also true briefly after a
+   * max-utterance split while a continuation chunk may follow. False after the
+   * stream ends, aborts, or the source is closed.
+   */
+  isInputPending(): boolean {
+    const state = this.pendingState;
+    if (!state || this.closed) return false;
+    return (
+      state.vadOpen ||
+      state.inFlight > 0 ||
+      state.undeliveredFinals > 0 ||
+      this.clock.now() < state.continuationUntil
+    );
+  }
+
   setLogger(logger: ContinuousLogger): void {
     this.log = logger;
   }
 
   /** Trailing-silence threshold the NEXT utterance will use in the current mode. */
   effectiveSilenceMs(): number {
-    return this.gateMode === "command" ? this.commandSilenceMs : this.options.silenceMs;
+    if (this.gateMode !== "command") return this.options.silenceMs;
+    let manual: number | undefined;
+    try {
+      manual = this.manualSilenceProvider?.();
+    } catch {
+      manual = undefined;
+    }
+    return manual !== undefined && Number.isFinite(manual) && manual >= 0
+      ? Math.min(this.commandSilenceMs, manual)
+      : this.commandSilenceMs;
   }
 
   setPromptPhrases(phrases: string[]): void {
@@ -100,6 +157,17 @@ export class ContinuousTranscriptSource implements TranscriptSource {
     if (signal.aborted || this.ownAbort.signal.aborted) captureAbort.abort();
 
     const eventQueue = new AsyncEventQueue<TranscriptEvent>();
+    const pending: PendingState = {
+      vadOpen: false,
+      inFlight: 0,
+      undeliveredFinals: 0,
+      continuationUntil: Number.NEGATIVE_INFINITY,
+    };
+    this.pendingState = pending;
+    const emit = (event: TranscriptEvent): void => {
+      if (event.type === "transcript.final") pending.undeliveredFinals++;
+      eventQueue.push(event);
+    };
     let recognitionChain = Promise.resolve();
     let preRoll: Array<{ frame: PcmFrame; duration: number }> = [];
     let preRollDuration = 0;
@@ -112,10 +180,17 @@ export class ContinuousTranscriptSource implements TranscriptSource {
     let activeAtOnset = false;
     let speechEndAt = 0;
     let noiseRms: number[] = [];
+    let threshold = this.options.speechThreshold;
+    const ambient: number[] = [];
+    let updateIn = 0;
+    let previousRms = 0;
+    let split: { id: string; end: number } | undefined;
+    let continuationOf: string | undefined;
     let noiseWindowStart = Number.NaN;
-    let effectiveSilenceMs = this.gateMode === "command" ? this.commandSilenceMs : this.options.silenceMs;
+    let effectiveSilenceMs = this.effectiveSilenceMs();
 
     const reset = () => {
+      pending.vadOpen = false;
       utterance = undefined;
       utteranceId = "";
       utteranceStartedAt = 0;
@@ -127,15 +202,20 @@ export class ContinuousTranscriptSource implements TranscriptSource {
       preRoll = [];
       preRollDuration = 0;
       // Refresh effective silence threshold after each utterance (mode/commandSilenceMs may change between utterances).
-      effectiveSilenceMs = this.gateMode === "command" ? this.commandSilenceMs : this.options.silenceMs;
+      effectiveSilenceMs = this.effectiveSilenceMs();
     };
 
-    const finalize = (): void => {
+    const finalize = (atLimit = false): void => {
       if (!utterance || voicedMs < this.options.minSpeechMs) {
         reset();
         return;
       }
       const id = utteranceId;
+      const previousChunk = continuationOf;
+      split = atLimit ? { id, end: speechEndAt } : undefined;
+      pending.continuationUntil = atLimit
+        ? this.clock.now() + effectiveSilenceMs
+        : Number.NEGATIVE_INFINITY;
       const startedAt = utteranceStartedAt;
       const endedSpeechAt = speechEndAt || startedAt;
       const utteranceVoicedMs = voicedMs;
@@ -147,7 +227,7 @@ export class ContinuousTranscriptSource implements TranscriptSource {
       // Keep a small natural tail, but do not send the full endpointing silence
       // to Whisper. Besides reducing work, this avoids common trailing-silence
       // hallucinations such as "Thank you".
-      const trimMs = Math.max(0, trailingSilenceMs - 120);
+      const trimMs = Math.max(0, trailingSilenceMs - this.options.tailMs);
       const trimBytes = Math.floor(
         (trimMs * this.options.sampleRate * this.options.channels * 2) / 1_000
       );
@@ -164,9 +244,25 @@ export class ContinuousTranscriptSource implements TranscriptSource {
         );
       }
       reset();
-      recognitionChain = recognitionChain
+      pending.inFlight++;
+      const settle = () => {
+        pending.inFlight--;
+      };
+      const task = recognitionChain
         .then(async () => {
         throwIfAborted(captureAbort.signal);
+        // Lip gate runs BEFORE STT and fails closed (error/timeout/stale/no overlap => drop).
+        if (this.lipGate) {
+          const verdict = await this.lipGate.check(startedAt, endedSpeechAt);
+          throwIfAborted(captureAbort.signal);
+          if (!verdict.allowed) {
+            this.log(
+              "info",
+              `lip gate rejected utterance (${verdict.reason}${verdict.detail ? `: ${verdict.detail}` : ""}); dropped before STT`
+            );
+            return;
+          }
+        }
         const sttStartAt = this.clock.now();
         const raw = (await this.recognizer.recognize(
           pcmToWav(audio, this.options.sampleRate, this.options.channels),
@@ -194,7 +290,7 @@ export class ContinuousTranscriptSource implements TranscriptSource {
           text: raw,
           timestamp: this.clock.now(),
         };
-        eventQueue.push(detected);
+        emit(detected);
         const cleaned = stripRecognizerArtifacts(raw);
         if (!cleaned) return;
         const wake = this.extractWakePhrase(cleaned);
@@ -210,19 +306,21 @@ export class ContinuousTranscriptSource implements TranscriptSource {
           const commandText = wake.matched ? wake.remainder : cleaned;
           if (this.isSleepCommand(commandText)) {
             this.deactivate();
-            eventQueue.push({ type: "wake.deactivated", utteranceId: id, timestamp: now, reason: "voice-command" });
+            emit({ type: "wake.deactivated", utteranceId: id, timestamp: now, reason: "voice-command" });
             return;
           }
           if (!hadOnset) {
-            eventQueue.push({ type: "speech.started", utteranceId: id, timestamp: startedAt });
+            emit({ type: "speech.started", utteranceId: id, timestamp: startedAt });
           }
-          eventQueue.push({
+          emit({
             type: "transcript.final",
             utteranceId: id,
             text: commandText || cleaned,
             timestamp: now,
             activation: "programmatic",
             wakeMatched: wake.matched,
+            ...(previousChunk ? { continuationOf: previousChunk } : {}),
+            ...(atLimit ? { atLimit: true } : {}),
             spokenAt: startedAt,
             timing,
           });
@@ -239,7 +337,7 @@ export class ContinuousTranscriptSource implements TranscriptSource {
         const text = wake.matched ? wake.remainder : cleaned;
         if ((activeForTurn || wake.matched) && this.isSleepCommand(text)) {
           this.deactivate();
-          eventQueue.push({
+          emit({
             type: "wake.deactivated",
             utteranceId: id,
             timestamp: now,
@@ -249,7 +347,7 @@ export class ContinuousTranscriptSource implements TranscriptSource {
         }
         if (!text) {
           this.renewActiveWindow();
-          eventQueue.push({
+          emit({
             type: "wake.activated",
             utteranceId: id,
             timestamp: now,
@@ -262,9 +360,9 @@ export class ContinuousTranscriptSource implements TranscriptSource {
         if (words.length < this.options.minCommandWords) return;
         this.renewActiveWindow();
         if (!hadOnset) {
-          eventQueue.push({ type: "speech.started", utteranceId: id, timestamp: startedAt });
+          emit({ type: "speech.started", utteranceId: id, timestamp: startedAt });
         }
-        eventQueue.push({
+        emit({
           type: "transcript.final",
           utteranceId: id,
           text,
@@ -275,6 +373,8 @@ export class ContinuousTranscriptSource implements TranscriptSource {
           timing,
         });
       });
+      recognitionChain = task;
+      task.then(settle, settle);
     };
 
     const producer = (async () => {
@@ -287,17 +387,33 @@ export class ContinuousTranscriptSource implements TranscriptSource {
             this.options.channels
           );
           const rms = pcmRms(frame.pcm);
-          const speech = rms >= this.options.speechThreshold;
+          // Bias/mode can change mid-stream; re-evaluate the endpoint every frame.
+          effectiveSilenceMs = this.effectiveSilenceMs();
+          let speech = rms >= threshold;
+          if (this.options.adaptiveThreshold) {
+            // Estimate the floor from quiet frames, not the speech peaks. Require
+            // adjacent hot frames so isolated noise spikes don't reset silence.
+            ambient.push(rms);
+            if (ambient.length > 250) ambient.shift();
+            updateIn -= duration;
+            if (ambient.length >= 12 && updateIn <= 0) {
+              const floor = summariseNoiseFloor(ambient, threshold)!.p10;
+              threshold = Math.max(this.options.speechThreshold, Math.min(0.12, floor * 1.9));
+              updateIn = 500;
+            }
+            speech = ambient.length >= 12 && Math.min(previousRms, rms) >= threshold;
+            previousRms = rms;
+          }
           if (this.options.noiseFloorIntervalMs > 0) {
             if (Number.isNaN(noiseWindowStart)) noiseWindowStart = frame.timestamp;
             noiseRms.push(rms);
             if (frame.timestamp - noiseWindowStart >= this.options.noiseFloorIntervalMs) {
-              const summary = summariseNoiseFloor(noiseRms, this.options.speechThreshold);
+              const summary = summariseNoiseFloor(noiseRms, threshold);
               if (summary) {
                 this.log(
                   "debug",
                   `ambient RMS p10 ${summary.p10.toFixed(4)} median ${summary.median.toFixed(4)} p90 ${summary.p90.toFixed(4)}; ` +
-                    `${summary.aboveThresholdPct}% of frames >= speech threshold ${this.options.speechThreshold}`
+                    `${summary.aboveThresholdPct}% of frames >= speech threshold ${threshold}`
                 );
               }
               noiseRms = [];
@@ -311,9 +427,17 @@ export class ContinuousTranscriptSource implements TranscriptSource {
             while (preRollDuration > this.options.preRollMs && preRoll.length > 1) {
               preRollDuration -= preRoll.shift()!.duration;
             }
-            if (!speech) continue;
+            if (!speech) {
+              // Continuation window closed on capture time: no further chunk can link to the split.
+              if (split && frame.timestamp - split.end >= effectiveSilenceMs) {
+                pending.continuationUntil = Number.NEGATIVE_INFINITY;
+              }
+              continue;
+            }
             utteranceId = randomUUID();
             utteranceStartedAt = frame.timestamp;
+            continuationOf = split && frame.timestamp - split.end < effectiveSilenceMs ? split.id : undefined;
+            split = undefined;
             activeAtOnset = !this.options.wakePhrase || this.clock.now() <= this.activeUntil;
             utterance = preRoll.map(({ frame: item }) => item.pcm);
             voicedMs = duration;
@@ -321,7 +445,9 @@ export class ContinuousTranscriptSource implements TranscriptSource {
             trailingSilenceMs = 0;
             preRoll = [];
             preRollDuration = 0;
-            if (activeAtOnset && voicedMs >= this.options.minSpeechMs) {
+            pending.vadOpen = true;
+            pending.continuationUntil = Number.NEGATIVE_INFINITY;
+            if (activeAtOnset && !this.lipGate && voicedMs >= this.options.minSpeechMs) {
               onsetEmitted = true;
               eventQueue.push({ type: "speech.started", utteranceId, timestamp: utteranceStartedAt });
             }
@@ -333,7 +459,7 @@ export class ContinuousTranscriptSource implements TranscriptSource {
             voicedMs += duration;
             speechEndAt = frame.timestamp + duration;
             trailingSilenceMs = 0;
-            if (activeAtOnset && !onsetEmitted && voicedMs >= this.options.minSpeechMs) {
+            if (activeAtOnset && !this.lipGate && !onsetEmitted && voicedMs >= this.options.minSpeechMs) {
               onsetEmitted = true;
               eventQueue.push({ type: "speech.started", utteranceId, timestamp: utteranceStartedAt });
             }
@@ -342,7 +468,7 @@ export class ContinuousTranscriptSource implements TranscriptSource {
           }
           const elapsed = frame.timestamp + duration - utteranceStartedAt;
           if (trailingSilenceMs >= effectiveSilenceMs || elapsed >= this.options.maxUtteranceMs) {
-            finalize();
+            finalize(trailingSilenceMs < effectiveSilenceMs);
           }
           // Give completed recognitions a chance to update wake state without
           // ever waiting for a recognizer that is still running.
@@ -365,10 +491,20 @@ export class ContinuousTranscriptSource implements TranscriptSource {
       while (true) {
         const result = await eventQueue.next();
         if (result.done) break;
+        // Delivered: the consumer now owns the final, so it stops counting as pending.
+        if (result.value.type === "transcript.final") {
+          pending.undeliveredFinals = Math.max(0, pending.undeliveredFinals - 1);
+        }
         yield result.value;
       }
       await producer;
     } finally {
+      // Cleanup: abort / close / error / early consumer exit must never leave the signal stuck on.
+      pending.vadOpen = false;
+      pending.inFlight = 0;
+      pending.undeliveredFinals = 0;
+      pending.continuationUntil = Number.NEGATIVE_INFINITY;
+      if (this.pendingState === pending) this.pendingState = undefined;
       captureAbort.abort();
       await producer.catch(() => undefined);
       signal.removeEventListener("abort", abort);
@@ -379,6 +515,7 @@ export class ContinuousTranscriptSource implements TranscriptSource {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.pendingState = undefined;
     this.ownAbort.abort();
     await Promise.all([this.audio.close?.(), this.recognizer.close?.()]);
   }

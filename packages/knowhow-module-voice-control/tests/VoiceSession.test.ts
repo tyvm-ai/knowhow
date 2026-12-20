@@ -481,4 +481,110 @@ describe("VoiceSession", () => {
     await session.stop();
     await running;
   });
+
+  describe("gaze drawing context on every turn", () => {
+    const RIGHT = { x: 2560, y: 0, width: 1920, height: 1080 };
+    const MAIN = { x: 0, y: 0, width: 2560, height: 1440 };
+    function gazeServices() {
+      const gaze = { x: 3000, y: 200, normalized: { x: 0.2, y: 0.2 }, confidence: 0.9, phase: "fixation", monitor: RIGHT, timestamp: Date.now() };
+      return createTestServices({
+        gaze: { at: async () => gaze, current: async () => gaze } as any,
+        platform: {
+          ...(createTestServices().platform as any),
+          listMonitors: async () => [
+            { index: 1, id: 1, bounds: MAIN, primary: true },
+            { index: 2, id: 2, bounds: RIGHT },
+          ],
+        } as any,
+      });
+    }
+
+    test("first turn and follow-ups both carry gaze point and monitor identity, with overrides", async () => {
+      const source = new QueueTranscriptSource();
+      const runtime = new FakeRuntime();
+      const controller = new AbortController();
+      const session = new VoiceSession(runtime, source, undefined, { services: gazeServices(), agent: "Developer" });
+      const running = session.run(controller.signal);
+      source.queue.push(final("draw a circle", "u1"));
+      const first = await runtime.started.promise;
+      expect(first.content).toContain("Gaze point: x=3000 y=200");
+      expect(first.content).toContain("monitor 2 of 2 (id 2; global bounds x=2560");
+      expect(first.content).toContain("Drawing default");
+
+      source.queue.push(final("now draw a square on the left monitor", "u2"));
+      const followUp = await runtime.handle.sent.promise;
+      expect(followUp.content).toContain("now draw a square on the left monitor");
+      expect(followUp.content).toContain("Gaze point: x=3000 y=200");
+      expect(followUp.content).toContain('"left" monitor → monitor 1 of 2');
+      controller.abort();
+      await session.stop();
+      await running;
+    });
+
+    test("no gaze, no override: prompt is untouched", async () => {
+      const source = new QueueTranscriptSource();
+      const runtime = new FakeRuntime();
+      const controller = new AbortController();
+      const session = new VoiceSession(runtime, source, undefined, { services: createTestServices(), agent: "Developer" });
+      const running = session.run(controller.signal);
+      source.queue.push(final("draw a circle", "u1"));
+      const first = await runtime.started.promise;
+      expect(first.content).toBe("draw a circle");
+      controller.abort();
+      await session.stop();
+      await running;
+    });
+  });
+
+  describe("hand context for demonstrative requests", () => {
+    async function runWith(text: string, fetchImpl: typeof fetch) {
+      const spy = jest.spyOn(globalThis, "fetch").mockImplementation(fetchImpl as any);
+      try {
+        const source = new QueueTranscriptSource();
+        const runtime = new FakeRuntime();
+        const controller = new AbortController();
+        const session = new VoiceSession(runtime, source, undefined, {
+          services: createTestServices(),
+          agent: "Developer",
+        });
+        const running = session.run(controller.signal);
+        const now = Date.now();
+        source.queue.push({ ...final(text, "utterance-hand"), timestamp: now, spokenAt: now - 2000 } as TranscriptEvent);
+        const input = await runtime.started.promise;
+        controller.abort();
+        await session.stop();
+        await running;
+        return { input, urls: spy.mock.calls.map((c) => String(c[0])) };
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    test("adds a concise hand block to the agent prompt", async () => {
+      const now = Date.now();
+      const body = [-1800, -1500, -1200, -900].map((dt, i) => ({
+        timestamp: now + dt,
+        hands: [{ id: 1, name: "Point", position: { x: 0.2 + i * 0.15, y: 0.5 }, template: [1, 2, 3], feature: [4, 5] }],
+      }));
+      const { input, urls } = await runWith(
+        "when I go this way turn it up",
+        (async () => ({ ok: true, json: async () => body })) as any,
+      );
+      expect(urls.some((u) => u.includes("/api/hands?history=1"))).toBe(true);
+      expect(input.content).toContain("when I go this way turn it up");
+      expect(input.content).toContain("HAND CONTEXT");
+      expect(input.content).toContain("moved: right");
+    });
+
+    test("still reaches the agent unchanged when the hand API is offline", async () => {
+      const { input } = await runWith("when I go this way turn it up", (async () => { throw new Error("offline"); }) as any);
+      expect(input.content).toBe("when I go this way turn it up");
+    });
+
+    test("does not query hands for ordinary requests", async () => {
+      const { input, urls } = await runWith("inspect the screen", (async () => { throw new Error("offline"); }) as any);
+      expect(input.content).toBe("inspect the screen");
+      expect(urls.some((u) => u.includes("/api/hands"))).toBe(false);
+    });
+  });
 });

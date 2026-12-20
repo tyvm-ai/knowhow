@@ -1,4 +1,9 @@
 import { existsSync } from "fs";
+import { resolveSavedInput } from "./audio/inputDevice";
+import { createHubLipGate } from "./lipClient";
+import { installVoiceTeamTools, scopeTools, type VoiceTeamControls } from "./voiceTeamTools";
+import { engineerTools, operatorTools } from "./voiceRoleTools";
+import { GainAudioBackend, quietWhisperVadOptions } from "./audio/quietMic";
 import { stderrSink, taggedLogger } from "./services/logger";
 import { homedir } from "os";
 import { basename, join } from "path";
@@ -6,7 +11,7 @@ import { buildSmartTypeAi } from "./smartTypeService";
 import { SMART_TYPE_CONFIG, SMART_TYPE_PACK } from "./packs/smartType";
 import { packConfigView } from "./packs/define";
 import { createVoiceLogger, createVoiceServices } from "./services";
-import { ensureDefaultMic, services, setupServices } from "@tyvm/knowhow/sdk";
+import { ensureDefaultMic, runDetachedFromToolAllowlist, services, setupServices } from "@tyvm/knowhow/sdk";
 import type { AgentInput, AgentService } from "@tyvm/knowhow/sdk";
 import {
   OneShotTranscriptSource,
@@ -34,7 +39,8 @@ import { VoiceSession } from "./VoiceSession";
 import { allPacks } from "./packs/index";
 import { RecoveryEngine, collectRecoverers } from "./recovery/engine";
 import { mouseMoverFromComputerService } from "./commandMode";
-import { closeHtmlOverlay, createStandaloneComputerService } from "./computerService";
+import { htmlGazeService, createStandaloneComputerService } from "./computerService";
+import { ReplyCanvas } from "./replyCanvas";
 import { SpeechOutput, VoiceAgentRuntime, VoiceSessionEvent } from "./types";
 
 /** The agent front-end logs to stderr (stdout carries --json event lines). */
@@ -44,6 +50,14 @@ const costLog = taggedLogger("cost", stderrSink);
 
 export interface VoiceAgentCommandOptions {
   agent: string;
+  copilot?: boolean;
+  voiceHistory?: boolean;
+  canvas?: boolean;
+  engineer?: string;
+  engineerModel?: string;
+  engineerProvider?: string;
+  quietWhisper?: boolean;
+  requireLips?: boolean;
   model?: string;
   provider?: string;
   once?: string;
@@ -69,6 +83,8 @@ export interface VoiceAgentCommandOptions {
   /** Disable ~/.cache/knowhow/voice/latency.jsonl. */
   latencyLog?: boolean;
   commandSilenceMs?: string;
+  /** Shorter endpoint used only during manual command bias (not dictation). */
+  manualCommandSilenceMs?: string;
   tts?: string;
   ttsModel?: string;
   ttsVoice?: string;
@@ -85,12 +101,31 @@ export class KnowhowAgentRuntime implements VoiceAgentRuntime {
     private readonly configure?: (agent: any) => void,
   ) {}
 
-  start(options: { agent: string; initialInput: AgentInput; signal?: AbortSignal }) {
+  start(options: Parameters<VoiceAgentRuntime["start"]>[0]) {
+    const toolAllowlist = options.controls ? operatorTools : options.engineer ? engineerTools : undefined;
     return this.agents.startInteractive(options.agent, {
+      toolAllowlist,
+      // voiceEngineer can be called from a live operator tool. Its independent
+      // role needs review tools that are intentionally denied to the operator.
+      inheritToolAllowlist: !options.engineer,
       initialInput: options.initialInput,
+      taskId: options.taskId,
+      parentTaskId: options.parentTaskId,
+      inputPending: options.inputPending,
+      stayOpen: options.stayOpen,
       signal: options.signal,
-      ...(this.configure ? { configure: this.configure } : {}),
-    } as any);
+      configure: (agent: any) => {
+        this.configure?.(agent);
+        if (options.controls) installVoiceTeamTools(agent, options.controls);
+        if (toolAllowlist) {
+          agent.tools = scopeTools(agent.tools);
+          // Configuration happens before the SDK starts the independent run.
+          const enable = () => agent.tools.enableTools?.(toolAllowlist);
+          if (options.engineer) runDetachedFromToolAllowlist(enable);
+          else enable();
+        }
+      },
+    });
   }
 }
 
@@ -182,6 +217,33 @@ function numberOption(value: string | undefined, fallback: number, name: string)
   return parsed;
 }
 
+/** Default dynamic endpoint (ms) during manual command bias. */
+export const DEFAULT_MANUAL_COMMAND_SILENCE_MS = 200;
+
+// Copilot starts in command mode, but the first turn can be a full sentence.
+export const COPILOT_COMMAND_SILENCE_MS = 1_000;
+export const COPILOT_CAPTURE = {
+  maxUtteranceMs: 8_000,
+  maxCommandUtteranceMs: 8_000,
+  // Keep quiet endings that fall below the speech threshold.
+  tailMs: 600,
+};
+
+/**
+ * Manual-bias endpoint. An explicit --manual-command-silence-ms wins (0 disables); an explicit
+ * --command-silence-ms without it disables the dynamic shortening; otherwise the default applies.
+ */
+export function resolveManualCommandSilenceMs(
+  commandSilence: string | undefined,
+  manualSilence: string | undefined,
+): number | undefined {
+  if (manualSilence !== undefined) {
+    const ms = numberOption(manualSilence, DEFAULT_MANUAL_COMMAND_SILENCE_MS, "--manual-command-silence-ms");
+    return ms > 0 ? ms : undefined;
+  }
+  return commandSilence === undefined ? DEFAULT_MANUAL_COMMAND_SILENCE_MS : undefined;
+}
+
 function positiveOption(value: string | undefined, fallback: number, name: string): number {
   const parsed = numberOption(value, fallback, name);
   if (parsed === 0) throw new Error(`${name} must be greater than zero`);
@@ -262,9 +324,12 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
   // Whisper prompts bias spelling and vocabulary; they are not instructions.
   // Include the wake phrase by default so product names such as "Knowhow" are
   // considerably less likely to be split into ordinary words.
-  const sttPrompt = options.sttPrompt ?? (options.wakeWord
-    ? `${options.wakeWord}. Knowhow voice control.`
-    : undefined);
+  // Name the game without priming an executable command.
+  const vocabulary = [
+    options.wakeWord && `${options.wakeWord}. Knowhow voice control.`,
+    options.copilot && "Chrome, the game 2048, and browser tabs.",
+  ].filter(Boolean).join(" ");
+  const sttPrompt = options.sttPrompt ?? (vocabulary || undefined);
   if (
     !options.preflight &&
     localCommand &&
@@ -337,18 +402,23 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
 
   // Reuse the microphone selected by /voice. If none has been saved yet,
   // present that same picker once and persist the result for future runs.
-  const device = useContinuous
-    ? options.device || (await ensureDefaultMic())
-    : options.device;
+  let device = options.device;
+  if (useContinuous && !device) {
+    const saved = await ensureDefaultMic();
+    device = await resolveSavedInput(saved);
+    if (device !== saved) cliLog.warn(`Saved microphone "${saved}" unavailable; using macOS default "${device}" for this session.`);
+  }
+  const adaptive = !!options.quietWhisper && options.speechThreshold === undefined && options.vadThreshold === undefined;
   const vadThreshold = options.speechThreshold !== undefined
     ? rmsOption(options.speechThreshold, "--speech-threshold")
-    : rmsOption(options.vadThreshold);
+    : rmsOption(options.vadThreshold ?? (options.quietWhisper ? "0.015" : undefined));
   const vadSilenceMs = numberOption(options.vadSilenceMs, 1_000, "--vad-silence-ms");
   const wakeWindowMs = numberOption(options.wakeWindowMs, 30_000, "--wake-window-ms");
-  const commandSilenceMs = numberOption(options.commandSilenceMs, 350, "--command-silence-ms");
+  const commandSilenceMs = numberOption(options.commandSilenceMs, options.copilot ? COPILOT_COMMAND_SILENCE_MS : 350, "--command-silence-ms");
+  const manualCommandSilenceMs = resolveManualCommandSilenceMs(options.commandSilenceMs, options.manualCommandSilenceMs);
   if (useContinuous) {
     cliLog.info(`input device: ${device}`);
-    cliLog.info(`endpointing: RMS ${vadThreshold}, command mode ${commandSilenceMs}ms silence (active at start), agent mode ${vadSilenceMs}ms silence`);
+    cliLog.info(`endpointing: RMS ${adaptive ? "adaptive, floor " : ""}${vadThreshold}, command mode ${commandSilenceMs}ms silence${manualCommandSilenceMs ? ` (${manualCommandSilenceMs}ms during manual control)` : ""} (active at start), agent mode ${vadSilenceMs}ms silence${options.copilot ? `, ${COPILOT_CAPTURE.maxUtteranceMs}ms live chunks` : ""}`);
     cliLog.info(`transcription: ${localCommand ? `local (${localCommand})` : "OpenAI whisper-1"}`);
     if (localModel) {
       cliLog.info(`transcription model: ${localModel}`);
@@ -456,17 +526,37 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
     configureAgent = (agent) => applyModelOverride(agent, model, provider);
   }
 
+  const engineer = options.engineer ?? "Patcher";
+  if (options.copilot) {
+    if (!Agents.listAgents().includes(engineer)) throw new Error(`Unknown engineer: ${engineer}`);
+    cliLog.info(`Copilot: addressed requests may reach ${options.agent} without a wake word. Background engineer: ${engineer}.`);
+  }
+  const engineerRuntime = new KnowhowAgentRuntime(Agents, agent => {
+    const model = options.engineerModel || agent.getModel?.();
+    const provider = options.engineerProvider || agent.getProvider?.();
+    if (options.vadDebug) cliLog.info(`Engineer runtime: ${engineer} provider=${provider ?? 'unknown'} model=${model ?? 'unknown'}`);
+    if (!options.engineerModel && !options.engineerProvider) return;
+    if (!model || !provider) throw new Error(`Cannot resolve engineer model/provider for ${engineer}`);
+    applyModelOverride(agent, model, provider);
+  });
+
   const transcripts = once
     ? new OneShotTranscriptSource(once)
     : options.text
       ? new TextTranscriptSource()
       : useContinuous
         ? new ContinuousTranscriptSource(
-            new SoxAudioBackend({ device }),
+            options.quietWhisper
+              ? new GainAudioBackend(new SoxAudioBackend({ device }))
+              : new SoxAudioBackend({ device }),
             localRecognizerPromise
               ? await localRecognizerPromise
               : new OpenAIUtteranceRecognizer(Clients, "whisper-1", sttPrompt),
             {
+              ...(options.quietWhisper ? quietWhisperVadOptions() : {}),
+              ...(options.copilot ? COPILOT_CAPTURE : {}),
+              adaptiveThreshold: adaptive,
+              ...(options.requireLips ? { lipGate: createHubLipGate() } : {}),
               wakePhrase: options.wakeWord,
               activeWindowMs: wakeWindowMs,
               speechThreshold: vadThreshold,
@@ -481,14 +571,25 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
         : new PushToTalkTranscriptSource();
   const speech = speechOutput(options);
   const controller = new AbortController();
+  const canvas = !once && options.canvas !== false && process.platform === "darwin"
+    ? new ReplyCanvas(htmlGazeService, voiceLog)
+    : undefined;
+  if (canvas) cliLog.info("Desktop replies enabled (--no-canvas to disable)");
   const session = new VoiceSession(
     new KnowhowAgentRuntime(Agents, configureAgent),
     transcripts,
     speech,
     {
       agent: options.agent,
+      // Keep typed copilot follow-ups on the same task as microphone turns.
+      stayOpen: !!options.copilot && !once,
+      copilot: options.copilot ? { engineer, runtime: engineerRuntime,
+        historyFile: options.voiceHistory ? join(process.cwd(), '.knowhow', 'voice', 'history.json') : undefined,
+        lipGatedFollowUps: useContinuous && !!options.requireLips } : undefined,
+      replyCanvas: canvas,
       conversationIdleMs: wakeWindowMs,
       commandSilenceMs,
+      manualCommandSilenceMs,
       // `--once "<text>"` is a single request for the agent; starting in
       // command mode would just report it as an unmatched command and exit.
       initialMode: once ? "agent" : "command",
@@ -498,6 +599,7 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
       services: voiceServices,
       recovery,
       latencyLogFile: options.latencyLog === false ? undefined : DEFAULT_LATENCY_LOG,
+      traceLatency: options.vadDebug,
       log: voiceLog,
       maxTaskCostUsd: options.maxTaskCostUsd === undefined
         ? undefined
@@ -506,7 +608,10 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
     }
   );
 
-  const stop = () => controller.abort();
+  const stop = () => {
+    void canvas?.close();
+    controller.abort();
+  };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   try {
@@ -529,10 +634,10 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
+    await canvas?.close();
     await session.stop();
     if (!once) {
       await voiceServices.computer?.clearOverlay?.().catch(() => {});
-      await closeHtmlOverlay();
     }
   }
 }

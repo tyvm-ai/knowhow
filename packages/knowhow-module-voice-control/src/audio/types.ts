@@ -1,4 +1,5 @@
 import { commandExists } from "./preflight";
+import type { LipActivityGate } from "./lipGate";
 
 export interface PcmFrame {
   pcm: Buffer;
@@ -29,10 +30,14 @@ export interface ContinuousTranscriptOptions {
   channels?: number;
   /** RMS in the range 0..1 which is considered speech. */
   speechThreshold?: number;
+  /** Track ambient post-gain noise, treating speechThreshold as the minimum. */
+  adaptiveThreshold?: boolean;
   /** Speech required before opening an utterance. */
   minSpeechMs?: number;
   /** Silence required to close an utterance. */
   silenceMs?: number;
+  /** Sub-threshold audio retained after the last voiced frame. */
+  tailMs?: number;
   /** Audio retained before the first speech frame. */
   preRollMs?: number;
   maxUtteranceMs?: number;
@@ -48,6 +53,14 @@ export interface ContinuousTranscriptOptions {
   maxCommandUtteranceMs?: number;
   /** Interval for the ambient noise-floor debug log (ms). Default 10000; 0 disables. */
   noiseFloorIntervalMs?: number;
+  /**
+   * Opt-in lip-activity gate. When set, every finalized utterance is checked
+   * BEFORE recognition: if lips did not recently overlap the speech window (or the
+   * lip provider errors/times out/is stale) the audio is dropped (fail closed) and
+   * never reaches STT, the agent, or actions. speech.started is also deferred until
+   * the gate passes (emitted with the final transcript).
+   */
+  lipGate?: LipActivityGate;
 }
 
 export type ContinuousLogLevel = "debug" | "info" | "warn";

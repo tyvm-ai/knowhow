@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Hand playground · Knowhow</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      color: #eef4ff;
+      background: #0c111b;
+      font: 15px/1.5 system-ui;
+      margin: 3vw auto;
+      width: min(94%, 1240px);
+    }
+    a,
+    output,
+    strong {
+      color: #62e6c1;
+    }
+    main {
+      display: grid;
+      grid-template-columns: 1.7fr 1fr;
+      gap: 18px;
+    }
+    section {
+      min-width: 0;
+    }
+    article {
+      background: #151e2e;
+      padding: 18px;
+      border: 1px solid #29364e;
+      border-radius: 16px;
+      margin-bottom: 16px;
+    }
+    h1,
+    h2 {
+      margin: 8px 0 15px;
+    }
+    h2 {
+      font-size: 18px;
+    }
+    p,
+    small {
+      color: #aec0d9;
+    }
+    button,
+    input,
+    select {
+      background: #202f47;
+      color: inherit;
+      padding: 9px;
+      border-radius: 8px;
+      border: 1px solid #40516c;
+      font: inherit;
+      max-width: 100%;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:hover {
+      border-color: #62e6c1;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    .primary {
+      background: #62e6c1;
+      color: #092822;
+      font-weight: bold;
+    }
+    .row,
+    label {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 8px 0;
+    }
+    label {
+      justify-content: space-between;
+    }
+    select {
+      flex: 1;
+      min-width: 110px;
+    }
+    canvas {
+      width: 100%;
+      background: #080d16;
+      border-radius: 10px;
+    }
+    input[type="range"] {
+      accent-color: #62e6c1;
+      width: 42%;
+    }
+    code {
+      color: #abcfff;
+    }
+    #library span {
+      display: inline-block;
+      background: #22314a;
+      margin: 3px;
+      padding: 5px 9px;
+      border-radius: 8px;
+      overflow-wrap: anywhere;
+    }
+    #library button {
+      padding: 1px 6px;
+    }
+    #notice {
+      color: #ffca82;
+    }
+    #live {
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+      font-variant-numeric: tabular-nums;
+    }
+    textarea {
+      background: #202f47;
+      color: inherit;
+      padding: 9px;
+      border-radius: 8px;
+      border: 1px solid #40516c;
+      font: inherit;
+      max-width: 100%;
+    }
+    label input[type="checkbox"] {
+      width: auto;
+    }
+    label input[type="text"],
+    label input[type="number"],
+    label input:not([type]) {
+      flex: 1;
+      min-width: 110px;
+    }
+    #library .kind {
+      color: #ffca82;
+      font-size: 12px;
+    }
+    #events {
+      list-style: none;
+      margin: 8px 0 0;
+      padding: 0;
+      max-height: 220px;
+      overflow: auto;
+      font-variant-numeric: tabular-nums;
+    }
+    #events li {
+      padding: 3px 0;
+      border-bottom: 1px solid #29364e;
+      overflow-wrap: anywhere;
+    }
+    #events time {
+      color: #aec0d9;
+      margin-right: 8px;
+    }
+    #active span {
+      display: inline-block;
+      background: #1d4d43;
+      margin: 3px;
+      padding: 3px 9px;
+      border-radius: 8px;
+    }
+    @media (max-width: 840px) {
+      main {
+        display: block;
+      }
+    }
+  </style>
+  <style>.hub-nav a{padding:5px 12px;border-radius:999px;border:1px solid #40516c;background:#202f47;color:#eef4ff;text-decoration:none}.hub-nav a.on{background:#62e6c1;color:#08121c;border-color:#62e6c1}</style><nav class="hub-nav" aria-label="Voice hub" style="display:flex;gap:6px;margin:0 0 12px;font:600 14px system-ui"><a href="/" data-nav="eyes">👁 Eyes</a><a href="/hands" data-nav="hands" class="on" aria-current="page">✋ Hands</a><a href="/mouth" data-nav="mouth">👄 Mouth</a></nav>
+  <h1>Hand playground</h1>
+  <main>
+    <section>
+      <article>
+        <div class="row">
+          <select id="camera" aria-label="Camera">
+            <option value="">Default camera</option></select
+          ><button class="primary" id="start">Start camera</button
+          ><button id="stop" disabled>Stop</button>
+        </div>
+        <video hidden muted playsinline></video
+        ><canvas width="960" height="540"></canvas>
+        <strong id="status">Camera off</strong>
+        <small id="bodyStatus" role="status"></small>
+        <div id="live"></div>
+        <div id="active" aria-label="Active gestures"></div>
+        <small
+          >Mirrored preview · up to two hands. Only landmarks go to the local
+          server, not video.</small
+        >
+      </article>
+      <article>
+        <div class="row">
+          <h2>Event log</h2>
+          <label
+            ><input id="trails" type="checkbox" checked /> Show trails</label
+          ><button id="clearEvents" type="button">Clear</button>
+        </div>
+        <small>Gesture events reported by the local server, newest first.</small>
+        <ul id="events"></ul>
+      </article>
+      <article>
+        <h2>Recognition tuning</h2>
+        <label
+          >Finger extension
+          <input
+            id="extension"
+            type="range"
+            min=".70"
+            max=".99"
+            step=".01"
+            value=".89" /><output></output
+        ></label>
+        <label
+          >Pinch distance
+          <input
+            id="pinch"
+            type="range"
+            min=".1"
+            max=".7"
+            step=".01"
+            value=".32" /><output></output
+        ></label>
+        <label
+          >Pose tolerance
+          <input
+            id="tolerance"
+            type="range"
+            min=".03"
+            max=".4"
+            step=".01"
+            value=".13" /><output></output
+        ></label>
+        <small
+          >Raise extension to require straighter fingers. Raise either distance
+          threshold for looser matches. Saved in this browser.</small
+        >
+      </article>
+    </section>
+    <section>
+      <article>
+        <h2>Teach a gesture</h2>
+        <form id="demo">
+          <label>Name<input id="demoName" maxlength="48" required placeholder="My gesture" /></label>
+          <button class="primary" id="demoRecord">Record</button>
+        </form>
+        <p>Press Record, then do the movement with your hands and/or body. It starts and stops by itself when you pause. Record again with the same name to add examples. For a sequence, pause briefly at each step.</p>
+        <strong id="demoStatus" role="status"></strong>
+        <div id="notice" role="status"></div>
+      </article>
+      <details>
+        <summary style="cursor:pointer;margin-bottom:16px">Advanced · manual gesture rules and recordings</summary>
+      <article>
+        <h2>Teach a shape</h2>
+        <p>
+          Hold one pose, capture it, then give it a name. Or define a finger
+          rule without a camera.
+        </p>
+        <div class="row">
+          <button id="capture">Capture in 3 seconds</button
+          ><button id="rule">Use rule</button>
+        </div>
+        <div id="snapshot"></div>
+        <form id="save">
+          <label
+            >Finger rule<input
+              id="mask"
+              placeholder="01*00"
+              size="10"
+              maxlength="5"
+              required
+          /></label>
+          <small>Thumb → pinky: 1 extended, 0 folded, * either.</small>
+          <label
+            >Name<input
+              id="name"
+              maxlength="48"
+              required
+              placeholder="My pose" /></label
+          ><button class="primary">Save shape</button>
+        </form>
+      </article>
+      <article>
+        <h2>Gesture sequence</h2>
+        <p>Perform hand-local shapes one after another within a time limit.</p>
+        <form id="sequence">
+          <label
+            >Name<input id="seqName" maxlength="48" required placeholder="Open then fist"
+          /></label>
+          <label
+            >Steps<input
+              id="seqSteps"
+              list="shapeNames"
+              required
+              placeholder="Open palm, Fist, Point"
+          /></label>
+          <small>Separate at least two shape names with commas or →.</small>
+          <label
+            >Within (ms)<input
+              id="seqWithin"
+              type="number"
+              min="100"
+              max="30000"
+              step="50"
+              value="1500"
+              required
+          /></label>
+          <button class="primary">Save sequence</button>
+        </form>
+      </article>
+      <article>
+        <h2>Two-hand combo</h2>
+        <p>Two hands hold the named shapes at the same time, in any order.</p>
+        <form id="compound">
+          <label
+            >Name<input id="cmpName" maxlength="48" required placeholder="Clap pose"
+          /></label>
+          <label
+            >Hand shape A<input id="cmpA" list="shapeNames" required placeholder="Open palm"
+          /></label>
+          <label
+            >Hand shape B<input id="cmpB" list="shapeNames" required placeholder="Fist"
+          /></label>
+          <button class="primary">Save combo</button>
+        </form>
+        <datalist id="shapeNames"></datalist>
+      </article>
+      <article>
+        <h2>Record movement</h2>
+        <p>
+          Record one or two hands moving (6–40 frames). Save several examples
+          under the same name.
+        </p>
+        <form id="recording">
+          <label
+            >Name<input id="recName" maxlength="48" required placeholder="Swipe"
+          /></label>
+          <label
+            >Hands<select id="recHands">
+              <option value="1">1 hand</option>
+              <option value="2">2 hands</option>
+            </select></label
+          >
+          <div class="row">
+            <button id="recStart" type="button">Record in 3 seconds</button
+            ><button id="recStop" type="button" disabled>Stop</button
+            ><button class="primary" id="recSave" disabled>Save example</button>
+          </div>
+          <small id="recStatus">No recording</small>
+        </form>
+      </article>
+      </details>
+      <article>
+        <div class="row">
+          <h2>Shape library</h2>
+          <button id="refresh">Refresh</button>
+        </div>
+        <small
+          >Closest saved pose first, then newest custom rule, then
+          built-ins.</small
+        >
+        <div id="library"></div>
+      </article>
+    </section>
+  </main>
+  <script>
+    window.handToken = __TOKEN__;
+  </script>
+  <script type="module" src="/hands.js"></script>
+  <script type="module" src="/gesture-export.js"></script>
+</html>

@@ -1,0 +1,825 @@
+{
+  "schema": "knowhow-landmark-eval/v1",
+  "config": {
+    "testFraction": 0.3,
+    "maxFrames": 40,
+    "stepMs": 70
+  },
+  "counts": {
+    "clips": 96,
+    "train": 32,
+    "test": 64,
+    "trainedLabels": 4,
+    "trainFailures": 0,
+    "testNegatives": 48,
+    "testPositives": 16
+  },
+  "signers": {
+    "train": [
+      "S0",
+      "S1",
+      "S11",
+      "S3",
+      "S5",
+      "S6",
+      "S7",
+      "S8"
+    ],
+    "test": [
+      "S10",
+      "S2",
+      "S4",
+      "S9"
+    ],
+    "negatives": [
+      "S0",
+      "S1",
+      "S10",
+      "S11",
+      "S2",
+      "S3",
+      "S4",
+      "S5",
+      "S6",
+      "S7",
+      "S8",
+      "S9"
+    ]
+  },
+  "training": {
+    "trained": [
+      "ASL PEACE",
+      "ASL POINT",
+      "ASL FIST",
+      "FLAT"
+    ],
+    "demosPerLabel": {
+      "FLAT": 8,
+      "FIST": 8,
+      "POINT": 8,
+      "PEACE": 8
+    },
+    "demoTypes": {
+      "FLAT": [
+        "template",
+        "template",
+        "template",
+        "template",
+        "template",
+        "template",
+        "template",
+        "template"
+      ],
+      "FIST": [
+        "template",
+        "template",
+        "template",
+        "template",
+        "template",
+        "template",
+        "template",
+        "template"
+      ],
+      "POINT": [
+        "template",
+        "template",
+        "template",
+        "template",
+        "template",
+        "template",
+        "template",
+        "template"
+      ],
+      "PEACE": [
+        "body",
+        "body",
+        "body",
+        "body",
+        "body",
+        "body",
+        "body",
+        "body"
+      ]
+    },
+    "failures": []
+  },
+  "positives": {
+    "total": 16,
+    "correct": 14,
+    "strict": 14,
+    "confused": 0,
+    "missed": 2,
+    "ambiguous": 0,
+    "untrained": 0,
+    "perClass": {
+      "FLAT": {
+        "n": 4,
+        "correct": 4,
+        "confused": 0,
+        "missed": 0,
+        "recall": 1
+      },
+      "FIST": {
+        "n": 4,
+        "correct": 4,
+        "confused": 0,
+        "missed": 0,
+        "recall": 1
+      },
+      "POINT": {
+        "n": 4,
+        "correct": 4,
+        "confused": 0,
+        "missed": 0,
+        "recall": 1
+      },
+      "PEACE": {
+        "n": 4,
+        "correct": 2,
+        "confused": 0,
+        "missed": 2,
+        "recall": 0.5
+      }
+    },
+    "confusion": {
+      "FLAT": {
+        "FLAT": 4
+      },
+      "FIST": {
+        "FIST": 4
+      },
+      "POINT": {
+        "POINT": 4
+      },
+      "PEACE": {
+        "none": 2,
+        "PEACE": 2
+      }
+    },
+    "recall": 0.875,
+    "strictRecall": 0.875
+  },
+  "negatives": {
+    "total": 48,
+    "falsePositives": 24,
+    "fpRate": 0.5,
+    "fired": {
+      "FLAT": 24
+    },
+    "byClip": [
+      {
+        "id": "neg-relaxed-0",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-0",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-relaxed-1",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-1",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-relaxed-2",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-2",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-relaxed-3",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-3",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-relaxed-4",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-4",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-relaxed-5",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-5",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-relaxed-6",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-6",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-relaxed-7",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-7",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-relaxed-8",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-8",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-relaxed-9",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-9",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-relaxed-10",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-10",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-relaxed-11",
+        "fired": [
+          "FLAT"
+        ]
+      },
+      {
+        "id": "neg-flail-11",
+        "fired": [
+          "FLAT"
+        ]
+      }
+    ]
+  },
+  "unseenLabelTests": {
+    "total": 0,
+    "fired": 0
+  },
+  "clips": [
+    {
+      "id": "syn-FLAT-2-0",
+      "label": "FLAT",
+      "negative": false,
+      "signer": "S2",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "syn-FIST-2-0",
+      "label": "FIST",
+      "negative": false,
+      "signer": "S2",
+      "fired": [
+        "FIST"
+      ]
+    },
+    {
+      "id": "syn-POINT-2-0",
+      "label": "POINT",
+      "negative": false,
+      "signer": "S2",
+      "fired": [
+        "POINT"
+      ]
+    },
+    {
+      "id": "syn-PEACE-2-0",
+      "label": "PEACE",
+      "negative": false,
+      "signer": "S2",
+      "fired": []
+    },
+    {
+      "id": "syn-FLAT-4-0",
+      "label": "FLAT",
+      "negative": false,
+      "signer": "S4",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "syn-FIST-4-0",
+      "label": "FIST",
+      "negative": false,
+      "signer": "S4",
+      "fired": [
+        "FIST"
+      ]
+    },
+    {
+      "id": "syn-POINT-4-0",
+      "label": "POINT",
+      "negative": false,
+      "signer": "S4",
+      "fired": [
+        "POINT"
+      ]
+    },
+    {
+      "id": "syn-PEACE-4-0",
+      "label": "PEACE",
+      "negative": false,
+      "signer": "S4",
+      "fired": [
+        "PEACE"
+      ]
+    },
+    {
+      "id": "syn-FLAT-9-0",
+      "label": "FLAT",
+      "negative": false,
+      "signer": "S9",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "syn-FIST-9-0",
+      "label": "FIST",
+      "negative": false,
+      "signer": "S9",
+      "fired": [
+        "FIST"
+      ]
+    },
+    {
+      "id": "syn-POINT-9-0",
+      "label": "POINT",
+      "negative": false,
+      "signer": "S9",
+      "fired": [
+        "POINT"
+      ]
+    },
+    {
+      "id": "syn-PEACE-9-0",
+      "label": "PEACE",
+      "negative": false,
+      "signer": "S9",
+      "fired": [
+        "PEACE"
+      ]
+    },
+    {
+      "id": "syn-FLAT-10-0",
+      "label": "FLAT",
+      "negative": false,
+      "signer": "S10",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "syn-FIST-10-0",
+      "label": "FIST",
+      "negative": false,
+      "signer": "S10",
+      "fired": [
+        "FIST"
+      ]
+    },
+    {
+      "id": "syn-POINT-10-0",
+      "label": "POINT",
+      "negative": false,
+      "signer": "S10",
+      "fired": [
+        "POINT"
+      ]
+    },
+    {
+      "id": "syn-PEACE-10-0",
+      "label": "PEACE",
+      "negative": false,
+      "signer": "S10",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-0",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S0",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-0",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S0",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-0",
+      "negative": true,
+      "signer": "S0",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-0",
+      "negative": true,
+      "signer": "S0",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-1",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S1",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-1",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S1",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-1",
+      "negative": true,
+      "signer": "S1",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-1",
+      "negative": true,
+      "signer": "S1",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-2",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S2",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-2",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S2",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-2",
+      "negative": true,
+      "signer": "S2",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-2",
+      "negative": true,
+      "signer": "S2",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-3",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S3",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-3",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S3",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-3",
+      "negative": true,
+      "signer": "S3",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-3",
+      "negative": true,
+      "signer": "S3",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-4",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S4",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-4",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S4",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-4",
+      "negative": true,
+      "signer": "S4",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-4",
+      "negative": true,
+      "signer": "S4",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-5",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S5",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-5",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S5",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-5",
+      "negative": true,
+      "signer": "S5",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-5",
+      "negative": true,
+      "signer": "S5",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-6",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S6",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-6",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S6",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-6",
+      "negative": true,
+      "signer": "S6",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-6",
+      "negative": true,
+      "signer": "S6",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-7",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S7",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-7",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S7",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-7",
+      "negative": true,
+      "signer": "S7",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-7",
+      "negative": true,
+      "signer": "S7",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-8",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S8",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-8",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S8",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-8",
+      "negative": true,
+      "signer": "S8",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-8",
+      "negative": true,
+      "signer": "S8",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-9",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S9",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-9",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S9",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-9",
+      "negative": true,
+      "signer": "S9",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-9",
+      "negative": true,
+      "signer": "S9",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-10",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S10",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-10",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S10",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-10",
+      "negative": true,
+      "signer": "S10",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-10",
+      "negative": true,
+      "signer": "S10",
+      "fired": []
+    },
+    {
+      "id": "neg-relaxed-11",
+      "label": "OTHER_RELAXED",
+      "negative": true,
+      "signer": "S11",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-heldout-11",
+      "label": "OTHER_HELDOUT",
+      "negative": true,
+      "signer": "S11",
+      "fired": []
+    },
+    {
+      "id": "neg-flail-11",
+      "negative": true,
+      "signer": "S11",
+      "fired": [
+        "FLAT"
+      ]
+    },
+    {
+      "id": "neg-empty-11",
+      "negative": true,
+      "signer": "S11",
+      "fired": []
+    }
+  ],
+  "synthetic": true,
+  "data": "synthetic",
+  "note": "SYNTHETIC data: not evidence of real-world accuracy"
+}

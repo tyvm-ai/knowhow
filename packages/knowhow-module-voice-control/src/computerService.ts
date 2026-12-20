@@ -15,6 +15,15 @@ import type { ComputerUseAdapter } from "./hints/types";
 
 export type { ComputerUseAdapter } from "./hints/types";
 
+export function htmlGazeService(): {
+  mountLayer: import("@tyvm/knowhow-module-computer-use").HtmlOverlayService["mountLayer"];
+  evalJs(js: string): Promise<unknown>;
+  unmountLayer(id: string): Promise<unknown>;
+  getStateAsync?(): Promise<{ displays?: Array<{ x: number; y: number; width: number; height: number; isPrimary?: boolean }> }>;
+} {
+  return require("@tyvm/knowhow-module-computer-use").getHtmlOverlayService();
+}
+
 /**
  * Build a standalone ComputerService backed by the native Rust core driver
  * (not cached, not taken from the Tools context). Undefined when

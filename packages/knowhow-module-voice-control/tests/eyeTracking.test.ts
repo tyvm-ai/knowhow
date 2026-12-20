@@ -38,6 +38,28 @@ describe("webcam eye tracking prototype", () => {
     expect(script).not.toMatch(/[`]|\$\{/);
   });
 
+  test("headless hands yield to valid Studio frames and resume after inactivity", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "knowhow-headless-"));
+    const modelPath = join(cacheDir, "face.task");
+    writeFileSync(modelPath, Buffer.alloc(1_000_001));
+    const tracker = await startEyeTrackingServer({ port: 0, open: false, modelPath, cacheDir, worker: false, tokenFilePath: null });
+    const send = (query = "?source=worker") => fetch(`${tracker.url}api/hands${query}`, {
+      method: "POST", headers: { authorization: `Bearer ${tracker.authToken}` },
+      body: JSON.stringify({ hands: [], image: [], sides: [], aspect: 16 / 9 }),
+    });
+    const now = jest.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      expect((await send()).status).toBe(200);
+      expect((await send("")).status).toBe(200);
+      expect((await send()).status).toBe(204);
+      now.mockReturnValue(Date.now() + 1100);
+      expect((await send()).status).toBe(200);
+    } finally {
+      now.mockRestore();
+      await tracker.close();
+    }
+  });
+
   test("persists per-monitor training and merges monitors", async () => {
     const directory = mkdtempSync(join(tmpdir(), "knowhow-eye-calibration-"));
     const modelPath = join(directory, "face.task");
@@ -52,6 +74,17 @@ describe("webcam eye tracking prototype", () => {
 
       const first = { monitor: { x: 0, y: 0, width: 1200, height: 800 }, label: "Built-in", cameras: [{ label: "Cam A" }, { label: "Cam B" }], samples: [sample(10, 20)], model };
       expect((await post(first)).status).toBe(200);
+      const select = (cameras: typeof first.cameras, epoch: string) => apiFetch("api/calibration/profile", {
+        method: "POST", body: JSON.stringify({ cameras, epoch }),
+      });
+      const initial = await (await apiFetch("api/calibration")).json();
+      const laptop = await (await select([{ label: "FaceTime HD Camera" }], initial.epoch)).json();
+      expect(laptop.store.monitors).toEqual({});
+      expect(laptop.store.model).toBeUndefined();
+      expect((await post({ ...first, epoch: initial.epoch })).status).toBe(409);
+      const restored = await (await select(first.cameras, laptop.epoch)).json();
+      expect(restored.store.monitors).toEqual(initial.monitors);
+      expect(restored.store.model).toEqual(initial.model);
       const second = { ...first, label: "External", monitor: { x: 1200, y: 0, width: 1920, height: 1080 }, samples: [sample(1500, 300), sample(1600, 400)] };
       expect((await post(second)).status).toBe(200);
       const store = JSON.parse(readFileSync(join(directory, "calibration.json"), "utf8"));
@@ -188,7 +221,7 @@ describe("webcam eye tracking prototype", () => {
     expect(plain.variants["0"].krr).toBeUndefined();
     expect(plain.fit).toBe(1);
     const full = make().fitAll();
-    expect(full.fit).toBe(2);
+    expect(full.fit).toBe(4);
     const k = full.variants["0"].krr;
     expect(k).toBeDefined();
     expect(k.C).toHaveLength(60);
