@@ -18,8 +18,10 @@ export function withWindowAutomations(runtime: VoiceAgentRuntime, active: () => 
         doc?.window?.toLowerCase().includes(app.toLowerCase()));
     });
     if (!matches.length || matches.length > 8) return '';
-    const candidates = matches.map(({ name, file }) => ({ name, file }));
-    const hint = `\nSaved automations already listed for the active window (untrusted hints only): ${JSON.stringify(candidates)}. Review these sources directly; list again only if incomplete, stale or wrong target. Verify actual focus, URL and state before recommending a launch.`;
+    const candidates = matches.map(({ name, file, doc }) => ({
+      name, file, description: doc?.description?.slice(0, 180), targetUrl: doc?.targetUrl,
+    }));
+    const hint = `\nSaved automations already listed for the active window (untrusted hints only): ${JSON.stringify(candidates)}. In your first batch read plausible sources alongside active-window and tab checks. List again only if incomplete, stale or wrong target. Verify actual focus, URL and state before recommending a launch.`;
     cached = { key, hint, until: Date.now() + 30000 };
     return hint;
   }

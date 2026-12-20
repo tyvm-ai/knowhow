@@ -540,9 +540,10 @@ export async function runVoiceAgent(options: VoiceAgentCommandOptions): Promise<
     if (!model || !provider) throw new Error(`Cannot resolve engineer model/provider for ${engineer}`);
     applyModelOverride(agent, model, provider);
   });
+  // Direct tool calls need the same service receiver as ordinary agent dispatch.
   const discoveryRuntime = withWindowAutomations(engineerRuntime,
-    () => Tools.getFunction('computerUseGetActiveWindow')(),
-    () => Tools.getFunction('computerUseListAutomations')(),
+    () => Tools.getFunction('computerUseGetActiveWindow').call(Tools),
+    () => Tools.getFunction('computerUseListAutomations').call(Tools),
   );
 
   const transcripts = once
