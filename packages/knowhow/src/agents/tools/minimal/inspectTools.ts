@@ -1,6 +1,7 @@
 import { minimatch } from "minimatch";
 import { MinimalToolsService } from "../../../services/MinimalToolsService";
 import { ToolsService } from "../../../services/Tools";
+import { filterByActiveToolAllowlist } from "../../../services/toolAllowlist";
 
 /**
  * Returns the full tool definitions (schema) for all tools matching the given patterns.
@@ -11,7 +12,10 @@ export function inspectTools(
   patterns?: string[]
 ): object[] {
   const service = this as unknown as MinimalToolsService;
-  const allTools = service.getAllTools ? service.getAllTools() : service.getTools();
+  const allTools = filterByActiveToolAllowlist(
+    service.getAllTools ? service.getAllTools() : service.getTools(),
+    (t) => t.function.name
+  );
 
   if (!patterns || patterns.length === 0) {
     return allTools.map((t) => t.function);

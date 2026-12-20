@@ -714,7 +714,7 @@ export class GenericOpenAiClient implements GenericClient {
             tools,
             tool_choice: options.tool_choice ?? "auto",
           }),
-        } as any)
+        } as any, { signal: options.signal })
         .withResponse();
     } catch (error) {
       this.emitErrorMetadata(options, error);

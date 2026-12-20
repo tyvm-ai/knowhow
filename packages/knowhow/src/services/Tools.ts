@@ -28,6 +28,10 @@ import {
   assertValidPolicy,
   defaultResolveToolName,
 } from "./toolPolicy";
+import {
+  assertToolAllowedByActiveAllowlist,
+  getActiveToolAllowlists,
+} from "./toolAllowlist";
 
 /** A registered policy: a declarative ToolPolicy or a custom check. */
 export type ToolPolicyCheck = (
@@ -644,8 +648,14 @@ export class ToolsService {
    * (agentCall / executeScript). Throws ToolPolicyDeniedError when denied.
    */
   checkToolPolicy(toolName: string, args: any[] | { [k: string]: any }): void {
+    // Role allowlist (see toolAllowlist.ts): strict, no exemptions. The
+    // parallel wrapper is checked per sub-call below instead.
+    if (toolName !== "multi_tool_use.parallel") {
+      assertToolAllowedByActiveAllowlist(toolName);
+    }
     const active = getActiveToolPolicy();
-    if (this.policies.length === 0 && !active) return;
+    const allowlisted = !!getActiveToolAllowlists();
+    if (this.policies.length === 0 && !active && !allowlisted) return;
     if (POLICY_EXEMPT_TOOLS.includes(toolName)) return;
 
     if (toolName === "multi_tool_use.parallel") {

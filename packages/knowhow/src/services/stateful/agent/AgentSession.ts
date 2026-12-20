@@ -1,3 +1,4 @@
+import { agentTasks } from "../../AgentTaskService";
 import type { BaseAgent, ModelPreference } from "../../../agents/base/base";
 import type { Message } from "../../../clients/types";
 import { rollbackAgentInteractions } from "../../../agents/historyRollback";
@@ -197,7 +198,7 @@ export class AgentSession extends ResumableProcess<AgentState, AgentControl, Age
     if (limits?.maxTurns) agent.setMaxTurns(limits.maxTurns);
 
     agent.newTask(this.opts.taskId);
-    if (this.opts.parentTaskId) agent.setParentTaskId?.(this.opts.parentTaskId);
+    agent.setParentTaskId?.(this.opts.parentTaskId ?? null);
 
     if (history?.requestContext) {
       this.messages = history.requestContext;
@@ -433,6 +434,23 @@ export class AgentSession extends ResumableProcess<AgentState, AgentControl, Age
   async start(): Promise<string> {
     if (this.started) throw new Error(`AgentSession ${this.meta.id} already started`);
     this.started = true;
+    const id = this.meta.id;
+    const unregister = agentTasks.register(id, {
+      addPendingUserMessage: message => this.sendMessage(String(message.content)),
+      interrupt: message => this.interrupt(message),
+    }, { parentTaskId: this.opts.parentTaskId, agentName: this.agent.name });
+    const off = this.onStateUpdated(change => {
+      if (change.reason === "status:paused" || change.reason === "status:running") {
+        agentTasks.updateStatus(id, this.getLifecycle().status);
+      }
+      for (const event of change.events) {
+        if ((event.type === "tool_call" || event.type === "tool_result") &&
+            event.toolCall?.function?.name === "waitForInput" && this.getLifecycle().status === "running") {
+          agentTasks.updateStatus(id, event.type === "tool_call" ? "waiting" : "running",
+            { costUsd: this.agent.getTotalCostUsd?.() });
+        }
+      }
+    });
     try {
       this.setStatus("running", {
         executor: {
@@ -444,8 +462,14 @@ export class AgentSession extends ResumableProcess<AgentState, AgentControl, Age
       await this.checkpoint();
       const result = await this.agent.call(this.opts.prompt, this.messages);
       await this.finalize(result ?? "");
+      agentTasks.updateStatus(id, this.getLifecycle().status === "cancelled" ? "killed" : "completed", {
+        costUsd: this.agent.getTotalCostUsd?.(), finalAnswer: result ?? "",
+      });
       return result;
     } catch (e: any) {
+      agentTasks.updateStatus(id, e instanceof ProcessCancelledError ? "killed" : "failed", {
+        costUsd: this.agent.getTotalCostUsd?.(), error: e?.message ?? String(e),
+      });
       if (!isTerminalStatus(this.getLifecycle().status)) {
         if (e instanceof ProcessCancelledError) this.setStatus("cancelled");
         else {
@@ -456,6 +480,10 @@ export class AgentSession extends ResumableProcess<AgentState, AgentControl, Age
       }
       await this.flush();
       throw e;
+    } finally {
+      off();
+      unregister();
+      this.agent.stopObserving?.(undefined, "session ended");
     }
   }
 

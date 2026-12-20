@@ -134,6 +134,23 @@ export { VaultProvider, EnvProvider, FileProvider, MissingSecretError } from "./
 export type { CredentialProvider, SecretRef, ResolveOptions, PassphraseSource, GroupMeta } from "./services/secrets";
 export { ToolsService } from "./services/Tools";
 export { BaseAgent } from "./agents/base/base";
+export {
+  AGENT_CONTROL_TOOLS,
+  ToolAllowlistDeniedError,
+  isToolNameAllowed,
+  normalizeToolAllowlist,
+  runWithToolAllowlist,
+  runDetachedFromToolAllowlist,
+} from "./services/toolAllowlist";
+export { AgentTaskService, agentTasks, getAgentTaskService } from "./services/AgentTaskService";
+export type {
+  AgentTaskStatus,
+  AgentTaskLocation,
+  LiveAgent as AgentTaskLiveAgent,
+  RegisterOptions as AgentTaskRegisterOptions,
+  StatusPatch as AgentTaskStatusPatch,
+  StatusListener as AgentTaskStatusListener,
+} from "./services/AgentTaskService";
 export { BaseInteractiveAgentHandle, isInteractiveAgent } from "./services/InteractiveAgentRuntime";
 export { ExternalCliAgent, EXTERNAL_AGENT_EVENT_TYPES } from "./agents/external/ExternalCliAgent";
 export type { ExternalCliAgentBaseOptions } from "./agents/external/ExternalCliAgent";

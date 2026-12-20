@@ -72,6 +72,13 @@ export class AgentModule extends BaseChatModule {
   /** Delayed finalAnswer output, cancelled when the task's done event arrives. */
   private pendingFinalAnswers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  /** A task that just failed in interactive chat; the next "y" forks it onto another model. */
+  private pendingFailedTask: { taskId: string; error: string } | undefined;
+  /** The most recent task that failed in interactive chat (kept after it is answered). */
+  private lastFailedTaskId: string | undefined;
+  /** Set by SessionsModule: fork a failed task (asks which model to use). */
+  private forkFailedTaskHandler: ((taskId: string) => Promise<void>) | undefined;
+
   /** Stored wire params for rewireAgentRendering */
   private _wireAgentEvents: EventService | undefined;
   private _wireTaskId: string | undefined;
@@ -295,6 +302,32 @@ export class AgentModule extends BaseChatModule {
         /* listeners must not break detach */
       }
     }
+  }
+
+  /** Register the handler used to fork a failed task onto another model. */
+  public setForkFailedTaskHandler(
+    fn: (taskId: string) => Promise<void>
+  ): void {
+    this.forkFailedTaskHandler = fn;
+  }
+
+  /**
+   * The task "/fork" with no arguments should act on: the attached/active
+   * agent, else the task that most recently failed.
+   */
+  public getCurrentTaskId(): string | undefined {
+    const ctx = this.chatService?.getContext();
+    return (
+      ctx?.activeAgentTaskId ||
+      this.activeAgentTaskId ||
+      this.pendingFailedTask?.taskId ||
+      this.lastFailedTaskId
+    );
+  }
+
+  /** The task that last failed in interactive chat and hasn't been answered yet. */
+  public getPendingFailedTask() {
+    return this.pendingFailedTask;
   }
 
   /** The agent currently attached via attachedAgentChatLoop (if any). */
@@ -860,6 +893,20 @@ export class AgentModule extends BaseChatModule {
   }
 
   async handleInput(input: string, context: ChatContext): Promise<boolean> {
+    // Answer to "Continue it on another model?" after a task failure.
+    if (this.pendingFailedTask) {
+      const pending = this.pendingFailedTask;
+      this.pendingFailedTask = undefined;
+      const answer = input.trim().toLowerCase();
+      if (answer === "y" || answer === "yes") {
+        if (this.forkFailedTaskHandler) {
+          await this.forkFailedTaskHandler(pending.taskId);
+        }
+        return true;
+      }
+      if (answer === "n" || answer === "no") return true;
+      // anything else: treat as a normal message
+    }
     // Remote/watcher-backed agents (e.g. a worker mirror) are attached without
     // a selectedAgent, so forward input whenever something is attached.
     if (this.attachedAgent && !context.selectedAgent) {
@@ -903,12 +950,64 @@ export class AgentModule extends BaseChatModule {
     return this.sessions.get(taskId);
   }
 
+  /**
+   * An interactive task died (e.g. rate limit / provider outage). Leave the
+   * dead agent, and offer to continue the same history on another model.
+   * The answer is read by handleInput, so this never competes with the chat
+   * prompt for stdin.
+   */
+  private offerForkAfterFailure(taskId: string, error: any): void {
+    if (!this.chatService || !this.forkFailedTaskHandler) return;
+    const taskInfo = this.taskRegistry.get(taskId);
+    // Only react if the user is still looking at this task.
+    if (this.attachedAgent && taskInfo?.agent && this.attachedAgent !== (taskInfo.agent as any)) {
+      return;
+    }
+    if (this.attachedAgent) this.detachFromAgent();
+    const message = String(error?.message ?? error ?? "unknown error");
+    this.pendingFailedTask = { taskId, error: message };
+    this.lastFailedTaskId = taskId;
+    const model = taskInfo?.model ? ` (${taskInfo.provider ? taskInfo.provider + "/" : ""}${taskInfo.model})` : "";
+    console.log(
+      `\n⚠️  Task ${taskId}${model} failed.\n` +
+        `   Continue it on another model? Type "y" to fork it (you'll pick the model), ` +
+        `or anything else to skip. You can also run /fork at any time to continue this task on another model.`
+    );
+  }
+
   /** Run the session's agent loop without awaiting it (completion is observed via the done event). */
-  private startSession(session: AgentSession): void {
+  private startSession(
+    session: AgentSession,
+    options: { interactive?: boolean } = {}
+  ): void {
     session
       .start()
       .catch((error) => {
         console.error(`Agent task ${session.meta.id} failed:`, error?.message ?? error);
+        if (options.interactive) {
+          this.offerForkAfterFailure(session.meta.id, error);
+        }
+        // Mirror the failure into the chat session file so /resume and
+        // /sessions don't keep listing a dead run as "running".
+        try {
+          const taskId = session.meta.id;
+          const taskInfo = this.taskRegistry.get(taskId);
+          if (taskInfo && !["completed", "failed"].includes(taskInfo.status)) {
+            taskInfo.status = "failed";
+            taskInfo.endTime = Date.now();
+            const agent = taskInfo.agent as BaseAgent | undefined;
+            if (agent?.getTotalCostUsd) taskInfo.totalCost = agent.getTotalCostUsd();
+            // A run that dies early (e.g. a failed model health check) may have
+            // no threads yet; never wipe the persisted history in that case.
+            let threads = agent?.getThreads?.() || [];
+            if (!threads.length) {
+              threads = this.sessionManager.loadSession(taskId)?.threads || [];
+            }
+            this.updateSession(taskId, threads);
+          }
+        } catch (e: any) {
+          console.warn(`Could not mark session ${session.meta.id} as failed:`, e?.message ?? e);
+        }
       })
       // release the channels (watchers / pollers) once the run is over
       .finally(() => session.close().catch(() => undefined));
@@ -1119,6 +1218,7 @@ export class AgentModule extends BaseChatModule {
         chatSessionId: options.chatSessionId,
         agentName,
         agent,
+        parentTaskId: options.parentTaskId,
         initialInput: input,
         formattedPrompt,
         status: "running",
@@ -1712,7 +1812,7 @@ export class AgentModule extends BaseChatModule {
         const session = this.sessions.get(taskId);
         if (session) {
           // the session owns the run: prompt, resume/fork context, limits
-          this.startSession(session);
+          this.startSession(session, { interactive: true });
         } else {
           const taskInfo = this.taskRegistry.get(taskId);
           (agent as BaseAgent).call(

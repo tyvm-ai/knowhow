@@ -1,5 +1,6 @@
 import { EventEmitter } from "events"; // kept for reference; agentEvents now uses EventService
 import { createHash } from "crypto";
+import { isConnectionFailure, retryConnection } from "../../clients/connectionRetry";
 import {
   CompletionResponse,
   CompletionOptions,
@@ -29,8 +30,16 @@ import {
   normalizePlainFinalAnswer,
   findReusableAssistantContent,
   messageText,
+  isDirectUserQuestion,
+  isSilentWaitResponse,
 } from "./continuation";
 import { ToolsService } from "../../services/Tools";
+import {
+  isToolNameAllowed,
+  normalizeToolAllowlist,
+  runWithToolAllowlist,
+  ToolAllowlistDeniedError,
+} from "../../services/toolAllowlist";
 import {
   mcpToolName,
   replaceEscapedNewLines,
@@ -149,6 +158,8 @@ export abstract class BaseAgent implements IAgent {
 
   private status = "not_started";
   private lastHealthCheckTime: number = 0;
+  /** Most recent health-check failure, surfaced when all models are exhausted. */
+  private lastHealthCheckError: { model: string; provider: string; error: string } | null = null;
   protected provider = "openai";
   protected modelName: string = Models.openai.GPT_6_Luna;
   protected client: null | GenericClient = null;
@@ -232,6 +243,39 @@ export abstract class BaseAgent implements IAgent {
   // Message from users
   protected pendingUserMessages = [] as Message[];
 
+  private inputPending?: () => boolean;
+  private stayOpen = false;
+
+  /** Transport-owned readiness, independent of whether a text message exists yet. */
+  setInteractiveInput(inputPending?: () => boolean, stayOpen = false) {
+    this.inputPending = inputPending;
+    this.stayOpen = stayOpen;
+  }
+
+  private async awaitInputBoundary() {
+    while (this.status !== this.eventTypes.kill && this.inputPending?.() && !this.checkLimits()) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
+
+  /** A direct user question has arrived and nothing has answered or acted on it yet. */
+  private unansweredDirectQuestion = false;
+  private silentParkRetries = 0;
+  private static readonly MAX_SILENT_PARK_RETRIES = 2;
+
+  private noteUserMessages(messages: Message[]) {
+    if (!this.stayOpen) return;
+    if (messages.some((m) => isDirectUserQuestion(m))) {
+      this.unansweredDirectQuestion = true;
+      this.silentParkRetries = 0;
+    }
+  }
+
+  private shouldStayOpen() {
+    return this.stayOpen && this.status !== this.eventTypes.kill &&
+      this.getEnabledToolNames().includes("waitForInput");
+  }
+
   // Internal messages
   protected pendingMessages = [] as Message[];
   /** Abort controllers of in-flight tool calls; aborted by interrupt(). */
@@ -282,6 +326,27 @@ export abstract class BaseAgent implements IAgent {
   public clientService: AIClient;
 
   disabledTools = [];
+
+  /**
+   * Role-specific allowlist (names/globs). undefined = unrestricted, [] = none.
+   * Enforced for what is advertised (enabled tools + deferred catalog) and for
+   * dispatch (processToolMessages + ToolsService). See services/toolAllowlist.ts.
+   */
+  private toolAllowlist?: string[];
+
+  setToolAllowlist(patterns?: readonly string[] | null) {
+    this.toolAllowlist = normalizeToolAllowlist(patterns);
+    // Re-derive the advertised baseline for the new tool surface.
+    this.toolBaseline = undefined;
+  }
+
+  getToolAllowlist(): string[] | undefined {
+    return this.toolAllowlist ? [...this.toolAllowlist] : undefined;
+  }
+
+  isToolAllowed(toolName: string): boolean {
+    return isToolNameAllowed(this.toolAllowlist, toolName);
+  }
 
   constructor(context: AgentContext) {
     this.tools = context.Tools;
@@ -609,7 +674,18 @@ export abstract class BaseAgent implements IAgent {
   nextModel() {
     this.currentModelPreferenceIndex++;
     if (this.currentModelPreferenceIndex >= this.modelPreferences.length) {
-      throw new Error("We have exhausted all model preferences.");
+      const last = this.lastHealthCheckError;
+      const tried = this.modelPreferences
+        .map((p) => `${p.provider}/${p.model}`)
+        .join(", ");
+      const detail = last
+        ? ` Last health check failure (${last.provider}/${last.model}): ${last.error}`
+        : "";
+      throw new Error(
+        `We have exhausted all model preferences${
+          tried ? ` (tried: ${tried})` : ""
+        }.${detail}`
+      );
     }
     const nextModel = this.modelPreferences[this.currentModelPreferenceIndex];
     this.updatePreferences(nextModel);
@@ -734,8 +810,9 @@ export abstract class BaseAgent implements IAgent {
       .getTools()
       .filter(
         (t) =>
-          !this.disabledTools.includes(t.function.name) ||
-          this.tools.isToolPinned(t.function.name)
+          (!this.disabledTools.includes(t.function.name) ||
+            this.tools.isToolPinned(t.function.name)) &&
+          this.isToolAllowed(t.function.name)
       );
   }
 
@@ -761,8 +838,9 @@ export abstract class BaseAgent implements IAgent {
       .getCatalogTools()
       .filter(
         (t) =>
-          !this.disabledTools.includes(t.function.name) ||
-          this.tools.isToolPinned(t.function.name)
+          (!this.disabledTools.includes(t.function.name) ||
+            this.tools.isToolPinned(t.function.name)) &&
+          this.isToolAllowed(t.function.name)
       );
   }
 
@@ -1032,10 +1110,21 @@ export abstract class BaseAgent implements IAgent {
     if (updateLastPromptTokens && this.threadLongTtl === undefined) {
       this.threadLongTtl = !!defaultedParams.long_ttl_cache;
     }
-    const callPromise = this.getClient().createChatCompletion(defaultedParams);
+    const client = this.getClient();
+    const controller = new AbortController();
+    const signal = defaultedParams.signal
+      ? AbortSignal.any([controller.signal, defaultedParams.signal])
+      : controller.signal;
+    const callPromise = retryConnection(
+      () => client.createChatCompletion({ ...defaultedParams, signal }),
+      { ...defaultedParams, signal },
+      message => this.log(message, "warn")
+    );
     const response = interruptValue
       ? await this.makeInterruptible(callPromise, interruptValue)
       : await callPromise;
+    // Do not let an interrupted turn keep reconnecting in the background.
+    if (interruptValue && response === interruptValue) controller.abort();
 
     this.adjustTotalCostUsd(response?.usd_cost);
     this.adjustTokenUsage(
@@ -1117,6 +1206,15 @@ export abstract class BaseAgent implements IAgent {
   ): Promise<Message[]>;
 
   async processToolMessages(toolCall: ToolCall) {
+    // Waiting for human input must not buy a speculative cache refresh.
+    if (toolCall.function?.name === "waitForInput") {
+      this.clearCacheExpiryCheck();
+      this.log(
+        `[stayOpen] entering waitForInput (${
+          this.unansweredDirectQuestion ? "unanswered direct question" : "idle/speculative wait"
+        })`
+      );
+    }
     this.agentEvents.emit(this.eventTypes.toolCall, { toolCall });
 
     const interruptMsg =
@@ -1145,6 +1243,12 @@ export abstract class BaseAgent implements IAgent {
     const toolAbort = new AbortController();
     this._toolAborts.add(toolAbort);
 
+    // An indefinite park still respects the task's wall-clock budget.
+    const deadline = toolCall.function.name === "waitForInput" && this.maxRunTimeMs != null
+      ? setTimeout(() => toolAbort.abort(), Math.max(0, this.maxRunTimeMs - this.runTime()))
+      : undefined;
+    if (toolCall.function.name === "waitForInput" && this.checkLimits()) toolAbort.abort();
+
     let interrupted: Awaited<ReturnType<typeof this.tools.callTool>>;
     try {
       interrupted = await this.makeInterruptible(
@@ -1152,7 +1256,7 @@ export abstract class BaseAgent implements IAgent {
         // self-referential: they can read `_ctx.caller` (this agent) and
         // `_ctx.taskId` to, e.g., look up the current task, send pending
         // messages, or subscribe to the caller's events.
-        this.tools.callTool(toolCall, this.getEnabledToolNames(), {
+        this.callToolWithAllowlist(toolCall, {
           caller: this,
           taskId: this.currentTaskId,
           parentTaskId: this.parentTaskId ?? undefined,
@@ -1161,9 +1265,20 @@ export abstract class BaseAgent implements IAgent {
         interruptResult
       );
     } finally {
+      if (deadline) clearTimeout(deadline);
       this._toolAborts.delete(toolAbort);
     }
     const { functionResp, toolMessages } = interrupted;
+    if (toolCall.function?.name === "waitForInput") {
+      let wake = "";
+      try {
+        const r = JSON.parse(String(functionResp));
+        wake = `status=${r.status} reason=${r.reason} elapsedMs=${r.elapsedMs}`;
+      } catch {
+        wake = String(functionResp).slice(0, 120);
+      }
+      this.log(`[stayOpen] waitForInput woke: ${wake}`);
+    }
 
     this.agentEvents.emit(this.eventTypes.toolUsed, {
       toolCall,
@@ -1171,6 +1286,34 @@ export abstract class BaseAgent implements IAgent {
     });
 
     return toolMessages;
+  }
+
+  /**
+   * Dispatch a tool call under this agent's allowlist. Denied before the tool
+   * service is touched (also covers hidden/lazy tools called by name); the
+   * async context additionally lets ToolsService reject nested dispatch
+   * (callTool meta-tool, parallel sub-calls, MCP) made inside the call.
+   */
+  private callToolWithAllowlist(
+    toolCall: ToolCall,
+    callContext: Parameters<ToolsService["callTool"]>[2]
+  ): ReturnType<ToolsService["callTool"]> {
+    const name = toolCall.function?.name;
+    if (this.toolAllowlist && !this.isToolAllowed(name)) {
+      const message = new ToolAllowlistDeniedError(name).message;
+      return Promise.resolve({
+        functionResp: message,
+        toolCallId: toolCall.id,
+        functionName: name,
+        functionArgs: {},
+        toolMessages: [
+          { role: "tool", tool_call_id: toolCall.id, name: "error", content: message },
+        ],
+      } as Awaited<ReturnType<ToolsService["callTool"]>>);
+    }
+    return runWithToolAllowlist(this.toolAllowlist, () =>
+      this.tools.callTool(toolCall, this.getEnabledToolNames(), callContext)
+    );
   }
 
   logMessages(messages: Message[]) {
@@ -1242,6 +1385,12 @@ export abstract class BaseAgent implements IAgent {
         );
         return true;
       }
+      const message = e instanceof Error ? e.message : String(e);
+      this.lastHealthCheckError = {
+        model: this.getModel(),
+        provider: String(this.getProvider()),
+        error: message.length > 600 ? `${message.slice(0, 600)}…` : message,
+      };
       this.log(String(e), "error");
       return false;
     }
@@ -1488,7 +1637,15 @@ export abstract class BaseAgent implements IAgent {
         );
       }
 
+      if (!_messages && typeof userInput === "string") {
+        this.noteUserMessages([{ role: "user", content: userInput } as Message]);
+      }
+      if (this.inputPending) {
+        await this.awaitInputBoundary();
+        if (this.checkLimits()) return this.call(userInput, messages);
+      }
       if (this.pendingUserMessages.length) {
+        this.noteUserMessages(this.pendingUserMessages);
         messages.push(...this.pendingUserMessages);
         this.pendingUserMessages = [];
       }
@@ -1606,6 +1763,58 @@ export abstract class BaseAgent implements IAgent {
       this.log("agent response cost: " + response?.usd_cost);
       this.imageErrorRecoveries = 0;
 
+      // A completion generated against partial input is obsolete if the
+      // transport supplied more text. Don't speak it or run its tools.
+      if (this.inputPending && this.status !== this.eventTypes.kill) {
+        await this.awaitInputBoundary();
+        if (this.pendingUserMessages.length) return this.call(userInput, messages);
+      }
+
+      if (this.stayOpen && response === interruptResponse && this.status !== this.eventTypes.kill) {
+        return this.call(userInput, messages);
+      }
+      // Persistent sessions must not park silently on a direct question that
+      // has had neither an answer nor an action. Discard that response and ask
+      // again (bounded); idle/speculative waits with no open question pass.
+      if (this.shouldStayOpen() && response !== interruptResponse && this.unansweredDirectQuestion) {
+        if (!isSilentWaitResponse(response)) {
+          this.unansweredDirectQuestion = false;
+          this.silentParkRetries = 0;
+        } else if (this.silentParkRetries < BaseAgent.MAX_SILENT_PARK_RETRIES) {
+          this.silentParkRetries++;
+          const summary = response.choices
+            .flatMap((c) => (c.message.tool_calls ?? []).map((t) => t.function?.name))
+            .join(",") || "no tool calls";
+          this.log(
+            `[stayOpen] discarded silent response to unanswered direct question ` +
+              `(retry ${this.silentParkRetries}/${BaseAgent.MAX_SILENT_PARK_RETRIES}; ` +
+              `tools: ${summary}; no answer text or action)`,
+            "warn"
+          );
+          messages.push({
+            role: "user",
+            content:
+              "<Workflow>This is an automated runtime instruction, not a new user message. " +
+              "The user asked a direct question that you have not answered. Reply to it now " +
+              "in plain text (or take the requested action) before waiting for more input.</Workflow>",
+          } as Message);
+          this.updateCurrentThread(messages);
+          return this.call(userInput, messages);
+        } else {
+          this.log(
+            "[stayOpen] silent response to unanswered direct question persisted after " +
+              `${this.silentParkRetries} retries; reporting failure before waiting`,
+            "warn"
+          );
+          // Deliver a visible failure through the normal persistent turn path.
+          response.choices.splice(0, response.choices.length, {
+            ...response.choices[0],
+            message: { role: "assistant", content: "I couldn't get an answer to your last question. Please try again." },
+          });
+          this.unansweredDirectQuestion = false;
+          this.silentParkRetries = 0;
+        }
+      }
       if (response.choices.length === 1 && !isMissingTool &&
           this.requiredToolNames.includes("finalAnswer")) {
         const choice = response.choices[0];
@@ -1631,6 +1840,28 @@ export abstract class BaseAgent implements IAgent {
         );
 
         const lastMessage = messages[messages.length - 1];
+
+        // Long-lived transports end a turn, not the task. Preserve the tool
+        // call id and record a real wait/result pair in the same thread.
+        if (this.shouldStayOpen() && response !== interruptResponse) {
+          const calls = lastMessage.tool_calls ?? [];
+          for (const tc of calls) {
+            if (tc.function.name !== "finalAnswer" || allResponseToolCalls.length > 1) continue;
+            try {
+              const { answer } = JSON.parse(tc.function.arguments);
+              if (typeof answer !== "string") continue;
+              if (!lastMessage.content && !isFinalAnswerReuse(answer)) lastMessage.content = answer;
+              tc.function = { name: "waitForInput", arguments: "{}" };
+            } catch { /* Let tool validation report malformed arguments. */ }
+          }
+          if (!calls.length && messageText(lastMessage) && response.choices.length === 1) {
+            lastMessage.tool_calls = [{
+              id: `call_idle_${Date.now()}`,
+              type: "function",
+              function: { name: "waitForInput", arguments: "{}" },
+            }];
+          }
+        }
 
         this.logMessages([lastMessage]);
 
@@ -1702,6 +1933,16 @@ export abstract class BaseAgent implements IAgent {
               await this.unpaused();
             }
 
+            // Finish sibling actions first, including providers returning one
+            // choice per call. Let the next turn evaluate their results.
+            if (this.shouldStayOpen() && allResponseToolCalls.length > 1 &&
+                ["waitForInput", "finalAnswer"].includes(toolCall.function.name)) {
+              messages.push({
+                role: "tool", tool_call_id: toolCall.id, name: toolCall.function.name,
+                content: "Deferred: review the other tool results before ending this turn.",
+              } as Message);
+              continue;
+            }
             const resolvedToolCall = resolveFinalAnswerReuse(
               toolCall,
               resolvedReuse
@@ -1718,6 +1959,16 @@ export abstract class BaseAgent implements IAgent {
               continue;
             }
 
+            if (this.inputPending && resolvedToolCall.function.name === "finalAnswer") {
+              await this.awaitInputBoundary();
+              if (this.pendingUserMessages.length) {
+                messages.push({
+                  role: "tool", tool_call_id: toolCall.id, name: "finalAnswer",
+                  content: "Not finalized: additional user input arrived.",
+                } as Message);
+                continue;
+              }
+            }
             const toolMessages = await this.processToolMessages(resolvedToolCall);
             // Add the tool responses to the thread
             messages.push(...(toolMessages as Message[]));
@@ -1748,10 +1999,12 @@ export abstract class BaseAgent implements IAgent {
 
               // If user added pending messages after finalAnswer was called,
               // continue running to respond to that feedback instead of returning
+              if (this.inputPending) await this.awaitInputBoundary();
               if (this.pendingUserMessages.length > 0) {
                 this.log(
                   "finalAnswer called but pending user messages exist, continuing to respond to feedback"
                 );
+                this.noteUserMessages(this.pendingUserMessages);
                 messages.push(...this.pendingUserMessages);
                 this.pendingUserMessages = [];
                 this.updateCurrentThread(messages);
@@ -1792,8 +2045,14 @@ export abstract class BaseAgent implements IAgent {
 
       // Early exit: not required to call tool
       const firstMessage = response.choices[0].message;
+      if (this.stayOpen && this.status === this.eventTypes.kill) {
+        this.status = this.eventTypes.done;
+        this.agentEvents.emit(this.eventTypes.done, "");
+        return "";
+      }
       // Auto-detect termination words: if the model is just saying "Done", "Complete", etc.
       if (
+        !this.shouldStayOpen() &&
         response.choices.length === 1 &&
         firstMessage.content &&
         this.isTerminationResponse(firstMessage.content)
@@ -1807,6 +2066,7 @@ export abstract class BaseAgent implements IAgent {
       }
 
       if (
+        !this.shouldStayOpen() &&
         response.choices.length === 1 &&
         firstMessage.content &&
         this.easyFinalAnswer
@@ -1943,6 +2203,7 @@ export abstract class BaseAgent implements IAgent {
 
       const isRetriable =
         !isNonRetriable &&
+        !isConnectionFailure(e) &&
         (errorStr.match(/5\d\d/) ||
           errorStr.includes("Failed to get models") ||
           errorStr.includes("timeout") ||

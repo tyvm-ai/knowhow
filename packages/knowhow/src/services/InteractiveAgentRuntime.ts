@@ -4,6 +4,7 @@ import { IAgent } from "../agents/interface";
 import { EventService } from "./EventService";
 import type { BaseAgent } from "../agents/base/base";
 import { AgentSession } from "./stateful/agent/AgentSession";
+import { runDetachedFromToolAllowlist } from "./toolAllowlist";
 import type { AgentChannel } from "./stateful/agent/AgentSession";
 import type { AgentEvent, AgentState } from "./stateful/agent/types";
 import type { StateChange } from "./stateful/types";
@@ -43,6 +44,24 @@ export interface InteractiveAgentHandle {
 export interface StartInteractiveAgentOptions {
   initialInput: AgentInput;
   taskId?: string;
+  parentTaskId?: string;
+  /** True while a streaming transport is assembling the next message. */
+  inputPending?: () => boolean;
+  /** Park on waitForInput after replies rather than ending this task. */
+  stayOpen?: boolean;
+  /**
+   * Exact tool names / globs this session may advertise and dispatch
+   * (undefined = unrestricted, [] = none). No implicit exemptions: include
+   * finalAnswer/waitForInput (AGENT_CONTROL_TOOLS) if the role needs them.
+   */
+  toolAllowlist?: string[];
+  /**
+   * Fail closed: by default an interactive task inherits (is narrowed by) any
+   * allowlist active in the caller. Pass `false` ONLY for trusted independent
+   * roles (e.g. an engineer started from an operator tool) so the run is
+   * governed solely by its own `toolAllowlist`.
+   */
+  inheritToolAllowlist?: boolean;
   signal?: AbortSignal;
   /**
    * Memory only by default. Pass channels (e.g. `agentChannels({ taskId })`) to
@@ -72,10 +91,11 @@ export interface InteractiveAgent extends IAgent {
     [key: string]: string;
   };
   newTask(taskId?: string): void;
+  setInteractiveInput?(inputPending?: () => boolean, stayOpen?: boolean): void;
+  setToolAllowlist?(patterns: string[] | undefined): void;
   addPendingUserMessage(message: { role: "user"; content: any }): void;
   interrupt(message?: string): void;
   kill(): Promise<void>;
-  status?: string;
   unpause?(): void;
   getTotalCostUsd?(): number;
 }
@@ -171,12 +191,27 @@ export class BaseInteractiveAgentHandle implements InteractiveAgentHandle {
     options: StartInteractiveAgentOptions,
     private readonly onFinished?: () => void
   ) {
+    // An allowlist that cannot be enforced must never be silently dropped
+    // (checked before any side effects).
+    if (
+      options.toolAllowlist !== undefined &&
+      typeof agent.setToolAllowlist !== "function"
+    ) {
+      throw new Error(
+        "toolAllowlist was supplied but this agent cannot enforce it (no setToolAllowlist)"
+      );
+    }
     this.taskId = options.taskId || randomUUID();
     this.session = AgentSession.createSync({
       agent: agent as unknown as BaseAgent,
       taskId: this.taskId,
+      parentTaskId: options.parentTaskId,
       prompt: inputText(options.initialInput),
     });
+    agent.setInteractiveInput?.(options.inputPending, options.stayOpen);
+    if (options.toolAllowlist !== undefined) {
+      agent.setToolAllowlist!(options.toolAllowlist);
+    }
     this.unsubscribe.push(
       this.session.onStateUpdated((change) => this.onChange(change))
     );
@@ -191,7 +226,11 @@ export class BaseInteractiveAgentHandle implements InteractiveAgentHandle {
       if (signal.aborted) onAbort();
     }
 
-    this.done = this.run(options.channels);
+    // Default: inherit the caller's allowlist. Only an explicit `false` detaches.
+    this.done =
+      options.inheritToolAllowlist === false
+        ? runDetachedFromToolAllowlist(() => this.run(options.channels))
+        : this.run(options.channels);
   }
 
   events(signal?: AbortSignal): AsyncIterable<AgentRuntimeEvent> {
@@ -299,6 +338,7 @@ export class BaseInteractiveAgentHandle implements InteractiveAgentHandle {
       throw error;
     } finally {
       this.settled = true;
+      this.agent.setInteractiveInput?.();
       for (const off of this.unsubscribe.splice(0)) off();
       this.channel.close();
       this.abortCleanup?.();

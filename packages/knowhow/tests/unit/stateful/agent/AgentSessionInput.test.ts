@@ -55,8 +55,8 @@ describe("AgentSession input.txt (cursor protocol)", () => {
     const input = path.join(taskDir, "input.txt");
     appendInput(input, { text: "one" });
     await waitFor(() => agent.pendingUser.length === 1);
-    await waitFor(() => !fs.existsSync(input));
-    expect(fs.existsSync(input + ".consuming")).toBe(false);
+    // The rename precedes an asynchronous drain; wait for both rotation steps.
+    await waitFor(() => !fs.existsSync(input) && !fs.existsSync(input + ".consuming"));
     await waitFor(() => meta().inputCursor?.offset === 0);
     appendInput(input, { text: "two" }); // fresh file after rotation
     await waitFor(() => agent.pendingUser.length === 2);

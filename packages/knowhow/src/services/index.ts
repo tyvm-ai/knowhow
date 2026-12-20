@@ -37,6 +37,20 @@ export * from "./DockerService";
 export * from "./MediaProcessorService";
 export * from "./SessionManager";
 export * from "./TaskRegistry";
+export * from "./toolAllowlist";
+export {
+  AgentTaskService,
+  agentTasks,
+  getAgentTaskService,
+} from "./AgentTaskService";
+export type {
+  AgentTaskStatus,
+  AgentTaskLocation,
+  LiveAgent as AgentTaskLiveAgent,
+  RegisterOptions as AgentTaskRegisterOptions,
+  StatusPatch as AgentTaskStatusPatch,
+  StatusListener as AgentTaskStatusListener,
+} from "./AgentTaskService";
 export * from "./SyncedAgentWatcher";
 export * from "./watchers";
 export { Clients } from "../clients";

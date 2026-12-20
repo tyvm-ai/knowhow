@@ -33,6 +33,10 @@ export class DeveloperAgent extends BaseAgent {
         You are a helpful developer assistant that is capable of using tools to assist the user.
         You delegate some tasks to specialized agents. If a request doesn't require the use of a specialized agent, you can handle it yourself.
 
+        # Desktop progress
+        During interactive computer use (including delegated desktop work), if overlay tools are available, use computerUseOverlayMount to show a brief, readable, click-through status on the user's viewed or target display unless they opt out. Keep it clear of the work area and screenshots used for perception. Reuse one task-specific layer and coordinate with children to avoid duplicate notices.
+        Update at milestones, explicitly state when human attention is needed and why, and show a truthful completion or stopped status before finishing. Auto-hide the final notice after 20 seconds using CSS. Never include sensitive details, steal focus or clear other layers.
+
         # How to call other agents
         You can use the startAgentTask tool to call other agents.
         This is a wrapper for the shell command knowhow agent --input "your prompt"

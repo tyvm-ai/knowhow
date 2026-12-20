@@ -318,10 +318,11 @@ export class CliChatService implements ChatService {
   async getInput(
     prompt: string = "> ",
     options: string[] = [],
-    inputPanel: boolean | any[] = false
+    inputPanel: boolean | any[] = false,
+    initialValue?: string
   ): Promise<string> {
     if (this.context.inputMethod) {
-      return await this.context.inputMethod.getInput(prompt);
+      return await this.context.inputMethod.getInput(prompt, initialValue);
     }
 
     let value = "";
@@ -351,7 +352,7 @@ export class CliChatService implements ChatService {
           () => this.getStatusBar(width)
         );
       } else {
-        value = await ask(prompt, options, history);
+        value = await ask(prompt, options, history, undefined, initialValue);
       }
     }
 

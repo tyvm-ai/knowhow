@@ -25,9 +25,10 @@ export const ask = async (
   question: string,
   options: string[] = [],
   history: string[] = [],
-  footer?: string | (() => string)
+  footer?: string | (() => string),
+  initialValue?: string
 ): Promise<string> => {
-  return inputQueue.ask(question, options, history, footer);
+  return inputQueue.ask(question, options, history, footer, initialValue);
 };
 
 /**

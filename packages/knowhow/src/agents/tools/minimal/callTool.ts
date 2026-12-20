@@ -1,6 +1,7 @@
 import { MinimalToolsService } from "../../../services/MinimalToolsService";
 import { ToolsService } from "../../../services/Tools";
 import { minimatch } from "minimatch";
+import { filterByActiveToolAllowlist } from "../../../services/toolAllowlist";
 
 /**
  * Calls any tool by name with the given args.
@@ -14,7 +15,12 @@ export async function callTool(
   const service = this as unknown as MinimalToolsService;
   const { name, args: toolArgs } = args;
 
-  const allTools = service.getAllTools ? service.getAllTools() : service.getTools();
+  // Resolve only among tools the active session allowlist permits, so a
+  // forbidden name (or a glob/suffix match) can't be resolved to one.
+  const allTools = filterByActiveToolAllowlist(
+    service.getAllTools ? service.getAllTools() : service.getTools(),
+    (t) => t.function.name
+  );
 
   // Fuzzy match: exact, endsWith (same as ToolsService.getTool), then glob
   const matchedTool =

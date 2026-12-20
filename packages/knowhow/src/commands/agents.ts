@@ -980,16 +980,23 @@ async function runFromHistory(
   if (!Number.isInteger(rollback) || rollback < 0) {
     throw new Error("--rollback must be a non-negative integer");
   }
+  // On a fork, --model alone is handled by the interactive picker (it resolves
+  // partial names like "opus" and sets the matching provider).
+  const modelIsOverride = !!options.model && !(fork && !options.provider);
   const hasHeadlessOverrides = !!(
     options.input || options.messageId || options.syncFs || options.provider ||
-    options.model || options.agentName || options.reasoningEffort ||
+    modelIsOverride || options.agentName || options.reasoningEffort ||
     options.renderer || options.taskId
   );
   if (process.stdin.isTTY && !options.headless && !hasHeadlessOverrides) {
     const command = fork ? "/fork" : "/resume";
     const { setupServices } = await import("./services");
     await setupServices();
-    await startChat(`${command} ${sourceTaskId} --rollback ${rollback}`);
+    const modelArg =
+      fork && options.model ? ` --model ${JSON.stringify(options.model)}` : "";
+    await startChat(
+      `${command} ${sourceTaskId} --rollback ${rollback}${modelArg}`
+    );
     return;
   }
   const requestedReasoningEffortValue = options.reasoningEffort;
@@ -1042,6 +1049,30 @@ async function runFromHistory(
     options.messageId
   );
   await agentModule.initialize(chatService);
+
+  // Resolve a (possibly partial) --model to a concrete provider/model so a
+  // fork onto another vendor doesn't keep the saved provider.
+  let resolvedModel = options.model;
+  let resolvedProvider = options.provider;
+  if (options.model && !options.provider) {
+    const { services } = await import("../services");
+    const { flattenModels, resolveModelInput } = await import(
+      "../chat/modelPicker"
+    );
+    const res = resolveModelInput(
+      options.model,
+      flattenModels(services().Clients.listAllModels())
+    );
+    if (res.kind === "selected") {
+      resolvedModel = res.model;
+      resolvedProvider = res.provider;
+    } else if (res.kind === "ambiguous") {
+      throw new Error(
+        `--model "${options.model}" is ambiguous. Matches: ` +
+          res.matches.slice(0, 10).map((m) => `${m.provider}/${m.model}`).join(", ")
+      );
+    }
+  }
   const { taskCompleted } = await agentModule.resumeFromMessages({
     agentName: options.agentName || savedSettings.agentName || "Patcher",
     input: options.input || "Please continue from where you left off.",
@@ -1054,8 +1085,8 @@ async function runFromHistory(
     syncFs: options.syncFs,
     rollback,
     fork,
-    model: options.model || savedSettings.model,
-    provider: options.provider || savedSettings.provider,
+    model: resolvedModel || savedSettings.model,
+    provider: resolvedProvider || savedSettings.provider,
     reasoningEffort: requestedReasoningEffort || savedSettings.reasoningEffort,
     summarizeReasoning: savedSettings.summarizeReasoning,
     enabledTools: savedSettings.enabledTools,
@@ -1084,7 +1115,10 @@ function addHistoryRunOptions(
     )
     .option("--sync-fs", "Enable filesystem-based synchronization")
     .option("--provider <provider>", "Override the saved AI provider")
-    .option("--model <model>", "Override the saved model")
+    .option(
+      "--model <model>",
+      "Override the saved model (fork: partial names like \"opus\" are resolved; omit to be asked interactively)"
+    )
     .option("--agent-name <name>", "Override the saved agent")
     .option(
       "--reasoning-effort <effort>",
@@ -1215,40 +1249,6 @@ export function addAgentsCommand(
     );
 
   agents
-    .command("answer [taskId]")
-    .description(
-      "Print the final answer (finalAnswer result) of a completed agent task, formatted for reading. " +
-        "Reads metadata.result, falling back to the last assistant message. " +
-        "Accepts a full task ID, partial substring, or -i <number> for row index from 'agents list'."
-    )
-    .option(
-      "-i, --index <number>",
-      "Select task by row number from 'agents list'"
-    )
-    .option(
-      "--raw",
-      "Print only the raw answer text (no header/formatting)",
-      false
-    )
-    .action(
-      async (
-        taskId: string | undefined,
-        opts: { index?: string; raw: boolean }
-      ) => {
-        await cmdAnswer(taskId, opts);
-      }
-    );
-  addHistoryRunOptions(
-    agents
-      .command("resume [taskId]")
-      .description(
-        "Resume an existing agent task. Accepts a task ID, partial substring, or -i <number> for row index from 'agents list'."
-      ),
-    false
-  ).action(async (taskId: string | undefined, opts: HistoryRunOptions) => {
-    try {
-      const value = opts.index ?? taskId;
-  agents
     .command("sync [taskId]")
     .description(
       "Backfill finished local agent tasks to the knowhow backend (web UI). " +
@@ -1282,6 +1282,40 @@ export function addAgentsCommand(
       }
     });
 
+  agents
+    .command("answer [taskId]")
+    .description(
+      "Print the final answer (finalAnswer result) of a completed agent task, formatted for reading. " +
+        "Reads metadata.result, falling back to the last assistant message. " +
+        "Accepts a full task ID, partial substring, or -i <number> for row index from 'agents list'."
+    )
+    .option(
+      "-i, --index <number>",
+      "Select task by row number from 'agents list'"
+    )
+    .option(
+      "--raw",
+      "Print only the raw answer text (no header/formatting)",
+      false
+    )
+    .action(
+      async (
+        taskId: string | undefined,
+        opts: { index?: string; raw: boolean }
+      ) => {
+        await cmdAnswer(taskId, opts);
+      }
+    );
+  addHistoryRunOptions(
+    agents
+      .command("resume [taskId]")
+      .description(
+        "Resume an existing agent task. Accepts a task ID, partial substring, or -i <number> for row index from 'agents list'."
+      ),
+    false
+  ).action(async (taskId: string | undefined, opts: HistoryRunOptions) => {
+    try {
+      const value = opts.index ?? taskId;
       if (!value) {
         throw new Error("Provide a task ID or use -i <number> to select by index.");
       }

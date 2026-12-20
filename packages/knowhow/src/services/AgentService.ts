@@ -1,3 +1,5 @@
+import { randomUUID } from "crypto";
+import { AgentSession } from "./stateful/agent/AgentSession";
 import { getConfigSync } from "../config";
 import { IAgent } from "../agents/interface";
 import { EventService } from "./EventService";
@@ -291,7 +293,19 @@ export class AgentService {
     }
     // Run inside the (narrowed) policy context: every tool call the agent makes
     // in this async chain is checked by ToolsService.checkToolPolicy.
-    const answer = await runWithToolPolicy(toolPolicy, () => agent.call(query));
+    const answer = await runWithToolPolicy(toolPolicy, async () => {
+      // Only fresh, session-capable agents can safely own an independent inbox.
+      if (!this.hasAgentFactory(name) || !isInteractiveAgent(agent)) return agent.call(query);
+      const session = AgentSession.createSync({
+        taskId: randomUUID(), prompt: query,
+        agent: agent as unknown as import("../agents/base/base").BaseAgent,
+      });
+      try {
+        return await session.start();
+      } finally {
+        await session.close();
+      }
+    });
     const costUsd =
       typeof (agent as any).getTotalCostUsd === "function"
         ? (agent as any).getTotalCostUsd()

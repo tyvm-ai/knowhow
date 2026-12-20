@@ -9,12 +9,15 @@ import {
   disableTools,
 } from "../agents/tools/lazy";
 import { definitions } from "../agents/tools/lazy/definitions";
+import { filterByActiveToolAllowlist, getActiveToolAllowlists } from "./toolAllowlist";
 
 /** Enabled automatically together with startAgentTask (agent collaboration primitives). */
 export const AGENT_COORDINATION_TOOLS = [
   "sendAgentMessage",
   "waitForAgentCompleted",
   "waitForAgentMessage",
+  "waitForInput",
+  "observeAgent",
   "listAgents",
   "replyToParent",
 ];
@@ -123,6 +126,12 @@ export class LazyToolsService extends ToolsService {
 
   // Enable tools matching glob patterns
   enableTools(patterns: string[]) {
+    // Resolve globs to permitted concrete names before storing any preferences.
+    if (getActiveToolAllowlists()) {
+      patterns = filterByActiveToolAllowlist(this.allTools, t => t.function.name)
+        .map(t => t.function.name)
+        .filter(name => patterns.some(p => minimatch(name, p, { nocase: true })));
+    }
     for (const pattern of patterns) {
       if (!this.enabledPatterns.includes(pattern)) {
         this.enabledPatterns.push(pattern);
@@ -131,10 +140,12 @@ export class LazyToolsService extends ToolsService {
 
     // Agents that can spawn sub-agents must also be able to coordinate with them.
     if (
-      this.enabledPatterns.some((p) => minimatch("startAgentTask", p, { nocase: true })) &&
-      !this.enabledPatterns.includes(AGENT_COORDINATION_TOOLS[0])
+      !getActiveToolAllowlists() &&
+      this.enabledPatterns.some((p) => minimatch("startAgentTask", p, { nocase: true }))
     ) {
-      this.enabledPatterns.push(...AGENT_COORDINATION_TOOLS);
+      for (const tool of AGENT_COORDINATION_TOOLS) {
+        if (!this.enabledPatterns.includes(tool)) this.enabledPatterns.push(tool);
+      }
     }
 
     this.updateVisibleTools();
@@ -179,12 +190,15 @@ export class LazyToolsService extends ToolsService {
         )
         .map((t) => t.function.name);
 
-    const filterByPatterns = (names: string[]) =>
-      patterns && patterns.length > 0
-        ? names.filter((name) =>
+    // Don't reveal tools the active session allowlist forbids.
+    const filterByPatterns = (names: string[]) => {
+      const allowed = filterByActiveToolAllowlist(names, (n) => n);
+      return patterns && patterns.length > 0
+        ? allowed.filter((name) =>
             patterns.some((pattern) => minimatch(name, pattern, { nocase: true }))
           )
-        : names;
+        : allowed;
+    };
 
     return {
       enabled: filterByPatterns(enabledNames),

@@ -100,6 +100,7 @@ export class SessionManager {
         knowhowTaskId: taskInfo.knowhowTaskId,
         chatSessionId: taskInfo.chatSessionId,
         taskId,
+        parentTaskId: taskInfo.parentTaskId,
         agentName: taskInfo.agentName,
         initialInput: taskInfo.initialInput,
         status: taskInfo.status,
@@ -428,6 +429,54 @@ export class SessionManager {
     console.log("─".repeat(80));
   }
 
+  private parentCache = new Map<string, string | null>();
+
+  /**
+   * The parent task of a task (undefined when it has none), read from the
+   * agent's metadata.json. A task's parent never changes, so results are
+   * cached for the life of the process.
+   */
+  getParentTaskId(taskId: string): string | undefined {
+    if (this.parentCache.has(taskId)) {
+      return this.parentCache.get(taskId) ?? undefined;
+    }
+    const metadataPath = path.join(
+      ".knowhow",
+      "processes",
+      "agents",
+      taskId,
+      "metadata.json"
+    );
+    if (!fs.existsSync(metadataPath)) return undefined; // maybe not written yet
+    let parent: string | null = null;
+    try {
+      // metadata.json can be many MB (it holds the threads). parentTaskId is
+      // written before `threads`, so the head of the file is enough.
+      const fd = fs.openSync(metadataPath, "r");
+      let head = "";
+      try {
+        const buf = Buffer.alloc(256 * 1024);
+        const n = fs.readSync(fd, buf, 0, buf.length, 0);
+        head = buf.toString("utf8", 0, n);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const found = head.match(/"parentTaskId":\s*"([^"]+)"/);
+      if (found) {
+        parent = found[1];
+      } else if (!head.includes('"threads":')) {
+        // key order unknown (old file / huge prompt): parse the whole file
+        const meta = JSON.parse(fs.readFileSync(metadataPath, "utf-8"));
+        parent =
+          typeof meta.parentTaskId === "string" ? meta.parentTaskId : null;
+      }
+    } catch {
+      return undefined;
+    }
+    this.parentCache.set(taskId, parent);
+    return parent ?? undefined;
+  }
+
   /**
    * Discover agents running in other processes via the filesystem.
    * By default only returns agents that are NOT completed/killed.
@@ -435,11 +484,11 @@ export class SessionManager {
   public async discoverFsAgents(
     registeredIds: Set<string>,
     includeCompleted: boolean = false
-  ): Promise<Array<{ taskId: string; agentName: string; status: string; totalCostUsd?: number }>> {
+  ): Promise<Array<{ taskId: string; agentName: string; status: string; totalCostUsd?: number; model?: string; parentTaskId?: string }>> {
     const agentsDir = path.join(".knowhow", "processes", "agents");
     if (!fs.existsSync(agentsDir)) return [];
 
-    const results: Array<{ taskId: string; agentName: string; status: string; totalCostUsd?: number }> = [];
+    const results: Array<{ taskId: string; agentName: string; status: string; totalCostUsd?: number; model?: string; parentTaskId?: string }> = [];
 
     try {
       const entries = await fsPromises.readdir(agentsDir, { withFileTypes: true });
@@ -463,7 +512,13 @@ export class SessionManager {
             agentName: metadata.agentName || "unknown",
             status,
             totalCostUsd: metadata.totalCostUsd,
+            model: metadata.model,
+            parentTaskId:
+              typeof metadata.parentTaskId === "string"
+                ? metadata.parentTaskId
+                : undefined,
           });
+          this.parentCache.set(taskId, metadata.parentTaskId ?? null);
         } catch {
           // Skip dirs without metadata
         }

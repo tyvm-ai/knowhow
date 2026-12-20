@@ -35,6 +35,7 @@ export * from "./waitForAgentMessage";
 export * from "./listAgents";
 export * from "./searchChatHistory";
 export * from "./observe";
+export * from "./observeAgent";
 export * from "./ycmd";
 export * from "./mcp";
 export * from "./skills";

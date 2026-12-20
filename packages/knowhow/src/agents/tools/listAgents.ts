@@ -1,6 +1,6 @@
 import { Tool } from "../../clients/types";
 import { ToolCallContext } from "../../services/Tools";
-import { listAgentTasks } from "../../services/agentTaskIndex";
+import { agentTasks } from "../../services/AgentTaskService";
 
 export interface ListAgentsParams {
   /** Include finished/stale tasks older than an hour. Default false. */
@@ -16,46 +16,14 @@ export interface ListAgentsParams {
   _ctx?: ToolCallContext;
 }
 
-function callerTaskId(ctx?: ToolCallContext): string | undefined {
-  return ctx?.taskId ?? ctx?.caller?.currentTaskId;
-}
-
-function callerParentId(ctx?: ToolCallContext): string | undefined {
-  return ctx?.parentTaskId ?? ctx?.caller?.parentTaskId ?? ctx?.caller?.getParentTaskId?.();
-}
-
 /**
- * Discover running / recent agents on this machine: the data `knowhow agents list --json`
- * prints, for delegating agents. Use it to find your siblings (agents spawned by the same
- * parent) or your children, see what they last said and where their report is, then
- * sendAgentMessage / waitForAgentMessage / waitForAgentCompleted.
+ * Discover running / recent agents (persisted + live in-memory): the data
+ * `knowhow agents list --json` prints, for delegating agents. Use it to find
+ * siblings (same parent) or children, then sendAgentMessage /
+ * waitForAgentMessage / waitForAgentCompleted.
  */
 export async function listAgents(params: ListAgentsParams = {}) {
-  const { all = false, status, limit = 50, siblings = false, _ctx } = params;
-  const self = callerTaskId(_ctx);
-
-  let parentTaskId = params.parentTaskId;
-  if (parentTaskId === "self") parentTaskId = self;
-  if (siblings) {
-    parentTaskId = callerParentId(_ctx) ?? parentTaskId;
-  }
-
-  let rows = listAgentTasks({ all, status, parentTaskId });
-  if (siblings) {
-    rows = rows.filter((r) => r.taskId !== self);
-  }
-  rows.sort((a, b) =>
-    String(b.lastUpdate ?? "").localeCompare(String(a.lastUpdate ?? ""))
-  );
-  const total = rows.length;
-  rows = rows.slice(0, Math.max(1, limit));
-
-  return JSON.stringify({
-    you: self,
-    yourParent: callerParentId(_ctx),
-    total,
-    agents: rows.map((r) => ({ ...r, isYou: r.taskId === self })),
-  });
+  return agentTasks.list(params);
 }
 
 export const listAgentsDefinition: Tool = {

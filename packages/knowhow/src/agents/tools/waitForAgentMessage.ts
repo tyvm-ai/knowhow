@@ -31,17 +31,25 @@ function matches(texts: string[], fromTaskId?: string) {
   return texts.some((t) => t.includes(`[from:${fromTaskId}`));
 }
 
-/**
- * Block until the calling agent has an incoming message (optionally from a specific agent), a
- * timeout elapses, or the user interrupts. The message is only PEEKED at, never consumed: it is
- * delivered to you as a normal user message on your next turn (right after this tool returns).
- *
- * This is the "tell me when it's green" primitive for sibling agents: ask a peer via
- * sendAgentMessage, then waitForAgentMessage({ fromTaskId, timeoutMs }). If it times out, check
- * on the peer with listAgents / `knowhow agents status` and ask again or carry on.
- */
-export async function waitForAgentMessage(params: WaitForAgentMessageParams = {}) {
-  const { fromTaskId, timeoutMs = 10 * 60 * 1000, pollIntervalMs = 500, _ctx } = params;
+interface WaitCoreOptions {
+  /** Tool name used in error messages. */
+  name: string;
+  /** Default timeout when none is given; Infinity = wait until message/abort. */
+  defaultTimeoutMs: number;
+  defaultPollMs: number;
+  minPollMs: number;
+}
+
+async function waitForMessageCore(
+  params: WaitForAgentMessageParams,
+  opts: WaitCoreOptions
+) {
+  const { fromTaskId, _ctx } = params;
+  const timeoutMs =
+    typeof params.timeoutMs === "number" && params.timeoutMs > 0
+      ? params.timeoutMs
+      : opts.defaultTimeoutMs;
+  const pollIntervalMs = params.pollIntervalMs ?? opts.defaultPollMs;
   const caller = _ctx?.caller;
   const signal: AbortSignal | undefined = _ctx?.signal;
   const start = Date.now();
@@ -50,7 +58,7 @@ export async function waitForAgentMessage(params: WaitForAgentMessageParams = {}
     return JSON.stringify({
       status: "error",
       reason: "unsupported",
-      error: "waitForAgentMessage needs to run inside an agent loop (no caller context).",
+      error: `${opts.name} needs to run inside an agent loop (no caller context).`,
     });
   }
 
@@ -86,7 +94,11 @@ export async function waitForAgentMessage(params: WaitForAgentMessageParams = {}
       });
     }
     await new Promise<void>((resolve) => {
-      const t = setTimeout(done, Math.max(100, pollIntervalMs));
+      const remaining = timeoutMs - (Date.now() - start);
+      const t = setTimeout(
+        done,
+        Math.max(1, Math.min(Math.max(opts.minPollMs, pollIntervalMs), remaining))
+      );
       function done() {
         clearTimeout(t);
         signal?.removeEventListener("abort", done);
@@ -95,6 +107,50 @@ export async function waitForAgentMessage(params: WaitForAgentMessageParams = {}
       signal?.addEventListener("abort", done, { once: true });
     });
   }
+}
+
+/**
+ * Block until the calling agent has an incoming message (optionally from a specific agent), a
+ * timeout elapses, or the user interrupts. The message is only PEEKED at, never consumed: it is
+ * delivered to you as a normal user message on your next turn (right after this tool returns).
+ *
+ * This is the "tell me when it's green" primitive for sibling agents: ask a peer via
+ * sendAgentMessage, then waitForAgentMessage({ fromTaskId, timeoutMs }). If it times out, check
+ * on the peer with listAgents / `knowhow agents status` and ask again or carry on.
+ */
+export async function waitForAgentMessage(params: WaitForAgentMessageParams = {}) {
+  return waitForMessageCore(params, {
+    name: "waitForAgentMessage",
+    defaultTimeoutMs: 10 * 60 * 1000,
+    defaultPollMs: 500,
+    minPollMs: 100,
+  });
+}
+
+export interface WaitForInputParams {
+  /** Optional max wait in ms. Default: none — wait until input arrives or the user aborts. */
+  timeoutMs?: number;
+  /** Poll interval in ms. Default 100, minimum 25. */
+  pollIntervalMs?: number;
+  _ctx?: ToolCallContext;
+}
+
+/**
+ * Alias of waitForAgentMessage with no sender filter: block (no default timeout, abortable,
+ * ~100ms latency) until ANY input arrives for this agent. Like waitForAgentMessage the message
+ * is only peeked at and is delivered as your next user message.
+ */
+export async function waitForInput(params: WaitForInputParams = {}) {
+  const { timeoutMs, pollIntervalMs, _ctx } = params;
+  return waitForMessageCore(
+    { timeoutMs, pollIntervalMs, _ctx },
+    {
+      name: "waitForInput",
+      defaultTimeoutMs: Infinity,
+      defaultPollMs: 100,
+      minPollMs: 25,
+    }
+  );
 }
 
 export const waitForAgentMessageDefinition: Tool = {
@@ -125,6 +181,34 @@ export const waitForAgentMessageDefinition: Tool = {
         pollIntervalMs: {
           type: "number",
           description: "Poll interval in ms (default 500).",
+        },
+      },
+      required: [],
+    },
+  },
+};
+
+export const waitForInputDefinition: Tool = {
+  type: "function",
+  function: {
+    name: "waitForInput",
+    description:
+      "Alias for an UNFILTERED waitForAgentMessage: block until ANY input arrives (user message, " +
+      "child/peer message, /poke, observation) or the user interrupts. No default timeout, low " +
+      "latency (~100ms). The message is not consumed; it arrives as your next user message. Use it " +
+      "when you have nothing else to do and are waiting to be told what's next.",
+    parameters: {
+      type: "object",
+      positional: false,
+      usesContext: true,
+      properties: {
+        timeoutMs: {
+          type: "number",
+          description: "Optional max wait in ms. Default: wait indefinitely (abortable).",
+        },
+        pollIntervalMs: {
+          type: "number",
+          description: "Poll interval in ms (default 100, min 25).",
         },
       },
       required: [],

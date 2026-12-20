@@ -1,8 +1,9 @@
-import { exec } from "child_process";
+import { execFile, spawn } from "child_process";
+import { promisify } from "util";
 import * as fs from "fs";
 import * as path from "path";
 import { execAsync, ask } from "./utils";
-import { convertToText, convertAudioToText } from "./conversion";
+import { convertAudioToText } from "./conversion";
 
 interface MicrophoneConfig {
   defaultMic: string | null;
@@ -88,8 +89,6 @@ export async function ensureDefaultMic(): Promise<string> {
 
 // This isn't likely to work for everyone
 export async function recordAudio() {
-  const filePath = "/tmp/knowhow.wav";
-  const audioFile = fs.createWriteStream(filePath, { encoding: "binary" });
   const defaultMic = getDefaultMic();
   const hasSox = await execAsync("which sox").catch(() => false);
 
@@ -105,11 +104,17 @@ sudo apt-get install sox libsox-fmt-all
     process.exit(1);
   }
 
-  const currentDefaultMic = defaultMic || (await ensureDefaultMic());
+  const saved = defaultMic || (await ensureDefaultMic());
 
   const defaultCommand = `sox -t coreaudio "$1" -r 16000 -c 1 /tmp/knowhow.wav`;
   const micCommand = getMicCommand();
   const defaulted = micCommand || defaultCommand;
+  const useSox = defaulted === defaultCommand;
+  const currentDefaultMic = useSox ? await resolveRecordingInput(saved) : saved;
+  if (currentDefaultMic !== saved) {
+    console.warn(`Microphone ${saved} unavailable; using ${currentDefaultMic} for this recording.`);
+  }
+
   // SECURITY (CLI-3): the mic command is a user-configured shell command by design, but the device
   // name substituted into it comes from system_profiler/a prompt. "$1" is expected to be inside double
   // quotes, so refuse only what can break out of them (apostrophes like "Micah's AirPods" stay valid).
@@ -124,9 +129,47 @@ sudo apt-get install sox libsox-fmt-all
     setMicCommand(defaultCommand);
   }
 
-  const task = exec(recordCommand);
+  // Signal SoX directly so it can finalize the WAV header before transcription.
+  const task = useSox
+    ? spawn("sox", ["-t", "coreaudio", currentDefaultMic, "-r", "16000", "-c", "1", "/tmp/knowhow.wav"])
+    : spawn(recordCommand, { shell: true });
+  let stderr = "";
+  task.stdout.resume();
+  task.stderr.on("data", data => { stderr = (stderr + data).slice(-1024); });
+  // Capture early failures even while the prompt is waiting for Enter.
+  const finished = new Promise<string | undefined>(resolve => {
+    task.once("error", err => resolve(err.message));
+    task.once("close", (code, signal) => {
+      if (code === 0 || (task.killed && signal === "SIGINT")) resolve(undefined);
+      else resolve(stderr.trim() || `recorder exited with ${signal ?? code}`);
+    });
+  });
 
-  return { stop: () => task.kill() };
+  return { stop: async (cancel = false) => {
+    task.kill("SIGINT");
+    const error = await finished;
+    if (cancel) return;
+    if (error) throw new Error(`Recording failed (${currentDefaultMic}): ${error}`);
+    const stat = await fs.promises.stat("/tmp/knowhow.wav").catch(() => null);
+    if (!stat || stat.size <= 44) throw new Error(`No audio recorded from ${currentDefaultMic}`);
+  } };
+}
+
+async function resolveRecordingInput(saved: string): Promise<string> {
+  if (process.platform !== "darwin") return saved;
+  try {
+    const { stdout } = await promisify(execFile)("/usr/sbin/system_profiler",
+      ["SPAudioDataType", "-json"], { timeout: 3000 });
+    const groups: { _items?: {
+      _name: string; coreaudio_device_input?: number; coreaudio_default_audio_input_device?: string;
+    }[] }[] = JSON.parse(stdout).SPAudioDataType;
+    const inputs = groups.flatMap(group => group._items ?? []).filter(d => d.coreaudio_device_input > 0);
+    if (inputs.some(d => d._name === saved)) return saved;
+    return inputs.find(d => d.coreaudio_default_audio_input_device === "spaudio_yes")?._name ?? saved;
+  } catch {
+    // Discovery failure doesn't establish that the saved device is missing.
+    return saved;
+  }
 }
 
 export async function voiceToText() {
@@ -142,7 +185,7 @@ export async function voiceToText() {
   console.log("Recording audio...");
   
   const stopInput = await ask("Press Enter to Stop Recording (or type a command to cancel): ", []);
-  recording.stop();
+  await recording.stop(stopInput.trim() !== "");
   console.log("Stopped recording");
   
   // If user typed anything during recording, return it instead of transcribing

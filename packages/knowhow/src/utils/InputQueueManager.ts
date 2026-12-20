@@ -279,7 +279,8 @@ export class InputQueueManager {
     question: string,
     options: string[] = [],
     history: string[] = [],
-    footer?: string | (() => string)
+    footer?: string | (() => string),
+    initialValue?: string
   ) {
     return new Promise<string>((resolve) => {
       // A newly stacked question replaces the visible panel; don't leave the
@@ -295,6 +296,8 @@ export class InputQueueManager {
       // IMPORTANT: snapshot readline's current buffer before we redraw/switch prompts.
       // This prevents us from clobbering tab-completed text with a stale currentLine.
       this.syncFromReadline();
+      // Prefill the line (the user can edit or erase it)
+      if (initialValue) this.currentLine = initialValue;
 
       // Update prompt to top-of-stack
       this.render();

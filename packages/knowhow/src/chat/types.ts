@@ -52,7 +52,7 @@ export interface ChatCommand {
 export interface InputMethod {
   name: string;
   description: string;
-  getInput: (prompt?: string) => Promise<string>;
+  getInput: (prompt?: string, initialValue?: string) => Promise<string>;
 }
 
 export interface ChatService {
@@ -82,7 +82,9 @@ export interface ChatService {
   getInput(
     prompt?: string,
     options?: string[],
-    chatHistory?: any[]
+    chatHistory?: any[],
+    /** Text prefilled in the input line; the user can edit or erase it. */
+    initialValue?: string
   ): Promise<string>;
 }
 
@@ -122,6 +124,8 @@ export interface TaskInfo {
   endTime?: number;
   totalCost: number;
   sessionFile?: string;
+  /** taskId of the agent that spawned this task (child tasks only). */
+  parentTaskId?: string;
   // Model/provider/reasoning actually used for this run, so a resume can
   // restore the exact configuration instead of falling back to agent defaults.
   model?: string;
@@ -146,6 +150,8 @@ export interface ChatSession {
   threads: any[][];
   currentThread: number;
   lastUpdated: number;
+  /** taskId of the agent that spawned this task (child tasks only). */
+  parentTaskId?: string;
   // Persisted run configuration for exact resume restoration.
   model?: string;
   provider?: string;

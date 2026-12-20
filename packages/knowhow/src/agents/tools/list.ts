@@ -26,7 +26,11 @@ import {
   stopConnectionsDefinition,
 } from "./connectAgent";
 import { waitForAgentCompletedDefinition } from "./waitForAgentCompleted";
-import { waitForAgentMessageDefinition } from "./waitForAgentMessage";
+import {
+  waitForAgentMessageDefinition,
+  waitForInputDefinition,
+} from "./waitForAgentMessage";
+import { observeAgentDefinition } from "./observeAgent";
 import { listAgentsDefinition } from "./listAgents";
 import { searchChatHistoryDefinition } from "./searchChatHistory";
 import {
@@ -996,9 +1000,11 @@ export const includedTools = [
   stopConnectionsDefinition,
   waitForAgentCompletedDefinition,
   waitForAgentMessageDefinition,
+  waitForInputDefinition,
   listAgentsDefinition,
   searchChatHistoryDefinition,
   observeDefinition,
+  observeAgentDefinition,
   stopObservingDefinition,
   ...ycmd.definitions,
   ...language.definitions,

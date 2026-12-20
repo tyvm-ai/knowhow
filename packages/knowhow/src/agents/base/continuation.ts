@@ -222,3 +222,89 @@ export function buildFinalAnswerReuseHint(
         and your previous message (${text.length} chars) will be used verbatim:
         <PreviousMessage>${preview}</PreviousMessage>`;
 }
+
+const SYSTEM_ENVELOPE =
+  /^\s*(\[(from|observe):|<Workflow>|Background report\b)/i;
+const QUESTION_START =
+  /^\W*(who|what|what's|whats|when|where|why|how|which|whose|can|could|would|will|should|do|does|did|is|are|am|was|were|have|has|tell me|explain|describe|show me|please)\b/i;
+// Voice transcripts rarely carry "?", so also catch common spoken request forms.
+const SPOKEN_REQUEST =
+  /\b(can|could|would|will) you\b|\b(do|does|did|are|is) (you|there|it|that)\b|\btell me\b|\blet me know\b|\bshow me\b|\bi (want|need|wonder|wanna)\b|\bplease\b|\bany idea\b|\bwhat(?:'s| is| are)\b|\bwhere (is|are|do|should)\b|\bhow (do|does|many|much|long|come)\b/i;
+// Voice turns are "<team context>\nUser: <speech>[\n\n<hand context>]".
+const TEAM_CONTEXT = /^\s*Already dispatched locally\b/i;
+const VOICE_SPEECH = /(?:^|\n)User:[ \t]*/;
+
+/**
+ * Extract what the user actually said. Strips voice-session scaffolding (team
+ * context before the "User:" marker, hand context after the first blank line)
+ * that may contain "?" or question words of its own. Returns "" for
+ * non-user data such as "Background report (data only): …", peer/observer
+ * envelopes and runtime workflow messages.
+ */
+export function extractUserSpeech(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed || SYSTEM_ENVELOPE.test(trimmed)) return "";
+  const marker = VOICE_SPEECH.exec(trimmed);
+  if (!marker) {
+    // Team context with no "User:" marker carries no user speech at all.
+    if (TEAM_CONTEXT.test(trimmed) || /\nBackground report\b/i.test(trimmed)) return "";
+    return trimmed;
+  }
+  let speech = trimmed.slice(marker.index + marker[0].length);
+  const blank = speech.search(/\n\s*\n/);
+  if (blank >= 0) speech = speech.slice(0, blank);
+  speech = speech.trim();
+  return SYSTEM_ENVELOPE.test(speech) ? "" : speech;
+}
+
+/**
+ * True when a user turn is a direct question that expects a reply. Peer/observer
+ * envelopes, background reports and runtime workflow messages are never direct
+ * questions, so speculative/idle waits after them stay legitimate. Handles
+ * voice turns (team-context prefix, trailing "User: <speech>", no "?").
+ */
+export function isDirectUserQuestion(
+  message: Pick<Message, "role" | "content"> | undefined
+): boolean {
+  if (!message || message.role !== "user") return false;
+  const speech = extractUserSpeech(messageText(message));
+  if (!speech) return false;
+  // Spoken corrections about stalled work need acknowledgement too.
+  if (/\b(?:he|she|it|you|they|the (?:agent|engineer))(?:['’](?:s|re)| (?:is|are))? (?:not|isn['’]t|aren['’]t) (?:playing|working|doing|moving|responding)\b/i.test(speech)) return true;
+  return (
+    speech.includes("?") || QUESTION_START.test(speech) || SPOKEN_REQUEST.test(speech)
+  );
+}
+
+/**
+ * True when a model response neither answers nor acts: no real text and its
+ * only tool calls are waits or finalAnswer with an empty/"final_answer" answer.
+ * Parking on such a response would leave a direct question unanswered.
+ */
+export function isSilentWaitResponse(
+  response: { choices: { message: OutputMessage }[] }
+): boolean {
+  for (const choice of response.choices) {
+    const message = choice.message;
+    const text = messageText(message);
+    if (text && !isFinalAnswerReuse(text)) return false;
+    for (const call of message.tool_calls ?? []) {
+      const name = call.function?.name;
+      if (name === "waitForInput") continue;
+      if (isFinalAnswerTool(name)) {
+        let args: any = call.function?.arguments;
+        try {
+          if (typeof args === "string") args = JSON.parse(args);
+        } catch {
+          return false; // malformed: let tool validation report it
+        }
+        const answer = args?.answer;
+        if (typeof answer !== "string") return false;
+        if (answer.trim() && !isFinalAnswerReuse(answer)) return false;
+        continue;
+      }
+      return false; // a real action
+    }
+  }
+  return true;
+}
