@@ -13,6 +13,7 @@ const mockClient: any = {
 };
 
 jest.mock("../../../src/services/KnowhowClient", () => ({
+  isTaskRuntime: (id: unknown) => id === "knowhow" || id === "codex" || id === "claude-code",
   KnowhowSimpleClient: class {
     constructor() {
       return mockClient;

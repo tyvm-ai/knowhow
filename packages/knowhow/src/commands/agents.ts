@@ -18,6 +18,12 @@
  * and .knowhow/chats/sessions/<taskId>.json (written by SessionManager).
  */
 
+import {
+  RuntimeDispatchError,
+  isExternalRuntime,
+  resolvePinnedRuntime,
+  validateRuntimeArg,
+} from "../agents/external/runtimeDispatch";
 import { Command } from "commander";
 import * as fs from "fs";
 import * as path from "path";
@@ -964,6 +970,8 @@ interface HistoryRunOptions {
   provider?: string;
   model?: string;
   agentName?: string;
+  /** Only accepted if it equals the saved (pinned) runtime; never changes it. */
+  runtime?: string;
   reasoningEffort?: string;
   renderer?: string;
   index?: string;
@@ -980,12 +988,15 @@ async function runFromHistory(
   if (!Number.isInteger(rollback) || rollback < 0) {
     throw new Error("--rollback must be a non-negative integer");
   }
+  // Syntax-check a requested runtime up front (fail closed); it is compared
+  // with the saved pin once the task settings are loaded.
+  validateRuntimeArg(options.runtime);
   // On a fork, --model alone is handled by the interactive picker (it resolves
   // partial names like "opus" and sets the matching provider).
   const modelIsOverride = !!options.model && !(fork && !options.provider);
   const hasHeadlessOverrides = !!(
     options.input || options.messageId || options.syncFs || options.provider ||
-    modelIsOverride || options.agentName || options.reasoningEffort ||
+    modelIsOverride || options.agentName || options.runtime || options.reasoningEffort ||
     options.renderer || options.taskId
   );
   if (process.stdin.isTTY && !options.headless && !hasHeadlessOverrides) {
@@ -1050,11 +1061,32 @@ async function runFromHistory(
   );
   await agentModule.initialize(chatService);
 
+  // A saved explicit/external runtime is pinned: a resume or fork never moves a
+  // task to another runtime, and a conflicting --runtime is rejected.
+  const pinnedRuntime = resolvePinnedRuntime(savedSettings, options.runtime);
+  if (isExternalRuntime(pinnedRuntime)) {
+    if (options.provider) {
+      throw new RuntimeDispatchError(
+        "runtime_pinned",
+        `--provider cannot be changed on a task pinned to runtime "${pinnedRuntime}".`,
+        "Start a new linked task to use another provider."
+      );
+    }
+    if (options.agentName) {
+      throw new RuntimeDispatchError(
+        "runtime_pinned",
+        `--agent-name cannot be changed on a task pinned to runtime "${pinnedRuntime}".`,
+        "Start a new linked task to use another agent."
+      );
+    }
+  }
+
   // Resolve a (possibly partial) --model to a concrete provider/model so a
   // fork onto another vendor doesn't keep the saved provider.
   let resolvedModel = options.model;
   let resolvedProvider = options.provider;
-  if (options.model && !options.provider) {
+  // external runtimes use runtime-native model names; skip the Knowhow picker
+  if (options.model && !options.provider && !isExternalRuntime(pinnedRuntime)) {
     const { services } = await import("../services");
     const { flattenModels, resolveModelInput } = await import(
       "../chat/modelPicker"
@@ -1075,6 +1107,9 @@ async function runFromHistory(
   }
   const { taskCompleted } = await agentModule.resumeFromMessages({
     agentName: options.agentName || savedSettings.agentName || "Patcher",
+    ...(pinnedRuntime
+      ? { runtime: pinnedRuntime, requestedRuntime: pinnedRuntime }
+      : {}),
     input: options.input || "Please continue from where you left off.",
     threads,
     messageId: fork ? undefined : options.messageId,
@@ -1120,6 +1155,10 @@ function addHistoryRunOptions(
       "Override the saved model (fork: partial names like \"opus\" are resolved; omit to be asked interactively)"
     )
     .option("--agent-name <name>", "Override the saved agent")
+    .option(
+      "--runtime <runtime>",
+      "Must match the task's saved runtime (the runtime is pinned and cannot be changed on resume/fork)"
+    )
     .option(
       "--reasoning-effort <effort>",
       `Reasoning effort: ${REASONING_EFFORTS.join(", ")}`

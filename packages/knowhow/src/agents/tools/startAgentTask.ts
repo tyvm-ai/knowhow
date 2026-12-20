@@ -4,6 +4,12 @@ import * as fs from "fs";
 import * as path from "path";
 import { spawn } from "child_process";
 import { getKnowhowSpawn } from "../../utils/knowhowCommand";
+import {
+  RUNTIME_IDS,
+  isExternalRuntime,
+  validateRuntimeRequest,
+  type CliRuntime,
+} from "../external/runtimeDispatch";
 
 export interface StartAgentTaskParams {
   messageId?: string;
@@ -21,6 +27,15 @@ export interface StartAgentTaskParams {
   provider?: string;
   model?: string;
   agentName?: string;
+  /**
+   * Explicit runtime: knowhow | claude-code | codex. Omit for the default
+   * behaviour. External runtimes are the agent (no agentName/provider/
+   * maxSpendLimit); not allowed on resume/fork (the saved runtime is pinned).
+   * Fails closed when the runtime/module/worker is unavailable.
+   */
+  runtime?: CliRuntime;
+  /** Reserved: runtime accounts are not supported yet (rejected if set). */
+  runtimeAccountId?: string;
   maxTimeLimit?: number;
   maxSpendLimit?: number;
   /** When true, wait for the agent subprocess to exit before resolving (for generate pipelines). */
@@ -64,6 +79,8 @@ export interface StartAgentTaskResult {
   remoteTaskId?: string;
   sessionId?: string;
   finalAnswer?: string;
+  /** Echo of the validated runtime this start accepted (workers must acknowledge it). */
+  runtime?: CliRuntime;
 }
 
 const PROCESSES_DIR = path.join(process.cwd(), ".knowhow", "processes");
@@ -192,6 +209,18 @@ export async function startAgentTask(params: StartAgentTaskParams): Promise<Star
   assertSafeId("agentName", agentName, { max: 100 });
   assertSafeId("provider", provider, { max: 50 });
   assertSafeId("model", model, { slash: true, max: 150 });
+  // Syntax checks above are NOT authorization: the runtime must be exactly one
+  // of the known ids and consistent with the other options (fail closed, before
+  // any spawn / remote row is created).
+  const runtime = validateRuntimeRequest({
+    runtime: params.runtime,
+    runtimeAccountId: params.runtimeAccountId,
+    agentName,
+    provider,
+    model,
+    maxSpendLimit,
+    history: !!resume || !!forkTaskId,
+  });
   if (params.worker) {
     if (forkTaskId) {
       throw new Error("forkTaskId is not supported together with worker");
@@ -211,6 +240,7 @@ export async function startAgentTask(params: StartAgentTaskParams): Promise<Star
       agentName,
       provider,
       model,
+      ...(runtime ? { runtime } : {}),
       maxTimeLimit,
       maxSpendLimit,
       parentTaskId: remoteParent,
@@ -332,7 +362,12 @@ export async function startAgentTask(params: StartAgentTaskParams): Promise<Star
     args.push("--model", model);
   }
 
-  if (agentName) {
+  if (runtime) {
+    args.push("--runtime", runtime);
+  }
+
+  // An external runtime is the agent: never pass a (default) agent name with it.
+  if (agentName && !isExternalRuntime(runtime)) {
     args.push("--agent-name", agentName);
   }
 
@@ -404,6 +439,7 @@ export async function startAgentTask(params: StartAgentTaskParams): Promise<Star
         success: false, status: "failed", taskId, pid, syncFs: useSyncFs,
         syncReady: false, agentDir: useSyncFs ? agentTaskDir : undefined,
         logPath, parentTaskId, error: String(e),
+        ...(runtime ? { runtime } : {}),
       });
     });
 
@@ -415,6 +451,7 @@ export async function startAgentTask(params: StartAgentTaskParams): Promise<Star
         syncReady: useSyncFs && fs.existsSync(path.join(agentTaskDir, "metadata.json")),
         agentDir: useSyncFs ? agentTaskDir : undefined, logPath, parentTaskId,
         exitCode: code, ...(code === 0 ? {} : { error: `Agent exited with code ${code}` }),
+        ...(runtime ? { runtime } : {}),
       });
     });
 
@@ -431,6 +468,7 @@ export async function startAgentTask(params: StartAgentTaskParams): Promise<Star
             success: true, status: "started", taskId, pid, syncFs: useSyncFs,
             syncReady, agentDir: useSyncFs ? agentTaskDir : undefined,
             logPath, parentTaskId,
+            ...(runtime ? { runtime } : {}),
           });
           return;
         }
@@ -497,6 +535,15 @@ export const startAgentTaskDefinition: Tool = {
         agentName: {
           type: "string",
           description: "Which agent to use. Default: Patcher",
+        },
+        runtime: {
+          type: "string",
+          enum: [...RUNTIME_IDS],
+          description:
+            "Explicit CLI runtime for this task: 'knowhow' (built-in agent loop), 'claude-code' (Claude Code CLI) or 'codex' (needs the @tyvm/knowhow-module-acp module). " +
+            "An external runtime IS the agent: do not combine it with agentName, provider or maxSpendLimit (use maxTimeLimit). Not allowed with resume/forkTaskId " +
+            "(the saved task's runtime is reused). With `worker`, the worker must support runtime selection. Fails closed (never falls back to another agent) " +
+            "if the runtime is unavailable, not logged in, or unsupported. Omit for the default behaviour.",
         },
         maxTimeLimit: {
           type: "number",

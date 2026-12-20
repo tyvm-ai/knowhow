@@ -10,6 +10,13 @@ import { PlainRenderer } from "../chat/renderer/PlainRenderer";
 import { loadRenderer } from "../chat/renderer/loadRenderer";
 import { isReasoningEffort, REASONING_EFFORTS } from "../clients/types";
 import { getConfig } from "../config";
+import {
+  RUNTIME_IDS,
+  isExternalRuntime,
+  markPrelinkedTaskFailed,
+  validateRuntimeRequest,
+  type CliRuntime,
+} from "../agents/external/runtimeDispatch";
 
 async function setupRenderer(chatService: any, rendererSpecifier: string): Promise<void> {
   const resolved =
@@ -62,12 +69,17 @@ async function runOnRemoteWorker(options: any): Promise<void> {
   } catch (_) {}
   const maxTime = parseInt(options.maxTimeLimit, 10);
   const maxSpend = parseFloat(options.maxSpendLimit);
+  const runtime = options.runtime as CliRuntime | undefined;
   const r = await startRemoteAgentTask({
     worker: options.worker,
     prompt: input,
-    agentName: options.agentName ?? config.chat?.defaultAgent ?? "Patcher",
+    // An external runtime is the agent: never inject the default (Patcher).
+    agentName: isExternalRuntime(runtime)
+      ? undefined
+      : options.agentName ?? config.chat?.defaultAgent ?? "Patcher",
     provider: options.provider,
     model: options.model,
+    ...(runtime ? { runtime } : {}),
     maxTimeLimit: isNaN(maxTime) ? undefined : maxTime,
     maxSpendLimit: isNaN(maxSpend) ? undefined : maxSpend,
   });
@@ -129,6 +141,10 @@ export function addAgentCommand(program: Command, getChatService: () => any): vo
     )
     .option("--model <model>", "Specific model for the provider")
     .option("--agent-name <name>", "Which agent to use (default: Patcher)")
+    .option(
+      "--runtime <runtime>",
+      `Explicit runtime: ${RUNTIME_IDS.join(" | ")}. An external runtime is the agent (no --agent-name/--provider/--max-spend-limit); fails closed if unavailable`
+    )
     .option(
       "--reasoning-effort <effort>",
       `Reasoning effort: ${REASONING_EFFORTS.join(", ")}. Individual models support different subsets.`
@@ -192,8 +208,25 @@ export function addAgentCommand(program: Command, getChatService: () => any): vo
       "--wait",
       "With --worker: block until the remote task finishes, print the final answer, exit non-zero on failure (no interactive attach)"
     )
-    .action(async (options) => {
+    .action(async (options, cmd) => {
       try {
+        // Validate first (fail closed before any service/worker work). The
+        // commander default for --max-spend-limit is not an explicit request.
+        const spendExplicit =
+          cmd?.getOptionValueSource?.("maxSpendLimit") !== "default";
+        const runtime = validateRuntimeRequest({
+          runtime: options.runtime,
+          agentName: options.agentName,
+          provider: options.provider,
+          model: options.model,
+          maxSpendLimit: spendExplicit
+            ? parseFloat(options.maxSpendLimit)
+            : undefined,
+        });
+        if (runtime) options.runtime = runtime;
+        if (isExternalRuntime(runtime) && !spendExplicit) {
+          delete options.maxSpendLimit;
+        }
         if (options.worker) {
           await runOnRemoteWorker(options);
           return;
@@ -305,11 +338,17 @@ export function addAgentCommand(program: Command, getChatService: () => any): vo
 
         const { taskCompleted } = await agentModule.setupAgent({
           ...options,
-          agentName: options.agentName ?? config.chat?.defaultAgent ?? "Patcher",
+          // An external runtime is the agent: never inject the default (Patcher).
+          agentName: isExternalRuntime(runtime)
+            ? undefined
+            : options.agentName ?? config.chat?.defaultAgent ?? "Patcher",
+          ...(runtime ? { runtime, requestedRuntime: runtime } : {}),
           input,
           plugins: resolvedPlugins,
           maxTimeLimit: parseInt(options.maxTimeLimit, 10),
-          maxSpendLimit: parseFloat(options.maxSpendLimit),
+          maxSpendLimit: isExternalRuntime(runtime)
+            ? undefined
+            : parseFloat(options.maxSpendLimit),
           ...(options.reasoningEffort
             ? { reasoningEffort: options.reasoningEffort }
             : {}),
@@ -319,6 +358,16 @@ export function addAgentCommand(program: Command, getChatService: () => any): vo
         });
         await taskCompleted;
       } catch (error) {
+        // Early failures (validation, setup) of a pre-linked task: do not leave
+        // the backend row "running". Already-marked errors are skipped.
+        await markPrelinkedTaskFailed(
+          {
+            remoteTaskId: options.remoteTaskId,
+            taskId: options.taskId,
+            syncRemote: options.syncRemote,
+          },
+          error
+        );
         console.error("Error running agent:", error);
         process.exit(1);
       }

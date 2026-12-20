@@ -1,6 +1,7 @@
 /**
  * Agent Chat Module - Handles agent interactions
  */
+import { connectionFailureNotice } from "../../clients/connectionRetry";
 import { EventService } from "../../services/EventService";
 import { ConsoleRenderer, AgentRenderer } from "../renderer";
 import {
@@ -37,6 +38,18 @@ import { createAgent, agentConstructors, AgentName } from "../../agents";
 import { ToolCallEvent } from "../../agents/base/base";
 import { KnowhowSimpleClient } from "../../services/KnowhowClient";
 import { TraceAll } from "../../util/Trace";
+import {
+  assertEffectiveRuntime,
+  createRuntimeAgent,
+  markPrelinkedTaskFailed,
+  isExternalRuntime,
+  resolveRuntimeDescriptor,
+  resolvePinnedRuntime,
+  isCliRuntime,
+  runtimeLabel,
+  type CliRuntime,
+} from "../../agents/external/runtimeDispatch";
+import { resolveEffectiveRuntime } from "../../services/stateful/agent/taskMetadata";
 
 @TraceAll()
 export class AgentModule extends BaseChatModule {
@@ -72,7 +85,7 @@ export class AgentModule extends BaseChatModule {
   /** Delayed finalAnswer output, cancelled when the task's done event arrives. */
   private pendingFinalAnswers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  /** A task that just failed in interactive chat; the next "y" forks it onto another model. */
+  /** A task that just failed in interactive chat; the next answer continues ("c"), forks ("y") or skips it. */
   private pendingFailedTask: { taskId: string; error: string } | undefined;
   /** The most recent task that failed in interactive chat (kept after it is answered). */
   private lastFailedTaskId: string | undefined;
@@ -840,8 +853,17 @@ export class AgentModule extends BaseChatModule {
       const remoteTaskId = asRemoteTaskId(
         savedSettings.remoteTaskId || session.knowhowTaskId
       );
+      let pinnedRuntime: CliRuntime | undefined;
+      try {
+        pinnedRuntime = resolvePinnedRuntime(savedSettings);
+      } catch (e: any) {
+        console.error(`❌ ${e.message}${e.remediation ? ` ${e.remediation}` : ""}`);
+        return;
+      }
       const { agent, taskId } = await this.setupAgent({
-        agentName,
+        // an external runtime is the agent; the saved name is only a label
+        agentName: pinnedRuntime && isExternalRuntime(pinnedRuntime) ? undefined : agentName,
+        ...(pinnedRuntime ? { runtime: pinnedRuntime, requestedRuntime: pinnedRuntime } : {}),
         input: resumePrompt,
         // Resume attaches to the persisted remote task; it must not create a
         // new task from the original message placeholder.
@@ -893,18 +915,25 @@ export class AgentModule extends BaseChatModule {
   }
 
   async handleInput(input: string, context: ChatContext): Promise<boolean> {
-    // Answer to "Continue it on another model?" after a task failure.
+    // Answer to the "continue / fork / skip" prompt after a task failure.
     if (this.pendingFailedTask) {
       const pending = this.pendingFailedTask;
       this.pendingFailedTask = undefined;
-      const answer = input.trim().toLowerCase();
-      if (answer === "y" || answer === "yes") {
+      const choice = parseFailureChoice(input);
+      if (choice === "continue") {
+        // Same task, same model: resume the failed task in place.
+        await this.resumeFailedTask(pending);
+        return true;
+      }
+      if (choice === "fork") {
         if (this.forkFailedTaskHandler) {
           await this.forkFailedTaskHandler(pending.taskId);
+        } else {
+          console.log("Fork is not available; use /fork or /resume instead.");
         }
         return true;
       }
-      if (answer === "n" || answer === "no") return true;
+      if (choice === "skip") return true;
       // anything else: treat as a normal message
     }
     // Remote/watcher-backed agents (e.g. a worker mirror) are attached without
@@ -957,7 +986,7 @@ export class AgentModule extends BaseChatModule {
    * prompt for stdin.
    */
   private offerForkAfterFailure(taskId: string, error: any): void {
-    if (!this.chatService || !this.forkFailedTaskHandler) return;
+    if (!this.chatService) return;
     const taskInfo = this.taskRegistry.get(taskId);
     // Only react if the user is still looking at this task.
     if (this.attachedAgent && taskInfo?.agent && this.attachedAgent !== (taskInfo.agent as any)) {
@@ -968,10 +997,32 @@ export class AgentModule extends BaseChatModule {
     this.pendingFailedTask = { taskId, error: message };
     this.lastFailedTaskId = taskId;
     const model = taskInfo?.model ? ` (${taskInfo.provider ? taskInfo.provider + "/" : ""}${taskInfo.model})` : "";
+    const notice = connectionFailureNotice(error);
     console.log(
       `\n⚠️  Task ${taskId}${model} failed.\n` +
-        `   Continue it on another model? Type "y" to fork it (you'll pick the model), ` +
-        `or anything else to skip. You can also run /fork at any time to continue this task on another model.`
+        (notice ? `   ${notice}\n` : "") +
+        `   What next?\n` +
+        `     c  continue the same task on the same model (resume in place)\n` +
+        (this.forkFailedTaskHandler
+          ? `     y  fork it onto another model (you'll pick the model)\n`
+          : "") +
+        `     n  skip (anything else is sent as a normal message)\n` +
+        `   You can also run /resume or /fork at any time.`
+    );
+  }
+
+  /**
+   * Resume a failed task in place: same task id, same saved model/provider and
+   * history (no rollback). The resume reason is static; the raw error text is
+   * deliberately not injected into the prompt (may hold private/untrusted data).
+   */
+  private async resumeFailedTask(pending: {
+    taskId: string;
+    error: string;
+  }): Promise<void> {
+    await this.resumeSession(
+      pending.taskId,
+      "The previous attempt stopped because of an error. Retry and continue the task."
     );
   }
 
@@ -1013,11 +1064,39 @@ export class AgentModule extends BaseChatModule {
       .finally(() => session.close().catch(() => undefined));
   }
 
+  /** Built-in agent, else a fresh instance of a knowhow.json agent. */
+  private createNamedAgent(name: string, agentContext: any): BaseAgent {
+    if (agentConstructors[name as AgentName]) {
+      return createAgent(name as AgentName, agentContext) as BaseAgent;
+    }
+    // Config agents (knowhow.json agents[]) and external runtimes: build a
+    // fresh instance from the config so concurrent tasks don't share one.
+    try {
+      return this.agentService.createAgentInstance(
+        name,
+        agentContext
+      ) as unknown as BaseAgent;
+    } catch {
+      throw new Error(
+        `Agent "${name}" not found. Available agents: ${Object.keys(agentConstructors).join(", ")} (plus any agents defined in knowhow.json)`
+      );
+    }
+  }
+
   /**
    * Setup and run an agent directly with CLI options (for CLI usage)
    */
   public async setupAgent(options: {
-    agentName: string;
+    /** Omit with an explicit external `runtime` (the runtime is the agent). */
+    agentName?: string;
+    /**
+     * Explicit runtime selection (knowhow | claude-code | codex). Resolved after
+     * modules load, via a trusted adapter descriptor; fails closed (never falls
+     * back to another agent). On resume/fork this is the PINNED saved runtime.
+     */
+    runtime?: CliRuntime;
+    /** What the user/parent asked for (recorded separately from the effective runtime). */
+    requestedRuntime?: CliRuntime;
     input: string;
     remoteTaskId?: string;
     remoteMessageId?: string;
@@ -1049,28 +1128,66 @@ export class AgentModule extends BaseChatModule {
       rollbackInteractions?: number;
     };
   }) {
-    const { input, chatHistory = [], agentName } = options;
+    const { input, chatHistory = [] } = options;
     const agentContext = this.agentService.getAgentContext();
 
-    // Resolve agent: built-in agents first, then fall back to ConfigAgents from knowhow.json
+    // Resolve agent: an explicit runtime first (trusted descriptor, after modules
+    // loaded), then built-in agents, then ConfigAgents from knowhow.json.
     let agent: BaseAgent;
-    if (agentConstructors[options.agentName as AgentName]) {
-      agent = createAgent(options.agentName as AgentName, agentContext) as BaseAgent;
-    } else {
-      // Config agents (knowhow.json agents[]) and external runtimes: build a
-      // fresh instance from the config so concurrent tasks don't share one.
-      try {
-        const configAgent = this.agentService.createAgentInstance(
-          options.agentName,
-          agentContext
+    let agentName: string;
+    let effectiveRuntime: CliRuntime | undefined;
+    try {
+      if (options.runtime !== undefined) {
+        const isHistory = !!options.history;
+        // On resume/fork the provider/model/limits come from the saved task.
+        const descriptor = resolveRuntimeDescriptor({
+          runtime: options.runtime,
+          agentName: isHistory ? undefined : options.agentName,
+          provider: isHistory ? undefined : options.provider,
+          model: options.model,
+          maxSpendLimit: isHistory ? undefined : options.maxSpendLimit,
+        });
+        if (descriptor.kind === "external") {
+          agent = createRuntimeAgent(descriptor) as BaseAgent;
+          agentName = descriptor.agentName!;
+        } else {
+          agentName = options.agentName || "Patcher";
+          agent = this.createNamedAgent(agentName, agentContext);
+        }
+        // The instance decides what actually runs; never trust the request.
+        effectiveRuntime = resolveEffectiveRuntime(agent);
+        try {
+          assertEffectiveRuntime(descriptor.runtime, effectiveRuntime);
+        } catch (e) {
+          (agent as any)?.kill?.();
+          throw e;
+        }
+        console.log(
+          `🧭 Runtime: ${runtimeLabel(descriptor.runtime)} (${descriptor.runtime})` +
+            `${descriptor.kind === "external" ? "" : ` agent ${agentName}`}` +
+            `${options.model ? ` model ${options.model}` : ""}`
         );
-        agent = configAgent as unknown as BaseAgent;
-      } catch {
-        throw new Error(
-          `Agent "${options.agentName}" not found. Available agents: ${Object.keys(agentConstructors).join(", ")} (plus any agents defined in knowhow.json)`
-        );
+      } else {
+        if (!options.agentName) {
+          throw new Error("agentName is required when no runtime is selected");
+        }
+        agentName = options.agentName;
+        agent = this.createNamedAgent(agentName, agentContext);
       }
+    } catch (e) {
+      // A pre-linked remote task (worker launch) must not stay "running" when
+      // resolution fails (missing module, conflict, mismatch...).
+      await markPrelinkedTaskFailed(
+        {
+          remoteTaskId: options.remoteTaskId,
+          taskId: options.taskId,
+          syncRemote: options.syncRemote,
+        },
+        e
+      );
+      throw e;
     }
+    options = { ...options, agentName };
 
     const effectiveReasoningEffort =
       options.reasoningEffort !== undefined
@@ -1119,6 +1236,10 @@ export class AgentModule extends BaseChatModule {
           prompt: input,
           agentName,
           model: options.model,
+          ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+          ...(options.requestedRuntime || options.runtime
+            ? { requestedRuntime: options.requestedRuntime ?? options.runtime }
+            : {}),
           // a sub-agent becomes a child task of its parent's message/session
           parentRemoteTaskId: resolveParentRemoteTaskId(options.parentTaskId),
         });
@@ -1165,6 +1286,10 @@ export class AgentModule extends BaseChatModule {
         taskId,
         parentTaskId: options.parentTaskId,
         name: agentName,
+        ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+        ...(options.requestedRuntime || options.runtime
+          ? { requestedRuntime: options.requestedRuntime ?? options.runtime }
+          : {}),
         prompt: formattedPrompt,
         displayPrompt: input,
         runConfig: {
@@ -1189,7 +1314,10 @@ export class AgentModule extends BaseChatModule {
           maxRunTimeMs: options.maxTimeLimit
             ? options.maxTimeLimit * 60 * 1000 // minutes -> ms
             : undefined,
-          maxSpendUsd: options.maxSpendLimit,
+          // external runtimes report provider usage; the cost is not metered here
+          maxSpendUsd: isExternalRuntime(effectiveRuntime)
+            ? undefined
+            : options.maxSpendLimit,
         },
         restore: await loadAgentRestoreState(taskId),
         channels: agentChannels({
@@ -1199,6 +1327,10 @@ export class AgentModule extends BaseChatModule {
           remoteMessageId: createdRemoteMessageId ?? options.remoteMessageId,
           syncFs: options.syncFs,
           syncRemote: options.syncRemote,
+          ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+          ...(options.requestedRuntime || options.runtime
+            ? { requestedRuntime: options.requestedRuntime ?? options.runtime }
+            : {}),
           parentRemoteTaskId: options.messageId
             ? (await import("../../services/RemoteTaskLink")).resolveParentRemoteTaskId(
                 options.parentTaskId
@@ -1497,6 +1629,10 @@ export class AgentModule extends BaseChatModule {
     agentName?: string;
     remoteTaskId?: string;
     enabledTools?: string[];
+    /** Saved EFFECTIVE runtime (validated; unknown values are dropped). */
+    runtime?: CliRuntime;
+    /** Saved requested runtime = the pin for resume/fork (validated). */
+    requestedRuntime?: CliRuntime;
   }> {
     const localMetadataPath = path.join(
       ".knowhow",
@@ -1522,6 +1658,17 @@ export class AgentModule extends BaseChatModule {
           enabledTools: Array.isArray(metadata.enabledTools)
             ? metadata.enabledTools
             : undefined,
+          // metadata.json is untrusted input: only known ids survive. Older
+          // metadata has no runtime fields; infer an external runtime from the
+          // saved provider so such a task is never resumed on another runtime.
+          ...(isCliRuntime(metadata.runtime)
+            ? { runtime: metadata.runtime }
+            : isExternalRuntime(metadata.provider)
+              ? { runtime: metadata.provider }
+              : {}),
+          ...(isCliRuntime(metadata.requestedRuntime)
+            ? { requestedRuntime: metadata.requestedRuntime }
+            : {}),
         };
       } catch (e) {
         console.warn(`⚠️ Failed to parse local metadata for settings: ${e.message}`);
@@ -1537,6 +1684,9 @@ export class AgentModule extends BaseChatModule {
    */
   public async resumeFromMessages(options: {
     agentName: string;
+    /** Pinned runtime from the saved task (see resolvePinnedRuntime). */
+    runtime?: CliRuntime;
+    requestedRuntime?: CliRuntime;
     input: string;
     threads: Message[][];
     messageId?: string;
@@ -1586,6 +1736,10 @@ export class AgentModule extends BaseChatModule {
 
     const result = await this.setupAgent({
       agentName,
+      ...(options.runtime ? { runtime: options.runtime } : {}),
+      ...(options.requestedRuntime
+        ? { requestedRuntime: options.requestedRuntime }
+        : {}),
       input: resumePrompt,
       // An existing task UUID always wins. messageId is only the create-new
       // path when there is no remote task to reattach to.
@@ -1825,6 +1979,17 @@ export class AgentModule extends BaseChatModule {
       console.error("Agent execution failed:", error);
     }
   }
+}
+
+export type FailureChoice = "continue" | "fork" | "skip" | "other";
+
+/** Interpret the user's answer to the failed-task prompt. */
+export function parseFailureChoice(input: string): FailureChoice {
+  const answer = (input || "").trim().toLowerCase();
+  if (["c", "continue", "retry", "resume"].includes(answer)) return "continue";
+  if (["y", "yes", "f", "fork"].includes(answer)) return "fork";
+  if (["n", "no", "s", "skip"].includes(answer)) return "skip";
+  return "other";
 }
 
 /** Accept only backend task UUIDs; local task slugs intentionally fail. */

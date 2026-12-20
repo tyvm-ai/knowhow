@@ -3,6 +3,11 @@ import {
   createRemoteTaskForAgent,
   resolveParentRemoteTaskId,
 } from "./RemoteTaskLink";
+import {
+  RuntimeDispatchError,
+  validateRuntimeRequest,
+  type CliRuntime,
+} from "../agents/external/runtimeDispatch";
 import { lastAssistantText } from "../agents/tools/waitForAgentCompleted";
 
 export type WorkerOs = "windows" | "posix" | "unknown";
@@ -381,6 +386,12 @@ export interface StartRemoteTaskParams {
   agentName?: string;
   provider?: string;
   model?: string;
+  /**
+   * Explicit runtime. Requires a worker that advertises runtime support in its
+   * startAgentTask schema (legacy workers would silently ignore it, so this
+   * fails closed BEFORE any backend row is created). Not allowed on resume.
+   */
+  runtime?: CliRuntime;
   maxTimeLimit?: number;
   maxSpendLimit?: number;
   /** continue an existing remote task on the same worker */
@@ -400,6 +411,33 @@ export interface StartRemoteTaskResult {
   startResult: any;
 }
 
+/**
+ * Does this worker's startAgentTask tool advertise a `runtime` parameter?
+ * Prototype capability protocol: schema probe via listWorkerTools. Anything
+ * unknown (no schema, no tool, probe error) is treated as unsupported.
+ */
+export async function workerSupportsRuntime(
+  client: KnowhowSimpleClient,
+  workerId: string,
+  runtime: CliRuntime
+): Promise<boolean> {
+  try {
+    const res: any = await client.listWorkerTools(workerId);
+    const defs: any[] = Array.isArray(res?.data) ? res.data : [];
+    const def = defs.find(
+      (d) =>
+        d?.function?.name === "startAgentTask" ||
+        d?.function?.name?.endsWith("_startAgentTask")
+    );
+    const rt = def?.function?.parameters?.properties?.runtime;
+    if (!rt || typeof rt !== "object") return false;
+    // when the schema enumerates its runtimes, the requested one must be listed
+    return Array.isArray(rt.enum) ? rt.enum.includes(runtime) : true;
+  } catch {
+    return false;
+  }
+}
+
 const num = (v: any) => (typeof v === "number" && !isNaN(v) ? v : undefined);
 
 export async function startRemoteAgentTask(
@@ -416,6 +454,22 @@ export async function startRemoteAgentTask(
   let messageId: string | undefined;
   const resumed = !!params.resumeTaskId;
 
+  // Re-validate here too: callers other than startAgentTask reach this function.
+  const runtime = validateRuntimeRequest({
+    runtime: params.runtime,
+    agentName: params.agentName,
+    provider: params.provider,
+    maxSpendLimit: params.maxSpendLimit,
+    history: resumed,
+  });
+  if (runtime && !(await workerSupportsRuntime(client, w.id, runtime))) {
+    throw new RuntimeDispatchError(
+      "runtime_worker_unsupported",
+      `Worker ${w.name} does not support runtime selection (requested "${runtime}").`,
+      "Update the worker's knowhow CLI and reload it (its startAgentTask tool must accept `runtime`), or omit runtime to use the worker's default."
+    );
+  }
+
   if (params.resumeTaskId) {
     taskId = stripRemotePrefix(params.resumeTaskId);
   } else {
@@ -424,6 +478,9 @@ export async function startRemoteAgentTask(
       title: params.title,
       agentName: params.agentName,
       model: params.model,
+      // what was asked for; the effective runtime is only known once the
+      // worker's agent starts and reports it
+      ...(runtime ? { requestedRuntime: runtime } : {}),
       workerId: w.id,
       source: "cli-remote-worker",
       parentRemoteTaskId: resolveParentRemoteTaskId(params.parentTaskId),
@@ -443,6 +500,7 @@ export async function startRemoteAgentTask(
     agentName: params.agentName,
     provider: params.provider,
     model: params.model,
+    runtime,
     maxTimeLimit: num(params.maxTimeLimit),
     maxSpendLimit: num(params.maxSpendLimit),
     ...(resumed ? { resume: true } : {}),
@@ -451,12 +509,25 @@ export async function startRemoteAgentTask(
     if (startArgs[k] === undefined) delete startArgs[k];
   }
 
-  const startResult = await callWorkerTool(
-    client,
-    w.id,
-    "startAgentTask",
-    startArgs
-  );
+  const failStart = async (message: string): Promise<never> => {
+    // the row was pre-created; do not leave it dangling as "running"
+    if (!resumed && taskId) {
+      try {
+        const { markRemoteTaskFailed } = await import("./RemoteTaskLink");
+        await markRemoteTaskFailed?.(taskId, message, client);
+      } catch {
+        /* best-effort */
+      }
+    }
+    throw new Error(message);
+  };
+
+  let startResult: any;
+  try {
+    startResult = await callWorkerTool(client, w.id, "startAgentTask", startArgs);
+  } catch (e: any) {
+    return failStart(e?.message ?? String(e));
+  }
   if (
     startResult &&
     typeof startResult === "object" &&
@@ -465,14 +536,24 @@ export async function startRemoteAgentTask(
     const logHint = startResult.logPath
       ? ` (worker log: ${startResult.logPath} on the worker; read it with: knowhow workers exec ${w.name} -- cat ${startResult.logPath})`
       : "";
-    throw new Error(
+    return failStart(
       `Worker ${w.name} failed to start the agent: ${
         startResult.error || "unknown error"
       }${logHint}`
     );
   }
   if (typeof startResult === "string" && /error/i.test(startResult.slice(0, 40))) {
-    throw new Error(`Worker ${w.name} failed to start the agent: ${startResult}`);
+    return failStart(`Worker ${w.name} failed to start the agent: ${startResult}`);
+  }
+  // The worker is authoritative: it must acknowledge the runtime it was asked
+  // to run (fail closed on a missing or different acknowledgement).
+  if (runtime) {
+    const ack = startResult && typeof startResult === "object" ? startResult.runtime : undefined;
+    if (ack !== runtime) {
+      return failStart(
+        `Worker ${w.name} did not confirm runtime "${runtime}" (acknowledged: ${ack ?? "none"}); refusing to continue on an unverified runtime.`
+      );
+    }
   }
 
   return {

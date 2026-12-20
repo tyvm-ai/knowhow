@@ -7,9 +7,12 @@ const mockClient: any = {
   getTaskDetails: jest.fn(),
   sendMessageToAgent: jest.fn(),
   killAgent: jest.fn(),
+  replaceTaskThread: jest.fn(),
 };
 
 jest.mock("../../src/services/KnowhowClient", () => ({
+  isTaskRuntime: (v: unknown) =>
+    v === "knowhow" || v === "claude-code" || v === "codex",
   KnowhowSimpleClient: class {
     constructor() {
       return mockClient;
@@ -360,6 +363,107 @@ describe("startRemoteAgentTask", () => {
     await expect(
       startRemoteAgentTask({ worker: ID_WIN, prompt: "x" }, mockClient)
     ).rejects.toThrow(/spawn failed[\s\S]*C:\\x\\log\.txt/);
+  });
+});
+
+describe("startRemoteAgentTask runtime selection", () => {
+  const toolsWith = (props: any) => ({
+    data: [
+      {
+        type: "function",
+        function: { name: "worker_0_startAgentTask", parameters: { properties: props } },
+      },
+    ],
+  });
+  const ack = (runtime?: string) => ({
+    data: { functionResp: { success: true, status: "started", taskId: UUID, ...(runtime ? { runtime } : {}) } },
+  });
+
+  beforeEach(() => {
+    mockClient.createSessionPlaceholder.mockReset().mockResolvedValue({ sessionId: "sess-1" });
+    mockClient.createMessagePlaceholder.mockReset().mockResolvedValue({ messageId: "msg-1", taskId: UUID });
+    mockClient.callWorkerToolRaw.mockReset().mockResolvedValue(ack("codex"));
+    mockClient.listWorkerTools.mockReset().mockResolvedValue(
+      toolsWith({ runtime: { type: "string", enum: ["knowhow", "claude-code", "codex"] } })
+    );
+    mockClient.replaceTaskThread.mockReset().mockResolvedValue({});
+  });
+
+  it("legacy worker (no runtime in schema) fails closed and creates no row or start", async () => {
+    mockClient.listWorkerTools.mockResolvedValue(toolsWith({ prompt: { type: "string" } }));
+    await expect(
+      startRemoteAgentTask({ worker: ID_WIN, prompt: "x", runtime: "codex" }, mockClient)
+    ).rejects.toMatchObject({ code: "runtime_worker_unsupported" });
+    expect(mockClient.createSessionPlaceholder).not.toHaveBeenCalled();
+    expect(mockClient.createMessagePlaceholder).not.toHaveBeenCalled();
+    expect(mockClient.callWorkerToolRaw).not.toHaveBeenCalled();
+  });
+
+  it("a probe failure or an enum that omits the runtime is unsupported", async () => {
+    mockClient.listWorkerTools.mockRejectedValue(new Error("down"));
+    await expect(
+      startRemoteAgentTask({ worker: ID_WIN, prompt: "x", runtime: "claude-code" }, mockClient)
+    ).rejects.toMatchObject({ code: "runtime_worker_unsupported" });
+    mockClient.listWorkerTools.mockResolvedValue(toolsWith({ runtime: { enum: ["knowhow"] } }));
+    await expect(
+      startRemoteAgentTask({ worker: ID_WIN, prompt: "x", runtime: "codex" }, mockClient)
+    ).rejects.toMatchObject({ code: "runtime_worker_unsupported" });
+    expect(mockClient.createSessionPlaceholder).not.toHaveBeenCalled();
+  });
+
+  it("supported worker: runtime goes in startArgs and the row records requestedRuntime only", async () => {
+    await startRemoteAgentTask({ worker: ID_WIN, prompt: "x", runtime: "codex" }, mockClient);
+    expect(mockClient.callWorkerToolRaw.mock.calls[0][2]).toMatchObject({ runtime: "codex", taskId: UUID });
+    expect(mockClient.callWorkerToolRaw.mock.calls[0][2]).not.toHaveProperty("agentName");
+    const sent = JSON.stringify([
+      mockClient.createSessionPlaceholder.mock.calls,
+      mockClient.createMessagePlaceholder.mock.calls,
+    ]);
+    expect(sent).toMatch(/codex/);
+    expect(sent).not.toMatch(/"runtime":"codex"/);
+  });
+
+  it("no runtime: no capability probe and no runtime arg (default launches unchanged)", async () => {
+    mockClient.callWorkerToolRaw.mockResolvedValue(ack());
+    await startRemoteAgentTask({ worker: ID_WIN, prompt: "x", agentName: "Patcher" }, mockClient);
+    expect(mockClient.listWorkerTools).not.toHaveBeenCalled();
+    expect(mockClient.callWorkerToolRaw.mock.calls[0][2]).not.toHaveProperty("runtime");
+  });
+
+  it("a start failure after pre-create marks the row failed and rethrows", async () => {
+    mockClient.callWorkerToolRaw.mockResolvedValue({
+      data: { functionResp: { success: false, error: "codex not installed" } },
+    });
+    await expect(
+      startRemoteAgentTask({ worker: ID_WIN, prompt: "x", runtime: "codex" }, mockClient)
+    ).rejects.toThrow(/codex not installed/);
+    expect(mockClient.replaceTaskThread).toHaveBeenCalledWith(
+      UUID,
+      0,
+      expect.objectContaining({ inProgress: false, error: expect.objectContaining({ code: "start_failed" }) })
+    );
+  });
+
+  it("a worker that does not acknowledge the runtime fails closed", async () => {
+    mockClient.callWorkerToolRaw.mockResolvedValue(ack());
+    await expect(
+      startRemoteAgentTask({ worker: ID_WIN, prompt: "x", runtime: "codex" }, mockClient)
+    ).rejects.toThrow(/did not confirm runtime "codex"/);
+    expect(mockClient.replaceTaskThread).toHaveBeenCalled();
+    mockClient.callWorkerToolRaw.mockResolvedValue(ack("claude-code"));
+    await expect(
+      startRemoteAgentTask({ worker: ID_WIN, prompt: "x", runtime: "codex" }, mockClient)
+    ).rejects.toThrow(/acknowledged: claude-code/);
+  });
+
+  it("resume rejects a runtime and external + agentName conflicts before any call", async () => {
+    await expect(
+      startRemoteAgentTask({ worker: ID_WIN, prompt: "x", runtime: "codex", resumeTaskId: UUID }, mockClient)
+    ).rejects.toMatchObject({ code: "runtime_pinned" });
+    await expect(
+      startRemoteAgentTask({ worker: ID_WIN, prompt: "x", runtime: "codex", agentName: "Patcher" }, mockClient)
+    ).rejects.toMatchObject({ code: "runtime_conflict" });
+    expect(mockClient.callWorkerToolRaw).not.toHaveBeenCalled();
   });
 });
 
