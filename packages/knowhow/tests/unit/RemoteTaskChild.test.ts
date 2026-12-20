@@ -112,3 +112,59 @@ describe("createRemoteTaskForAgent worker tagging", () => {
     expect(client.createSessionPlaceholder.mock.calls[0][0].workerId).toBeUndefined();
   });
 });
+
+describe("createRemoteTaskForAgent runtime metadata + markRemoteTaskFailed", () => {
+  const { markRemoteTaskFailed } = require("../../src/services/RemoteTaskLink");
+  let errSpy: jest.SpyInstance;
+  beforeEach(() => {
+    errSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => errSpy.mockRestore());
+
+  it("passes requestedRuntime (not runtime) on a precreated placeholder and drops invalid values", async () => {
+    const client = mockClient();
+    await createRemoteTaskForAgent({
+      prompt: "x",
+      requestedRuntime: "codex",
+      runtime: "bogus",
+      provider: " codex ",
+      client,
+    });
+    const body = client.createMessagePlaceholder.mock.calls[0][1];
+    expect(body.requestedRuntime).toBe("codex");
+    expect(body.provider).toBe("codex");
+    expect(body).not.toHaveProperty("runtime");
+    expect(body.metadata.requestedRuntime).toBe("codex");
+  });
+
+  it("forwards runtime metadata on child tasks", async () => {
+    const client = mockClient({
+      createChatTask: jest.fn().mockResolvedValue({
+        data: { id: "c", messageId: "m", sessionId: "s", parentTaskId: PARENT },
+      }),
+    });
+    await createRemoteTaskForAgent({
+      prompt: "x",
+      parentRemoteTaskId: PARENT,
+      requestedRuntime: "claude-code",
+      client,
+    });
+    expect(client.createChatTask).toHaveBeenCalledWith({
+      parentTaskId: PARENT,
+      prompt: "x",
+      requestedRuntime: "claude-code",
+    });
+  });
+
+  it("markRemoteTaskFailed writes a terminal error and never throws", async () => {
+    const client: any = { replaceTaskThread: jest.fn().mockResolvedValue({ data: {} }) };
+    await markRemoteTaskFailed("remote:" + PARENT, "worker offline", client);
+    expect(client.replaceTaskThread).toHaveBeenCalledWith(PARENT, 0, {
+      inProgress: false,
+      messages: [],
+      error: { message: "worker offline", code: "start_failed" },
+    });
+    const bad: any = { replaceTaskThread: jest.fn().mockRejectedValue(new Error("boom")) };
+    await expect(markRemoteTaskFailed(PARENT, "x", bad)).resolves.toBeUndefined();
+  });
+});

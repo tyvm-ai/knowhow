@@ -8,6 +8,24 @@ export interface AgentTokenUsage {
   totalCacheWriteTokens: number;
 }
 
+/**
+ * Provider-reported cumulative usage of an external runtime (Claude Code, Codex).
+ * Keys are omitted when unknown (unknown != 0).
+ */
+export interface AgentExternalUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+  contextUsed?: number;
+  contextSize?: number;
+  /** Provider-reported cost; not billed. */
+  costUsd?: number;
+  source?: string;
+  completeness?: "none" | "partial" | "final";
+}
+
 /** The state an AgentSession owns (copied from the BaseAgent on every thread update). */
 export interface AgentState {
   agentName: string;
@@ -19,6 +37,12 @@ export interface AgentState {
   threads: Message[][];
   totalCostUsd: number;
   tokenUsage: AgentTokenUsage;
+  /** EFFECTIVE runtime (what actually ran): knowhow | claude-code | codex. Unset = unknown. */
+  runtime?: string;
+  /** Runtime the user/parent requested (never implies the effective runtime). */
+  requestedRuntime?: string;
+  /** Provider-reported usage of an external runtime, when its adapter exposes it. */
+  externalUsage?: AgentExternalUsage;
   prompt: string;
   /** Consumed inputs that are not yet part of the agent's thread. */
   pendingUserMessages: Message[];

@@ -1,6 +1,9 @@
+jest.mock("../../../../src/clients", () => ({ AIClient: jest.fn(), Clients: jest.fn() }));
+
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { BaseAgent } from "../../../../src/agents/base/base";
 import {
   AgentFsChannel,
   AgentSession,
@@ -33,6 +36,33 @@ describe("AgentSession (fs channel)", () => {
     });
     return { agent, session };
   }
+
+  it("persists a terminal BaseAgent connection error as failed, not a final answer", async () => {
+    const { agent, session } = await make();
+    const failure = new Error("Connection error.");
+    const done = jest.fn();
+    agent.agentEvents.on(agent.eventTypes.done, done);
+    Object.assign(agent, {
+      call: BaseAgent.prototype.call,
+      selectHealthyModel: async () => {},
+      shouldTerminateFromLimits: () => false,
+      getInitialMessages: async () => { throw failure; },
+      handleImageError: () => undefined,
+      log: jest.fn(),
+    });
+    try {
+      await expect(session.start()).rejects.toBe(failure);
+      expect(done).not.toHaveBeenCalled();
+      expect(status()).toBe("failed");
+      expect(meta()).toMatchObject({
+        status: "failed", inProgress: false,
+        error: { message: failure.message, connection: { reason: "outside retry loop" } },
+      });
+      expect(meta()).not.toHaveProperty("result");
+    } finally {
+      await session.close();
+    }
+  });
 
   it("writes the legacy metadata.json / status.txt shape", async () => {
     const { agent, session } = await make();

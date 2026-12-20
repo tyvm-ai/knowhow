@@ -1,4 +1,5 @@
 import { agentTasks } from "../../AgentTaskService";
+import { connectionDiagnostics } from "../../../clients/connectionRetry";
 import type { BaseAgent, ModelPreference } from "../../../agents/base/base";
 import type { Message } from "../../../clients/types";
 import { rollbackAgentInteractions } from "../../../agents/historyRollback";
@@ -17,9 +18,14 @@ import type { AgentControl, AgentEvent, AgentPrompt, AgentState } from "./types"
 import { KnowhowWebChannel } from "./KnowhowWebChannel";
 import { WorkingSetSyncChannel } from "./WorkingSetSyncChannel";
 import { isUuid } from "./agentChannels";
+import { resolveEffectiveRuntime } from "./taskMetadata";
 import type { KnowhowSimpleClient } from "../../KnowhowClient";
 
 export type AgentChannel = Channel<AgentState, AgentControl, AgentEvent>;
+
+function sessionModel(agent: BaseAgent & { getReportedModel?: () => string | undefined }) {
+  return agent.getReportedModel ? agent.getReportedModel() ?? "" : agent.getModel?.();
+}
 
 export interface AgentRunConfig {
   model?: string;
@@ -50,6 +56,10 @@ export interface AgentSessionOptions {
   };
   limits?: { maxRunTimeMs?: number; maxSpendUsd?: number; maxTurns?: number };
   channels?: AgentChannel[];
+  /** EFFECTIVE runtime (resolved adapter: knowhow | claude-code | codex). Default: derived from the agent. */
+  runtime?: string;
+  /** Runtime the user/parent requested; recorded separately and never implies `runtime`. */
+  requestedRuntime?: string;
   /** Client used by the runtime `/sync:remote` attach (default: a new KnowhowSimpleClient). */
   webClient?: KnowhowSimpleClient;
   /** State carried over from a previous run (input cursors, unprocessed messages). */
@@ -132,11 +142,15 @@ export class AgentSession extends ResumableProcess<AgentState, AgentControl, Age
       lifecycle: { resumable: "replay" },
       state: {
         agentName: opts.agent.name,
-        model: opts.agent.getModel?.(),
+        model: sessionModel(opts.agent),
         provider: opts.agent.getProvider?.(),
         enabledTools: [],
         threads: [],
         totalCostUsd: 0,
+        ...(opts.runtime ?? resolveEffectiveRuntime(opts.agent)
+          ? { runtime: opts.runtime ?? resolveEffectiveRuntime(opts.agent) }
+          : {}),
+        ...(opts.requestedRuntime ? { requestedRuntime: opts.requestedRuntime } : {}),
         tokenUsage: {
           totalInputTokens: 0,
           totalOutputTokens: 0,
@@ -235,7 +249,7 @@ export class AgentSession extends ResumableProcess<AgentState, AgentControl, Age
     return {
       ...prev,
       agentName: a.name,
-      model: a.getModel?.() ?? prev.model,
+      model: sessionModel(a) ?? prev.model,
       provider: a.getProvider?.() ?? prev.provider,
       reasoningEffort: a.getReasoningEffort?.() as string | undefined,
       summarizeReasoning: a.getSummarizeReasoning?.(),
@@ -243,6 +257,8 @@ export class AgentSession extends ResumableProcess<AgentState, AgentControl, Age
       threads: this.snapshotThreads(),
       totalCostUsd: a.getTotalCostUsd?.() ?? prev.totalCostUsd,
       tokenUsage: { ...(a.getTokenUsage?.() ?? prev.tokenUsage) },
+      // external adapters may expose provider-reported usage (unknown keys omitted)
+      externalUsage: (a as any).getExternalUsage?.() ?? prev.externalUsage,
       // once the agent has moved them into the thread they are no longer "pending"
       pendingUserMessages: init
         ? [...(restore?.pendingUserMessages ?? [])]
@@ -400,6 +416,10 @@ export class AgentSession extends ResumableProcess<AgentState, AgentControl, Age
         prompt: state.prompt,
         agentName: state.agentName,
         model: state.model,
+        requestedRuntime: state.requestedRuntime,
+        // only a confirmed effective runtime is sent
+        runtime: state.runtime,
+        provider: state.provider,
         // a sub-agent becomes a child task of its parent's message/session
         parentRemoteTaskId: resolveParentRemoteTaskId(this.opts.parentTaskId),
         client,
@@ -408,7 +428,12 @@ export class AgentSession extends ResumableProcess<AgentState, AgentControl, Age
       remoteMessageId = link.messageId;
     }
     await this.attach(
-      KnowhowWebChannel.existing(remoteTaskId, { client, remoteMessageId })
+      KnowhowWebChannel.existing(remoteTaskId, {
+        client,
+        remoteMessageId,
+        requestedRuntime: this.opts.requestedRuntime,
+        runtime: this.opts.runtime,
+      })
     );
     if (!this.channels().some((c) => c.id === "workingset")) {
       await this.attach(new WorkingSetSyncChannel({ client }));
@@ -473,8 +498,9 @@ export class AgentSession extends ResumableProcess<AgentState, AgentControl, Age
       if (!isTerminalStatus(this.getLifecycle().status)) {
         if (e instanceof ProcessCancelledError) this.setStatus("cancelled");
         else {
+          const connection = connectionDiagnostics(e);
           this.setStatus("failed", {
-            error: { message: e?.message ?? String(e), stack: e?.stack },
+            error: { message: e?.message ?? String(e), stack: e?.stack, ...(connection && { connection }) },
           });
         }
       }

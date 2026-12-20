@@ -1118,7 +1118,8 @@ export abstract class BaseAgent implements IAgent {
     const callPromise = retryConnection(
       () => client.createChatCompletion({ ...defaultedParams, signal }),
       { ...defaultedParams, signal },
-      message => this.log(message, "warn")
+      // Keep progress in the chat transcript even when stderr is redirected.
+      message => this.log(message, "info")
     );
     const response = interruptValue
       ? await this.makeInterruptible(callPromise, interruptValue)
@@ -2081,10 +2082,7 @@ export abstract class BaseAgent implements IAgent {
         const error = `Required tool: ${JSON.stringify(
           this.requiredToolNames
         )} not available, options are ${this.getEnabledToolNames().join(", ")}`;
-        this.log(error, "error");
-        this.status = this.eventTypes.done;
-        this.agentEvents.emit(this.eventTypes.done, error);
-        return error;
+        throw new Error(error);
       }
 
       // Early exit: killed, agent was requested to wrap up
@@ -2238,8 +2236,8 @@ export abstract class BaseAgent implements IAgent {
         );
       }
 
-      this.agentEvents.emit(this.eventTypes.done, e.message);
-      return e.message;
+      // A done event finalizes the session as successful, even before call settles.
+      throw e;
     }
   }
 

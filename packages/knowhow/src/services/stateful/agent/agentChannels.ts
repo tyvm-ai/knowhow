@@ -35,6 +35,10 @@ export interface AgentChannelsOptions {
    * parent can find / message it and the child's replyToParent reaches it.
    */
   parentRemoteTaskId?: string;
+  /** Runtime the user/parent requested (`requestedRuntime` on the remote task). */
+  requestedRuntime?: string;
+  /** EFFECTIVE runtime, only when confirmed (e.g. the resolved adapter name). */
+  runtime?: string;
   client?: KnowhowSimpleClient;
   baseDir?: string;
   pollMs?: number;
@@ -50,17 +54,23 @@ export function agentChannels(o: AgentChannelsOptions): AgentChannel[] {
   const channels: AgentChannel[] = [
     new AgentFsChannel({ taskId: o.taskId, baseDir: o.baseDir, pollMs: o.pollMs }),
   ];
+  const runtimeMeta = {
+    ...(o.requestedRuntime ? { requestedRuntime: o.requestedRuntime } : {}),
+    ...(o.runtime ? { runtime: o.runtime } : {}),
+  };
   if (o.messageId) {
     const parent = o.parentRemoteTaskId?.replace(/^remote:/i, "");
     channels.push(KnowhowWebChannel.create({
       messageId: o.messageId,
       client: o.client,
+      ...runtimeMeta,
       ...(isUuid(parent) ? { parentTaskId: parent } : {}),
     }));
   } else if (o.syncRemote && !o.messageId && isUuid(o.remoteTaskId)) {
     channels.push(KnowhowWebChannel.existing(o.remoteTaskId, {
         client: o.client,
         remoteMessageId: o.remoteMessageId,
+        ...runtimeMeta,
       }));
   }
   // working-set auto-sync rides along with every remote-synced task

@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { KnowhowSimpleClient } from "./KnowhowClient";
+import { KnowhowSimpleClient, isTaskRuntime, TaskRuntimeFields } from "./KnowhowClient";
 import { withRetry } from "../clients/withRetry";
 
 export interface CreateRemoteTaskParams {
@@ -15,6 +15,11 @@ export interface CreateRemoteTaskParams {
   /** Session title (default: first 80 chars of the prompt). */
   title?: string;
   source?: string;
+  /** Runtime the user/parent requested. Never implies the effective runtime. */
+  requestedRuntime?: string;
+  /** EFFECTIVE runtime; pass only when the worker/adapter confirmed it. */
+  runtime?: string;
+  provider?: string;
   /**
    * Remote task UUID of the parent agent that spawned this task. When set (and no
    * explicit `sessionId`), the task is created as a CHILD TASK of the parent's
@@ -97,6 +102,47 @@ export async function resolveConfiguredWorkerId(): Promise<string | undefined> {
   }
 }
 
+/** Valid runtime metadata from loose params (invalid enum values are dropped). */
+function runtimeFields(p: {
+  requestedRuntime?: string;
+  runtime?: string;
+  provider?: string;
+  model?: string;
+}): TaskRuntimeFields {
+  const provider = p.provider?.trim().slice(0, 200);
+  return {
+    ...(isTaskRuntime(p.requestedRuntime) ? { requestedRuntime: p.requestedRuntime } : {}),
+    ...(isTaskRuntime(p.runtime) ? { runtime: p.runtime } : {}),
+    ...(provider ? { provider } : {}),
+  };
+}
+
+/**
+ * Best-effort: mark a pre-created remote task failed (e.g. the worker start call
+ * failed after the backend row was created) so it doesn't stay "running" forever.
+ * Never throws.
+ */
+export async function markRemoteTaskFailed(
+  taskId: string,
+  error: string,
+  client: KnowhowSimpleClient = new KnowhowSimpleClient()
+): Promise<void> {
+  try {
+    const message = (error || "Task failed to start").slice(0, 2000);
+    await withRetry(
+      () =>
+        client.replaceTaskThread(taskId.replace(/^remote:/i, ""), 0, {
+          inProgress: false,
+          messages: [],
+          error: { message, code: "start_failed" },
+        }),
+      { maxRetries: 2, backoffMs: 500 }
+    );
+  } catch (e: any) {
+    console.error(`⚠️  Could not mark remote task ${taskId} failed (${e?.message ?? e})`);
+  }
+}
+
 /**
  * Create the remote half of an agent task: a session placeholder + a message
  * placeholder (which carries the remote task stub). Shared by
@@ -109,9 +155,10 @@ export async function createRemoteTaskForAgent(
   const client = params.client ?? new KnowhowSimpleClient();
   const source = params.source ?? "cli";
   const prompt = params.prompt || "";
+  const meta = runtimeFields(params);
 
   if (params.parentRemoteTaskId && !params.sessionId) {
-    const child = await createChildRemoteTask(client, params.parentRemoteTaskId, prompt);
+    const child = await createChildRemoteTask(client, params.parentRemoteTaskId, prompt, meta);
     if (child) return child;
   }
 
@@ -140,7 +187,12 @@ export async function createRemoteTaskForAgent(
         content: prompt,
         agentName: params.agentName,
         modelName: params.model,
+        ...(meta.requestedRuntime ? { requestedRuntime: meta.requestedRuntime } : {}),
+        ...(meta.runtime ? { runtime: meta.runtime } : {}),
+        ...(meta.provider ? { provider: meta.provider } : {}),
         metadata: {
+          ...(meta.requestedRuntime ? { requestedRuntime: meta.requestedRuntime } : {}),
+          ...(meta.runtime ? { runtime: meta.runtime } : {}),
           source,
           ...(workerId ? { worker: workerId } : {}),
           createdAt: new Date().toISOString(),
@@ -165,7 +217,8 @@ export async function createRemoteTaskForAgent(
 async function createChildRemoteTask(
   client: KnowhowSimpleClient,
   parentRemoteTaskId: string,
-  prompt: string
+  prompt: string,
+  meta: TaskRuntimeFields = {}
 ): Promise<RemoteTaskLink | undefined> {
   try {
     const res = await withRetry(
@@ -173,6 +226,7 @@ async function createChildRemoteTask(
         client.createChatTask({
           parentTaskId: parentRemoteTaskId.replace(/^remote:/i, ""),
           prompt,
+          ...meta,
         }),
       { maxRetries: 2, backoffMs: 500 }
     );

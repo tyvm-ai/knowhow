@@ -87,10 +87,57 @@ export interface CreateSessionPlaceholderResponse {
   orgId: string;
 }
 
+/** Execution runtimes a task can run on. Absent/unknown = legacy/unspecified. */
+export type TaskRuntime = "knowhow" | "claude-code" | "codex";
+
+export const TASK_RUNTIMES: readonly TaskRuntime[] = ["knowhow", "claude-code", "codex"];
+
+export function isTaskRuntime(value: unknown): value is TaskRuntime {
+  return typeof value === "string" && (TASK_RUNTIMES as readonly string[]).includes(value);
+}
+
+/**
+ * Provider-reported, cumulative per-task usage. Every key is optional: unknown
+ * is omitted, never 0. `costUsd` is provider-reported, not billed.
+ */
+export interface TaskUsage {
+  /** Monotonic per task; the backend ignores a seq <= the stored one. */
+  seq?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+  contextUsed?: number;
+  contextSize?: number;
+  costUsd?: number;
+  /** e.g. "provider" | "estimate" */
+  source?: string;
+  completeness?: "partial" | "final";
+}
+
+/**
+ * Additive task metadata any create/update/thread write may carry. `runtime` is
+ * the EFFECTIVE runtime (what actually ran); `requestedRuntime` is what the
+ * user/parent asked for. A request never implies the effective runtime.
+ */
+export interface TaskRuntimeFields {
+  runtime?: TaskRuntime;
+  requestedRuntime?: TaskRuntime;
+  /** Effective provider / model */
+  provider?: string;
+  model?: string;
+  usage?: TaskUsage;
+}
+
 export interface CreateMessagePlaceholderRequest {
   content: string;
   agentName?: string;
   modelName?: string;
+  /** What was requested (never the effective runtime). */
+  requestedRuntime?: TaskRuntime;
+  runtime?: TaskRuntime;
+  provider?: string;
   metadata?: Record<string, any>;
 }
 
@@ -100,7 +147,7 @@ export interface CreateMessagePlaceholderResponse {
 }
 
 // Chat Task interfaces
-export interface CreateMessageTaskRequest {
+export interface CreateMessageTaskRequest extends TaskRuntimeFields {
   /** Message to attach the task to (optional when `parentTaskId` is set). */
   messageId?: string;
   prompt: string;
@@ -121,7 +168,7 @@ export interface CreateMessageTaskResponse {
   parentTaskId?: string;
 }
 
-export interface UpdateOrgTaskRequest {
+export interface UpdateOrgTaskRequest extends TaskRuntimeFields {
   threads: Message[][];
   totalUsdCost: number;
   inProgress: boolean;
@@ -135,7 +182,7 @@ export interface UpdateOrgTaskResponse {
 }
 
 /** Status fields any per-thread write may carry. */
-export interface TaskStatusFields {
+export interface TaskStatusFields extends TaskRuntimeFields {
   inProgress?: boolean;
   totalUsdCost?: number;
   result?: any;
@@ -158,6 +205,12 @@ export interface TaskThreadWriteResponse {
   controlVersion?: number;
   totalUsdCost: number;
   updatedAt: string;
+  /** Echoed task metadata (new servers only) */
+  runtime?: TaskRuntime | null;
+  requestedRuntime?: TaskRuntime | null;
+  provider?: string | null;
+  model?: string | null;
+  usage?: (TaskUsage & { updatedAt?: string }) | null;
   /** Unprocessed messages queued for the agent */
   pendingMessages: Array<{ id: string; message: string; role: string; createdAt: string }>;
 }
@@ -165,6 +218,13 @@ export interface TaskThreadWriteResponse {
 // Agent task synchronization interfaces
 export interface TaskDetailsResponse {
   taskId: string;
+  /** Task metadata (new servers only) */
+  runtime?: TaskRuntime | null;
+  requestedRuntime?: TaskRuntime | null;
+  provider?: string | null;
+  model?: string | null;
+  usage?: (TaskUsage & { updatedAt?: string }) | null;
+  parentTaskId?: string | null;
   inProgress: boolean;
   status: "running" | "paused" | "killed" | "completed";
   /** Requested state written by controllers (new servers only) */

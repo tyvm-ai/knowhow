@@ -6,10 +6,12 @@ import { isTerminalStatus } from "../types";
 import type { Message } from "../../../clients/types";
 import {
   KnowhowSimpleClient,
+  TaskRuntimeFields,
   TaskStatusFields,
   TaskThreadWriteResponse,
 } from "../../KnowhowClient";
 import type { AgentControl, AgentEvent, AgentState } from "./types";
+import { buildTaskMetadata } from "./taskMetadata";
 
 type Doc = ProcessDocument<AgentState, AgentControl>;
 
@@ -20,6 +22,12 @@ export interface KnowhowWebChannelOptions {
   remoteTaskId?: string;
   /** Parent remote task (UUID) recorded on the task created from `messageId`. */
   parentTaskId?: string;
+  /** Runtime the user/parent requested (sent as `requestedRuntime`; never implies the effective runtime). */
+  requestedRuntime?: string;
+  /** EFFECTIVE runtime fallback when the agent state doesn't carry one (only when confirmed). */
+  runtime?: string;
+  /** Provider fallback for task metadata. */
+  provider?: string;
   /** Recorded as the `remoteMessageId` link when attaching to an existing task. */
   remoteMessageId?: string;
   client?: KnowhowSimpleClient;
@@ -66,6 +74,8 @@ export class KnowhowWebChannel extends DuplexChannel<AgentState, AgentControl, A
   private lastSent?: string;
   private lastWriteAt = 0;
   private lastDoc?: Doc;
+  private usageKey?: string;
+  private usageSeq = 0;
   private handled = new Set<string>();
   private toMark = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
@@ -108,6 +118,7 @@ export class KnowhowWebChannel extends DuplexChannel<AgentState, AgentControl, A
           messageId: this.opts.messageId!,
           prompt: doc.state.prompt,
           ...(this.opts.parentTaskId ? { parentTaskId: this.opts.parentTaskId } : {}),
+          ...this.metadata(doc),
         });
         this.remoteTaskId = res.data.id;
         if (this.opts.messageId) this.ctx.setLink("remoteMessageId", this.opts.messageId);
@@ -141,13 +152,39 @@ export class KnowhowWebChannel extends DuplexChannel<AgentState, AgentControl, A
 
   // ---- out ------------------------------------------------------------------------
 
+  /**
+   * Effective runtime / requested runtime / provider / model / cumulative usage.
+   * `usage.seq` only advances when the usage payload changes, so the backend
+   * ignores replays and out-of-order writes.
+   */
+  private metadata(doc: Doc): TaskRuntimeFields {
+    const meta = buildTaskMetadata(doc.state, isTerminalStatus(doc.lifecycle.status), {
+      requestedRuntime: this.opts.requestedRuntime,
+      runtime: this.opts.runtime,
+      provider: this.opts.provider,
+    });
+    if (meta.usage) {
+      const key = JSON.stringify(meta.usage);
+      if (key !== this.usageKey) {
+        this.usageKey = key;
+        this.usageSeq++;
+      }
+      meta.usage = { ...meta.usage, seq: this.usageSeq };
+    }
+    return meta;
+  }
+
   private statusFields(doc: Doc): TaskStatusFields {
     const terminal = isTerminalStatus(doc.lifecycle.status);
     const result = doc.lifecycle.result;
+    const metadata = this.metadata(doc);
+    const external = metadata.runtime === "codex" || metadata.runtime === "claude-code";
     return {
       inProgress: !terminal,
-      totalUsdCost: doc.state.totalCostUsd,
+      // External harness cost is informational only (usage.costUsd).
+      totalUsdCost: external ? 0 : doc.state.totalCostUsd,
       ...(terminal && result !== undefined ? { result } : {}),
+      ...metadata,
     };
   }
 
@@ -255,6 +292,11 @@ export class KnowhowWebChannel extends DuplexChannel<AgentState, AgentControl, A
       totalUsdCost: fields.totalUsdCost ?? 0,
       inProgress: fields.inProgress ?? true,
       ...(fields.result !== undefined ? { result: fields.result } : {}),
+      ...(fields.runtime ? { runtime: fields.runtime } : {}),
+      ...(fields.requestedRuntime ? { requestedRuntime: fields.requestedRuntime } : {}),
+      ...(fields.provider ? { provider: fields.provider } : {}),
+      ...(fields.model ? { model: fields.model } : {}),
+      ...(fields.usage ? { usage: fields.usage } : {}),
     });
     doc.state.threads.forEach((t, i) =>
       this.cursor.ackStep({ index: i, kind: "replace", items: t }, t)

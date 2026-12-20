@@ -1,3 +1,5 @@
+jest.mock("../../../src/clients", () => ({ AIClient: jest.fn(), Clients: jest.fn() }));
+
 import { AgentSession, KnowhowWebChannel } from "../../../src/services/stateful";
 import { FakeAgent, waitFor } from "../stateful/agent/fakeAgent";
 
@@ -47,7 +49,9 @@ describe("KnowhowWebChannel", () => {
   it("creates the task from the messageId, records the remote link, then appends only new messages per thread", async () => {
     const client = mockClient();
     const { agent, session } = await make(client);
-    expect(client.createChatTask).toHaveBeenCalledWith({ messageId: "msg-1", prompt: "do it" });
+    expect(client.createChatTask).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: "msg-1", prompt: "do it" })
+    );
     expect(session.meta.links?.remoteTaskId).toBe("remote-1");
     expect(session.meta.links?.remoteMessageId).toBe("msg-1");
 
@@ -204,5 +208,78 @@ describe("KnowhowWebChannel", () => {
     expect(client.appendTaskThread).not.toHaveBeenCalled();
     expect(client.createChatTask).toHaveBeenCalledTimes(1);
     await session.close();
+  });
+
+  describe("task metadata sync", () => {
+    it.each([["codex", "openai"], ["claude-code", "anthropic"]])(
+      "keeps %s provider cost separate from chat billing", async (runtime, provider) => {
+        const spy = jest.spyOn(FakeAgent.prototype, "getProvider").mockReturnValue(runtime);
+        try {
+          const client = mockClient();
+          const { agent, session } = await make(client, { remoteTaskId: "prelinked", requestedRuntime: runtime });
+          const run = session.start();
+          await waitFor(() => client.appendTaskThread.mock.calls.length > 0);
+          agent.release();
+          await run;
+          await session.flush();
+          expect(client.createChatTask).not.toHaveBeenCalled();
+          expect(client.appendTaskThread).toHaveBeenCalledWith("prelinked", expect.any(Number), expect.objectContaining({
+            inProgress: false, runtime, provider, totalUsdCost: 0, usage: expect.objectContaining({ costUsd: 0.5 }),
+          }));
+          await session.close();
+        } finally { spy.mockRestore(); }
+      }
+    );
+
+    it("sends effective runtime, requestedRuntime, provider/model and usage; seq advances only on change", async () => {
+      const client = mockClient();
+      const { agent, session } = await make(client, {
+        messageId: "msg-1",
+        requestedRuntime: "codex",
+        parentTaskId: "parent-1",
+      });
+      const create = client.createChatTask.mock.calls[0][0];
+      expect(create).toMatchObject({
+        messageId: "msg-1",
+        parentTaskId: "parent-1",
+        requestedRuntime: "codex",
+        runtime: "knowhow", // FakeAgent is an in-process agent
+        provider: "p",
+        model: "m",
+      });
+      const run = session.start();
+      await waitFor(() => client.appendTaskThread.mock.calls.some((c: any[]) => c[2].messages.length > 0));
+      agent.release();
+      await run;
+      await session.flush();
+      const bodies = client.appendTaskThread.mock.calls.map((c: any[]) => c[2]);
+      const terminal = bodies.find((b: any) => b.inProgress === false);
+      expect(terminal).toMatchObject({
+        runtime: "knowhow",
+        requestedRuntime: "codex",
+        provider: "p",
+        model: "m",
+        usage: { inputTokens: 1, outputTokens: 2, completeness: "final", source: "provider" },
+      });
+      // zero/unknown token counts are omitted, never sent as 0
+      expect(terminal.usage).not.toHaveProperty("cacheReadTokens");
+      const seqs = bodies.map((b: any) => b.usage?.seq).filter((n: any) => n !== undefined);
+      expect(seqs).toEqual([...seqs].sort((a: number, b: number) => a - b));
+      await session.close();
+    });
+
+    it("never sends an invalid runtime and never derives `runtime` from a request", async () => {
+      const client = mockClient();
+      const { agent, session } = await make(client, {
+        remoteTaskId: "existing-1",
+        requestedRuntime: "bogus",
+      });
+      agent.release();
+      await session.start();
+      await session.close();
+      for (const c of client.appendTaskThread.mock.calls) {
+        expect(c[2].requestedRuntime).toBeUndefined();
+      }
+    });
   });
 });
