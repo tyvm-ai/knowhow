@@ -27,7 +27,9 @@ pub use types::{
 };
 
 // Re-export stream types so they appear in the generated .d.ts.
-pub use types::{ScreenFrame, ScreenStreamOptions};
+pub use types::{
+    ScreenDiffOptions, ScreenDiffRegion, ScreenDiffResult, ScreenFrame, ScreenStreamOptions,
+};
 
 // Re-export native perception primitives (free functions) + their result types.
 pub use perception::{
@@ -112,6 +114,25 @@ impl ComputerCore {
         Err(Error::new(
             Status::GenericFailure,
             "Native accessibility inspection is only supported on macOS",
+        ))
+    }
+
+    /// Diff the latest captured frame (sequence > afterSequence) against the previous
+    /// frame directly on the native ring buffer and return localized changed regions.
+    #[napi]
+    pub fn diff_screen_stream(
+        &self,
+        stream_id: f64,
+        after_sequence: Option<f64>,
+        options: Option<ScreenDiffOptions>,
+    ) -> Result<Option<ScreenDiffResult>> {
+        #[cfg(target_os = "macos")]
+        return platform::macos_stream::diff_stream(stream_id, after_sequence, options);
+
+        #[cfg(not(target_os = "macos"))]
+        Err(Error::new(
+            Status::GenericFailure,
+            "diffScreenStream is only supported on macOS",
         ))
     }
 

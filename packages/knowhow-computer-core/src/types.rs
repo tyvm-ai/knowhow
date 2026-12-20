@@ -218,3 +218,57 @@ pub struct ScreenFrame {
     /// Tightly-packed RGBA8 pixels, row-major, length == width * height * 4.
     pub data: napi::bindgen_prelude::Buffer,
 }
+
+/// Options for `diffScreenStream`. All fields optional.
+#[napi(object)]
+#[derive(Clone, Debug, Default)]
+pub struct ScreenDiffOptions {
+    /// Optional region of interest in virtual-desktop coordinates.
+    /// When omitted, the entire stream frame is diffed.
+    pub roi: Option<Region>,
+    /// Minimum per-channel (R/G/B) absolute difference (0..255) to count a pixel as changed. Default 18.
+    pub pixel_threshold: Option<u32>,
+    /// Tile size in frame pixels for clustering changed pixels (4..128). Default 16.
+    pub tile_size: Option<u32>,
+    /// Minimum changed pixels in a cluster to be reported. Default 2.
+    pub min_changed_pixels: Option<u32>,
+    /// If the fraction of changed pixels in the ROI exceeds this (0..1), treat as a full-screen
+    /// change (e.g. window switch/scroll) and return empty regions with `fullChange: true`. Default 0.25.
+    pub max_changed_fraction: Option<f64>,
+    /// Maximum number of changed regions to return (sorted by changedPixels descending). Default 16.
+    pub max_regions: Option<u32>,
+}
+
+/// A localized changed UI region detected between consecutive stream frames.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct ScreenDiffRegion {
+    /// Bounding box in virtual-desktop coordinates.
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// Weighted centroid of changed pixels in virtual-desktop coordinates.
+    pub cx: f64,
+    pub cy: f64,
+    /// Number of changed frame pixels in this cluster.
+    pub changed_pixels: u32,
+}
+
+/// Result of `diffScreenStream`.
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct ScreenDiffResult {
+    /// Sequence number of the latest frame diffed. Pass as `afterSequence` on the next call.
+    pub sequence: f64,
+    /// Monotonic presentation timestamp of the latest frame (ms).
+    pub captured_at: f64,
+    pub width: u32,
+    pub height: u32,
+    pub has_prev: bool,
+    pub full_change: bool,
+    pub total_changed_pixels: u32,
+    pub changed_fraction: f64,
+    /// Localized changed regions sorted by `changedPixels` descending.
+    pub regions: Vec<ScreenDiffRegion>,
+}

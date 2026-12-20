@@ -31,3 +31,5 @@ dist
 regions.png
 .playwright-mcp
 __pycache__/
+
+**/native/.build/

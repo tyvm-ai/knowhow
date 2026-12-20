@@ -1133,34 +1133,34 @@ export class ComputerService implements ComputerUseService {
     // takes a fresh screencapture per call and has coordinate-system issues on
     // HiDPI displays, so we bypass it here.
     const clamped = await this.clamp(p);
-    const grabbed = await this.grabRawFrame();
-    const { raw, scaleX, scaleY } = grabbed;
-    const px = Math.round(clamped.x * scaleX);
-    const py = Math.round(clamped.y * scaleY);
-    const idx = (py * raw.width + px) * 4;
-    const buf = raw.data as Buffer;
-    if (idx + 2 >= buf.length) return "#000000";
-    const r = buf[idx].toString(16).padStart(2, "0");
-    const g = buf[idx + 1].toString(16).padStart(2, "0");
-    const b = buf[idx + 2].toString(16).padStart(2, "0");
-    return `#${r}${g}${b}`.toUpperCase();
+    return (await this.pixelColors([clamped]))[0];
   }
 
-  /** Sample many desktop points from one captured frame. This is substantially
-   * faster (and temporally consistent) than calling pixelColor repeatedly. */
+  /** Capture once per touched display, preserving the caller's point order. */
   async pixelColors(points: Point[]): Promise<string[]> {
     if (!points.length) return [];
-    const { raw, desktop, scaleX, scaleY } = await this.grabRawFrame();
-    const buf = raw.data as Buffer;
-    return points.map((point) => {
-      const px = Math.max(0, Math.min(raw.width - 1,
-        Math.round((point.x - desktop.x) * scaleX)));
-      const py = Math.max(0, Math.min(raw.height - 1,
-        Math.round((point.y - desktop.y) * scaleY)));
-      const idx = (py * raw.width + px) * 4;
-      const hex = (value: number) => value.toString(16).padStart(2, "0");
-      return `#${hex(buf[idx])}${hex(buf[idx + 1])}${hex(buf[idx + 2])}`.toUpperCase();
+    const displays = await this.getDisplays();
+    const fallback = displays.find(d => d.primary) ?? displays[0];
+    const groups = new Map<number | undefined, number[]>();
+    points.forEach(({ x, y }, index) => {
+      const display = displays.find(({ bounds: b }) => x >= b.x && x < b.x + b.width &&
+        y >= b.y && y < b.y + b.height) ?? fallback;
+      const indices = groups.get(display?.id) ?? [];
+      indices.push(index);
+      groups.set(display?.id, indices);
     });
+    const colors = new Array<string>(points.length);
+    for (const [id, indices] of groups) {
+      const { raw, desktop, scaleX, scaleY } = await this.grabRawFrame(id);
+      const buf = raw.data as Buffer;
+      for (const i of indices) {
+        const px = Math.max(0, Math.min(raw.width - 1, Math.round((points[i].x - desktop.x) * scaleX)));
+        const py = Math.max(0, Math.min(raw.height - 1, Math.round((points[i].y - desktop.y) * scaleY)));
+        const idx = (py * raw.width + px) * 4;
+        colors[i] = `#${buf.toString("hex", idx, idx + 3).toUpperCase()}`;
+      }
+    }
+    return colors;
   }
 
   /**

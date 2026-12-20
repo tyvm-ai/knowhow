@@ -13,6 +13,13 @@ export interface WatchScreenOptions {
   fps?: number;
   /** Number of recent native frames retained. Defaults to 3. */
   framesToKeep?: number;
+  /**
+   * Capture strategy for sdk.watchScreen({ capture }). "stream" (default) tries the native
+   * ScreenCaptureKit stream and falls back to polling if startup fails.
+   * Compatibility diagnostics only: "polling" explicitly bypasses streaming
+   * and captures raw native region frames on demand at `scale`.
+   */
+  capture?: "stream" | "polling";
 }
 
 export interface ScreenFrame {
@@ -109,7 +116,9 @@ export function createScreenWatcher(
   });
   let stopped = false;
   const map = (f: ReturnType<NativeScreenStream["latest"]>): ScreenFrame | null => {
-    if (!f) return null;
+    if (!f || !Number.isSafeInteger(f.sequence) || f.sequence <= 0 ||
+        !Number.isSafeInteger(f.width) || !Number.isSafeInteger(f.height) ||
+        f.width <= 0 || f.height <= 0 || f.data?.length !== f.width * f.height * 4) return null;
     return {
       ...f,
       receivedAt: Date.now(),
@@ -127,7 +136,7 @@ export function createScreenWatcher(
       const deadline = Date.now() + Math.max(0, timeoutMs);
       while (!stopped) {
         const frame = map(native.latest(afterSequence));
-        if (frame) return frame;
+        if (frame && frame.sequence > afterSequence) return frame;
         if (Date.now() >= deadline) return null;
         await new Promise((resolve) => setTimeout(resolve, 2));
       }

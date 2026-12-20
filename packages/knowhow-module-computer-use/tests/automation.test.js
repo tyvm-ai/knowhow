@@ -131,6 +131,29 @@ describe("automation script validation (automations are trusted; no blacklist)",
   });
 });
 
+test("an interrupted live tool call stops the actual in-process runner", async () => {
+  const automation = require("../ts_build/automation");
+  const { computerUseRunAutomation } = require("../ts_build/tools");
+  const { computerToolDefinitions } = require("../ts_build/tools/definitions");
+  const definition = computerToolDefinitions.find(t => t.function.name === "computerUseRunAutomation");
+  expect(definition.function.parameters.usesContext).toBe(true);
+  const name = "__test_voice_interrupt";
+  const load = jest.spyOn(automation, "loadAutomation").mockReturnValue({
+    name, script: "await sdk.runEvery(async () => {}, 10);",
+  });
+  const controller = new AbortController();
+  try {
+    const tools = { getFunctionNames: () => [], getContext: () => ({ ComputerUse: makeFakeService() }) };
+    const running = computerUseRunAutomation.call(tools, name, 2000, {}, { signal: controller.signal });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    controller.abort();
+    expect(JSON.parse(await running).stopped).toBe("manual");
+    expect(automation.getRunning(name)).toBeUndefined();
+  } finally {
+    load.mockRestore();
+  }
+});
+
 describe("AutomationRunner", () => {
   test("runs the perception->action loop live and performs real clicks", async () => {
     const svc = makeFakeService();
@@ -691,6 +714,7 @@ describe("parseAutomationDoc (discoverable skill header)", () => {
       " * @startState the game is running with a gameBoard region defined.",
       " * @endState the game has been auto-clicked until stopped.",
       " * @window Chrome",
+      " * @targetUrl https://example.com/game",
       " */",
       "import { sdk } from '@tyvm/knowhow-module-computer-use';",
       "await sdk.runEvery(async () => {}, 120);",
@@ -702,6 +726,15 @@ describe("parseAutomationDoc (discoverable skill header)", () => {
     expect(doc.startState).toContain("gameBoard");
     expect(doc.endState).toContain("auto-clicked");
     expect(doc.window).toBe("Chrome");
+    expect(doc.targetUrl).toBe("https://example.com/game");
+  });
+
+  test("@targetUrl is optional and omitted when absent", () => {
+    const doc = parseAutomationDoc(
+      ["/**", " * @description no url", " * @window Chrome", " */", "const x = 1;"].join("\n")
+    );
+    expect(doc.window).toBe("Chrome");
+    expect("targetUrl" in doc).toBe(false);
   });
 
   test("supports wrapped multi-line tag text", () => {
@@ -728,15 +761,18 @@ describe("parseAutomationDoc (discoverable skill header)", () => {
       "/**",
       " * @description round-trip doc test.",
       " * @useWhen verifying save attaches the header.",
+      " * @targetUrl https://example.com/saved",
       " */",
       "await sdk.runEvery(async () => {}, 120);",
     ].join("\n");
     const saved = saveAutomation({ name: "__test_doc", script });
     expect(saved.doc).toBeDefined();
     expect(saved.doc.useWhen).toContain("verifying save");
+    expect(saved.doc.targetUrl).toBe("https://example.com/saved");
     expect(saved.filePath).toContain("__test_doc.ts");
     const loaded = loadAutomationSafe("__test_doc");
     expect(loaded.doc.description).toBe("round-trip doc test.");
+    expect(loaded.doc.targetUrl).toBe("https://example.com/saved");
     expect(deleteAutomation("__test_doc")).toBe(true);
   });
 });

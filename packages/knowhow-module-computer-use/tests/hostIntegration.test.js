@@ -9,6 +9,10 @@ const { runWorker } = require("../ts_build/host/worker");
 const { AutomationRunner, setKillSwitchArmed } = require("../ts_build/automation");
 const { setHotkeyProvider } = require("../ts_build/hotkeys");
 
+jest.mock("@tyvm/knowhow/ts_build/src/services/modules/index", () => ({
+  ModulesService: class { loadModulesFromConfig() {} },
+}));
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 2000) => {
   const end = Date.now() + ms;
@@ -147,6 +151,27 @@ d("host integration (fake host)", () => {
     const result = await run;
     expect(result.logs.map((l) => l.data)).toContainEqual("menu-hit");
     client.close();
+  });
+
+  test("worker exposes configured module extensions before the first script line", async () => {
+    const { ModulesService } = require("@tyvm/knowhow/ts_build/src/services/modules/index");
+    const load = jest.spyOn(ModulesService.prototype, "loadModulesFromConfig").mockImplementation(({ Extensions }) => {
+      Extensions.register("test", {
+        type: "computer-use.automation-sdk", name: "hands", create: () => ({ live: () => true }),
+      });
+    });
+    const file = path.join(dir, "hands.ts");
+    fs.writeFileSync(file, `if (!sdk.ext.hands.live()) throw new Error('missing hands');`);
+    try {
+      const code = await runWorker(
+        { name: file },
+        { KNOWHOW_HOST_WORKER_ID: "wid", KNOWHOW_HOST_ENDPOINT: host.sock },
+        svc
+      );
+      expect(code).toBe(0);
+    } finally {
+      load.mockRestore();
+    }
   });
 
   test("runWorker loads the automation, arms from hello, and exits 0 on host stop", async () => {

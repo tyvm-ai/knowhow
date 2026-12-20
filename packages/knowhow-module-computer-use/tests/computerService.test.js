@@ -108,6 +108,7 @@ describe("ComputerService virtual desktop input", () => {
 describe("ComputerService batch pixel sampling", () => {
   test("samples desktop points from one frame with offset and scale mapping", async () => {
     const service = new ComputerService();
+    service.getDisplays = async () => [];
     const data = Buffer.from([
       0x11, 0x22, 0x33, 0xff, 0x44, 0x55, 0x66, 0xff, 0x77, 0x88, 0x99, 0xff,
       0xaa, 0xbb, 0xcc, 0xff, 0xdd, 0xee, 0xff, 0xff, 0x01, 0x02, 0x03, 0xff,
@@ -131,6 +132,21 @@ describe("ComputerService batch pixel sampling", () => {
       "#AABBCC",
     ]);
     expect(service.grabRawFrame).toHaveBeenCalledTimes(1);
+  });
+
+  test('samples interleaved displays once each and maps negative origins for single pixels', async () => {
+    const service = new ComputerService();
+    const displays = [0, -2].map((x, id) => ({ id, primary: id === 0, bounds: { x, y: 0, width: 2, height: 1 } }));
+    service.getDisplays = async () => displays;
+    service.grabRawFrame = jest.fn(async id => ({
+      desktop: displays[id].bounds, scaleX: 1, scaleY: 1,
+      raw: { width: 2, height: 1, data: Buffer.from([id, 0, 0, 255, id, 1, 0, 255]) },
+    }));
+    await expect(service.pixelColors([
+      { x: -1, y: 0 }, { x: 1, y: 0 }, { x: -2, y: 0 },
+    ])).resolves.toEqual(['#010100', '#000100', '#010000']);
+    expect(service.grabRawFrame.mock.calls).toEqual([[1], [0]]);
+    await expect(service.pixelColor({ x: -1, y: 0 })).resolves.toBe('#010100');
   });
 
   test("does not capture a frame for an empty point list", async () => {

@@ -1,3 +1,5 @@
+import { ExtensionsService } from "@tyvm/knowhow/ts_build/src/services/ExtensionsService";
+import type { ModuleContext } from "@tyvm/knowhow/ts_build/src/services/modules/types";
 import { ComputerService } from "../ComputerService";
 import { RustCoreDriver } from "../drivers/RustCoreDriver";
 import { AutomationRunner, loadAutomation, setKillSwitchArmed } from "../automation";
@@ -47,6 +49,7 @@ export async function runWorker(
     token: env.KNOWHOW_CU_WORKER_TOKEN ?? "",
   });
   const provider = new HostHotkeyProvider(client, (m) => console.error(`[host] ${m}`));
+  let onTerm: (() => void) | undefined;
   try {
     // Arming: the host's hello reply reports whether its keyboard hook (kill switch) is live.
     const armed = !!client.helloResult?.killSwitchArmed;
@@ -54,7 +57,9 @@ export async function runWorker(
     setHotkeyProvider(provider);
 
     const spec = loadAutomation(args.name);
+    const extensions = new ExtensionsService();
     const runner = new AutomationRunner(spec, svcFactory(), {
+      extensions,
       maxDurationMs: args.maxDurationMs,
       params: args.params,
       dryRun: !!args.dryRun,
@@ -67,21 +72,32 @@ export async function runWorker(
     provider.bindRunner(runner);
     // Losing the host means losing the kill switch + hotkeys: stop.
     client.on("close", () => runner.ctl.stop());
-    const onTerm = () => runner.ctl.stop();
+    onTerm = () => runner.ctl.stop();
     process.on("SIGTERM", onTerm);
     process.on("SIGINT", onTerm);
+    // Workers don't inherit the CLI's registry. Load configured providers after
+    // chdir and host authentication, with stop handling already connected.
+    try {
+      const { ModulesService } = await import("@tyvm/knowhow/ts_build/src/services/modules/index");
+      await new ModulesService().loadModulesFromConfig({ Extensions: extensions } as ModuleContext);
+    } catch (err) {
+      console.warn(`[computer] Extension load warning: ${String(err)}`);
+    }
+    if (runner.ctl.stopped) return 0;
     console.log(`worker ${workerId} running automation "${args.name}" (killSwitchArmed=${armed})`);
     const result = await runner.run();
     console.log(
       `worker done: ${JSON.stringify({ stopped: result.stopped, error: result.error, elapsedMs: result.elapsedMs })}`
     );
-    process.off("SIGTERM", onTerm);
-    process.off("SIGINT", onTerm);
     return result.error ? 1 : 0;
   } catch (e: any) {
     console.error(`worker error: ${e?.message ?? e}`);
     return 1;
   } finally {
+    if (onTerm) {
+      process.off("SIGTERM", onTerm);
+      process.off("SIGINT", onTerm);
+    }
     setHotkeyProvider(null);
     provider.dispose();
     client.close();

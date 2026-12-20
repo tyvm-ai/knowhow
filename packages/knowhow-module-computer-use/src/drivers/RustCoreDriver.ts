@@ -274,7 +274,9 @@ export class RustCoreDriver implements ComputerDriver {
           capturedAt: frame.capturedAt,
           width: frame.width,
           height: frame.height,
-          data: Buffer.from(frame.data),
+          // ring_latest already copies into an owned N-API Buffer, independent
+          // of ring reuse and stream teardown. Don't copy the full frame twice.
+          data: Buffer.isBuffer(frame.data) ? frame.data : Buffer.from(frame.data),
         };
       },
       stop: () => {

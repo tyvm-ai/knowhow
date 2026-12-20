@@ -26,6 +26,14 @@ import { storedBounds, isRegionShape, toShape } from "./regionShape";
 import * as hostOps from "./host/hostOps";
 import { ensureHost, hostBinaryPath, hostWarnings, probeHost, settledHostStatus } from "./host/hostLauncher";
 import { ExtensionsService } from "@tyvm/knowhow/ts_build/src/services/ExtensionsService";
+import { getHtmlOverlayService } from "./htmlOverlay";
+import {
+  deleteOverlayPreset,
+  listOverlayPresets,
+  loadOverlayPreset,
+  saveCurrentOverlay,
+  unloadOverlayPreset,
+} from "./overlayPresets";
 
 /**
  * Register `knowhow computer <verb>` CLI subcommands on the passed Program.
@@ -1096,7 +1104,7 @@ export function registerComputerCli(
 
       // Model selection precedence: CLI flag > config preset > sensible default.
       // Default model is chosen for strong computer-use / GUI-grounding perf.
-      const DEFAULT_CU_MODEL = "gpt-5.6-luna";
+      const DEFAULT_CU_MODEL = "gpt-6-luna";
       const provider = opts.provider || cliOpts.agentProvider;
       const model = opts.model || cliOpts.agentModel || DEFAULT_CU_MODEL;
 
@@ -1143,4 +1151,147 @@ export function registerComputerCli(
         });
       });
     });
+
+  // ── overlays (save/load/unload/list/delete/clear) ───────────────────────
+  const attachOverlaySubcommands = (parent: Command) => {
+    const resolveRow = (value: string, names: string[], active = false) => {
+      if (names.includes(value)) return value;
+      const row = /^#?(\d+)$/.exec(value);
+      if (row && names[Number(row[1]) - 1]) return names[Number(row[1]) - 1];
+      throw new Error(`Unknown overlay "${value}". Run knowhow overlays list${active ? " --active" : ""} for names and numbers.`);
+    };
+    const presetName = (value: string) => resolveRow(value, listOverlayPresets().map(p => p.name));
+
+    parent
+      .command("restart")
+      .description("Restart the shared overlay daemon and remount active layers")
+      .option("--clear", "Start without restoring layers")
+      .action(async (opts) => {
+        const state = await getHtmlOverlayService().restart(!opts.clear);
+        console.log(`Overlay daemon running (PID ${state.daemonPid}, ${state.layers.length} active layers).`);
+      });
+
+    parent
+      .command("list", { isDefault: true })
+      .description("List saved overlay presets (or currently mounted layers with --active)")
+      .option("--active", "Show currently mounted overlay layers instead of saved presets")
+      .option("--json", "Output raw JSON")
+      .action(async (opts) => {
+        if (opts.active) {
+          const state = await getHtmlOverlayService().getStateAsync();
+          if (opts.json) {
+            console.log(JSON.stringify(state, null, 2));
+            return;
+          }
+          if (!state.layers.length) {
+            console.log("No active overlay layers.");
+            return;
+          }
+          for (const [i, l] of state.layers.entries()) {
+            console.log(
+              `${i + 1}. ${l.id} (${l.x ?? 0},${l.y ?? 0} ${l.width ?? "auto"}x${l.height ?? "auto"})`
+            );
+          }
+          return;
+        }
+        const presets = listOverlayPresets();
+        if (opts.json) {
+          console.log(JSON.stringify(presets, null, 2));
+          return;
+        }
+        if (!presets.length) {
+          console.log("No saved overlays found in ~/.knowhow/overlays/");
+          return;
+        }
+        for (const [i, p] of presets.entries()) {
+          const desc = p.description ? ` — ${p.description}` : "";
+          console.log(`${i + 1}. ${p.name} (${p.layerCount} layer${p.layerCount === 1 ? "" : "s"}: ${p.layerIds.join(", ")})${desc}`);
+        }
+      });
+
+    parent
+      .command("save <name>")
+      .description("Save currently mounted overlay layers to ~/.knowhow/overlays/<name>.json")
+      .option("--layers <ids...>", "Only save specific layer IDs")
+      .option("-d, --description <text>", "Optional description for the preset")
+      .action(async (name: string, opts) => {
+        const saved = await saveCurrentOverlay(name, {
+          layerIds: opts.layers,
+          description: opts.description,
+        });
+        console.log(
+          `Saved overlay "${saved.name}" (${saved.layerCount} layer${saved.layerCount === 1 ? "" : "s"}: ${saved.layerIds.join(", ")}) -> ${saved.filePath}`
+        );
+      });
+
+    parent
+      .command("load <name>")
+      .description("Mount a saved overlay by name or list number")
+      .option("--clear", "Clear all currently mounted layers before loading")
+      .action(async (name: string, opts) => {
+        const res = await loadOverlayPreset(presetName(name), { clearFirst: Boolean(opts.clear) });
+        console.log(
+          `Loaded overlay "${res.name}" (${res.mountedLayerIds.length} layer${res.mountedLayerIds.length === 1 ? "" : "s"}: ${res.mountedLayerIds.join(", ")})`
+        );
+      });
+
+    parent
+      .command("unload <name>")
+      .description("Unmount a saved overlay by name or list number")
+      .option("--active", "Target a single layer by ID or number from list --active")
+      .action(async (name: string, opts) => {
+        if (opts.active) {
+          const overlay = getHtmlOverlayService();
+          const id = resolveRow(name, (await overlay.getStateAsync()).layers.map(l => l.id), true);
+          await overlay.unmountLayer(id);
+          console.log(`Unloaded layer "${id}".`);
+          return;
+        }
+        const res = await unloadOverlayPreset(presetName(name));
+        console.log(
+          `Unloaded overlay "${res.name}" (${res.unmountedLayerIds.length} layer${res.unmountedLayerIds.length === 1 ? "" : "s"}: ${res.unmountedLayerIds.join(", ")})`
+        );
+      });
+
+    parent
+      .command("delete <name>")
+      .description("Delete a saved overlay preset file")
+      .action((name: string) => {
+        const res = deleteOverlayPreset(name);
+        if (res.deleted) {
+          console.log(`Deleted overlay preset "${res.name}" (${res.filePath})`);
+        } else {
+          console.log(`Overlay preset "${res.name}" not found.`);
+        }
+      });
+
+    parent
+      .command("clear [id]")
+      .description("Clear a specific mounted overlay layer by id, or all mounted layers")
+      .action(async (id?: string) => {
+        const overlay = getHtmlOverlayService();
+        if (id) {
+          await overlay.unmountLayer(id);
+          console.log(`Cleared overlay layer "${id}".`);
+        } else {
+          await overlay.clear();
+          console.log("Cleared all overlay layers.");
+        }
+      });
+  };
+
+  const computerOverlaysCmd = cmd
+    .command("overlays")
+    .description("Save, load, unload, list, and clear desktop overlay presets");
+  attachOverlaySubcommands(computerOverlaysCmd);
+
+  const hasTopLevelOverlays = (program.commands || []).some(
+    (c: any) => c.name && c.name() === "overlays"
+  );
+  if (!hasTopLevelOverlays) {
+    const topOverlaysCmd = program
+      .command("overlays")
+      .description("Save, load, unload, list, and clear desktop overlay presets");
+    attachOverlaySubcommands(topOverlaysCmd);
+  }
 }

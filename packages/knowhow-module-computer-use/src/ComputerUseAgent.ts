@@ -9,7 +9,7 @@ export class ComputerUseAgent extends BaseAgent {
 
   constructor(
     context: AgentContext,
-    model = "gpt-5.6-luna",
+    model = "gpt-6-luna",
     provider: any = "openai"
   ) {
     super(context);
@@ -24,10 +24,14 @@ export class ComputerUseAgent extends BaseAgent {
 
   async getInitialMessages(userInput: string): Promise<Message[]> {
     const instructions = COMPUTER_USE_PROMPT.replace(/\nTask:\n\{text\}\s*$/, "");
+    const operator = this.tools.getTool("voiceEngineer");
     return [
       {
         role: "system",
-        content:
+        content: operator ? [
+          ...instructions.split("\n").filter(line => !/execCommand|browser MCP|computerUseListAutomations|sdk\./.test(line)),
+          "You are the voice desktop operator. Use the available desktop tools directly. Delegate all automation discovery, review, editing and dry runs to voiceEngineer. Never use a shell or terminal. Only launch a READY handoff with current user consent.",
+        ].join("\n") :
           `${instructions}\n\nYou are being controlled conversationally by voice. ` +
           "Keep spoken responses concise and act promptly. Your computerUse* tools (including " +
           "screen/displays, mouse/keyboard, accessibility, and the persistent multi-monitor " +

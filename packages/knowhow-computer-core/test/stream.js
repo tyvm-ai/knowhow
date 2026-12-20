@@ -38,6 +38,16 @@ async function main() {
   const frame2 = core.latestScreenFrame(streamId, frame.sequence);
   console.log(`── second poll (afterSequence=${frame.sequence}) → sequence=${frame2 ? frame2.sequence : 'null'} ──`);
 
+  await sleep(200);
+  console.log('── diffScreenStream ──');
+  const diff = core.diffScreenStream(streamId, 0, {
+    pixelThreshold: 18,
+    tileSize: 16,
+    minChangedPixels: 2,
+    maxChangedFraction: 0.25,
+  });
+  console.log(`  diff:`, diff ? { sequence: diff.sequence, hasPrev: diff.hasPrev, fullChange: diff.fullChange, totalChangedPixels: diff.totalChangedPixels, regions: diff.regions.length } : null);
+
   console.log('── stopScreenStream ──');
   core.stopScreenStream(streamId);
 

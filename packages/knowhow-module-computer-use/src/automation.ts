@@ -24,7 +24,7 @@ import {
   ReadTextOptions,
 } from "./ComputerService";
 import { resolveRegionAsync } from "./regions";
-import { RustCoreDriver } from "./drivers/RustCoreDriver";
+import { RustCoreDriver, RawScreenshot } from "./drivers/RustCoreDriver";
 import {
   createObjectTracker,
   createScreenWatcher,
@@ -185,6 +185,8 @@ export interface AutomationDoc {
   startState?: string;
   endState?: string;
   window?: string;
+  /** Optional page URL the automation expects to be open (browser automations). */
+  targetUrl?: string;
   notes?: string;
 }
 
@@ -222,10 +224,22 @@ export interface AutomationLogEntry {
   data: any;
 }
 
+export interface CaptureReport {
+  requested: 'default' | 'stream' | 'polling';
+  effective: 'stream' | 'polling';
+  reason: 'started' | 'explicit' | 'permission-denied' | 'startup-failed' | 'no-first-frame';
+  warning?: string;
+  error?: string;
+  pid: number;
+  executable: string;
+}
+
 export interface AutomationRunResult {
+  capture: CaptureReport[];
   name: string;
   elapsedMs: number;
   stopped: "duration" | "manual" | "completed" | "error";
+  scriptStopped?: boolean;
   error?: string;
   actions: AutomationAction[];
   actionCount: number;
@@ -605,6 +619,7 @@ export function automationPath(name: string): string {
  *   @startState   what the screen must look like BEFORE running
  *   @endState     what the screen will look like AFTER it finishes
  *   @window       the required window (title/app) it operates on
+ *   @targetUrl    optional URL the automation expects to be open (browser automations)
  *   @notes        anything else worth knowing (limits, caveats)
  * Tag text may wrap onto continuation lines. Returns undefined when no
  * recognizable header is present.
@@ -626,6 +641,7 @@ export function parseAutomationDoc(script: string): AutomationDoc | undefined {
     "startstate",
     "endstate",
     "window",
+    "targeturl",
     "notes",
   ]);
   for (const rawLine of body.split("\n")) {
@@ -645,6 +661,7 @@ export function parseAutomationDoc(script: string): AutomationDoc | undefined {
     startState: tags["startstate"],
     endState: tags["endstate"],
     window: tags["window"],
+    targetUrl: tags["targeturl"],
     notes: tags["notes"],
   };
   // Drop empty keys for a tidy summary.
@@ -1101,6 +1118,7 @@ export interface RunOptions {
   gatePollMs?: number;
   /** Optional callback for streamed telemetry (e.g. push to the coach). */
   onLog?: (entry: AutomationLogEntry) => void;
+  onCapture?: (report: CaptureReport) => void;
   /**
    * Delay (ms) between the SDK's moveMouse and the click inside clickAt so the
    * OS commits the new cursor position before the button event — otherwise a
@@ -1134,6 +1152,25 @@ export class AutomationRunner {
   readonly spec: AutomationSpec;
   private svc: ComputerService;
   private opts: RunOptions;
+  private captureModes = new Set<string>();
+  private capture = new Map<string, CaptureReport>();
+
+  /** Bounded counters only: never expose keystrokes, frames or arbitrary script logs. */
+  performanceSnapshot() {
+    const elapsedMs = this.elapsed();
+    const pausedMs = this.pausedAccumMs + (this.pauseStartedAt ? this.now() - this.pauseStartedAt : 0);
+    let actions = 0, last = 0;
+    for (const action of this.actions) {
+      if (action.suppressed) continue;
+      actions++;
+      last = action.t;
+    }
+    return {
+      elapsedMs, pausedMs, actions, suppressed: this.actions.length - actions,
+      idleMs: elapsedMs - last, captureModes: [...this.captureModes],
+      activeActionsPerSec: elapsedMs > pausedMs ? +(1000 * actions / (elapsedMs - pausedMs)).toFixed(2) : null,
+    };
+  }
   private startedAt = 0;
   private pausedAccumMs = 0;
   private pauseStartedAt = 0;
@@ -1189,6 +1226,7 @@ export class AutomationRunner {
     return this.guiService;
   }
 
+  private scriptStopped = false;
   readonly ctl: AutomationControl = {
     paused: false,
     stopped: false,
@@ -1583,7 +1621,16 @@ export class AutomationRunner {
     const sdk: AutomationSDK = {
       params,
       worldlines,
-      ctl: this.ctl,
+      // Preserve live pause/window state while distinguishing SDK and host stops.
+      ctl: new Proxy(this.ctl, {
+        get(target, key) {
+          if (key !== 'stop') return Reflect.get(target, key);
+          return () => {
+            if (!target.stopped) self.scriptStopped = true;
+            target.stop();
+          };
+        },
+      }),
       runEvery: async (callback, intervalMs, opts) => {
         if (typeof callback !== "function") {
           throw new Error("sdk.runEvery(callback, intervalMs) requires a function.");
@@ -1734,40 +1781,93 @@ export class AutomationRunner {
         }
         const resolved = await resolveRegionAsync(o.region as any, () => svc.getActiveWindow());
         const region = resolved ?? { x: 0, y: 0, ...(await svc.screenSize()) };
-        let watcher: ScreenWatcher;
-        try {
-          watcher = createScreenWatcher(
-            driver,
-            { ...o, region },
-            (frame, label, options) => self.recordFrame(frame, label, options),
-            () => !self.opts.dryRun
-          );
-        } catch (streamError) {
-          // ScreenCaptureKit streaming can be unavailable to a freshly spawned
-          // CLI process even when one-shot capture is permitted. Preserve the
-          // watcher contract with demand-driven screenshots so evidence-backed
-          // automations still run (at a lower frame rate) via `knowhow computer`.
-          self.emit({ screenWatcher: "polling-fallback", error: String(streamError) });
+        let watcher: ScreenWatcher | undefined;
+        const { capture: captureMode, ...watchOpts } = o;
+        const forcePolling = captureMode === "polling";
+        let error: string | undefined;
+        if (!forcePolling) {
+          try {
+            watcher = createScreenWatcher(
+              driver,
+              { ...watchOpts, region },
+              (frame, label, options) => self.recordFrame(frame, label, options),
+              () => !self.opts.dryRun
+            );
+            // A successful start is not evidence of frame delivery. Reading
+            // sequence zero is non-consuming; the caller can still read it.
+            if (!await watcher.nextFrame(0, 1000)) throw Error('No first stream frame within 1000ms');
+          } catch (streamError) {
+            try { watcher?.stop(); } catch { /* preserve startup diagnostic */ }
+            watcher = undefined;
+            error = String(streamError).slice(0, 500);
+          }
+        }
+        const mode = watcher ? 'stream' : forcePolling ? 'polling' : 'polling-fallback';
+        self.captureModes.add(mode);
+        const denied = /SCStreamErrorDomain.*-3801|declined TCC|screen (recording|capture) permission denied/i.test(error ?? '');
+        const report: CaptureReport = {
+          requested: captureMode ?? 'default', effective: watcher ? 'stream' : 'polling',
+          reason: watcher ? 'started' : forcePolling ? 'explicit' : denied ? 'permission-denied' :
+            error?.includes('No first stream frame') ? 'no-first-frame' : 'startup-failed',
+          error, pid: process.pid, executable: process.execPath,
+          warning: watcher ? undefined : forcePolling
+            ? 'Slower polling explicitly selected by the script or its parameters. Omit capture to try streaming.'
+            : denied
+              ? 'Screen capture access denied. Using slower polling. For faster streaming, check Screen Recording access for the automation host in macOS Privacy & Security, then restart that host.'
+              : 'Screen streaming failed to start. Using slower polling. Check the capture error before retrying.',
+        };
+        const key = `${report.requested}:${report.reason}`;
+        if (!self.capture.has(key)) {
+          self.capture.set(key, report);
+          self.emit({ screenWatcher: mode, ...report });
+          try { self.opts.onCapture?.(report); } catch { /* diagnostics only */ }
+        }
+        if (!watcher) {
+          // Polling watcher: one-shot native region capture at the requested
+          // scale, handed over as raw RGBA. This skips the PNG/JPEG encode and
+          // sharp decode of the old fallback and downsamples natively.
+          const scale = watchOpts.scale ?? 0.25;
+          if (!(scale > 0 && scale <= 1)) throw new Error("watchScreen scale must be in (0, 1]");
           let sequence = 0;
           let last: ScreenFrame | null = null;
           let stopped = false;
-          const capture = async (): Promise<ScreenFrame | null> => {
+          let inflight: Promise<ScreenFrame | null> | null = null;
+          const grab = async (): Promise<ScreenFrame | null> => {
             if (stopped) return null;
-            const encoded = await svc.screenshot({ region });
-            const decoded = await sharpFactory(encoded).ensureAlpha().raw()
-              .toBuffer({ resolveWithObject: true });
+            const raw = (await driver.screenshot({
+              region,
+              displayId: watchOpts.displayId,
+              captureScale: scale < 1 ? scale : undefined,
+            })) as unknown as RawScreenshot;
+            if (stopped) return null;
+            let width: number, height: number, data: Buffer;
+            if (raw && (raw as any).__raw === true) {
+              ({ width, height, data } = raw);
+            } else {
+              const decoded = await sharpFactory(raw as unknown as Buffer).ensureAlpha().raw()
+                .toBuffer({ resolveWithObject: true });
+              ({ data } = decoded);
+              width = decoded.info.width;
+              height = decoded.info.height;
+            }
+            const now = Date.now();
             last = {
-              data: decoded.data,
-              width: decoded.info.width,
-              height: decoded.info.height,
+              data, width, height,
               sequence: ++sequence,
-              capturedAt: Date.now(),
-              receivedAt: Date.now(),
+              capturedAt: now,
+              receivedAt: now,
               region: { ...region },
-              scaleX: decoded.info.width / region.width,
-              scaleY: decoded.info.height / region.height,
+              scaleX: width / region.width,
+              scaleY: height / region.height,
             };
             return last;
+          };
+          // Coalesce concurrent callers onto a single in-flight capture.
+          const capture = (): Promise<ScreenFrame | null> => {
+            if (!inflight) {
+              inflight = grab().finally(() => { inflight = null; });
+            }
+            return inflight;
           };
           watcher = {
             region: { ...region },
@@ -1823,7 +1923,7 @@ export class AutomationRunner {
         }
         const resolved = await resolveRegionAsync(o.region as any, () => svc.getActiveWindow());
         const region = resolved ?? { x: 0, y: 0, ...(await svc.screenSize()) };
-        const watcher = createScreenWatcher(driver, { ...o, region });
+        const watcher = await sdk.watchScreen({ ...o, region });
         const tracker = createObjectTracker(watcher, { ...o, region });
         const stop = tracker.stop.bind(tracker);
         const dispose = () => { stop(); self.streamDisposers.delete(dispose); };
@@ -2426,8 +2526,10 @@ export class AutomationRunner {
 
     return {
       name: this.spec.name,
+      capture: [...this.capture.values()],
       elapsedMs: this.elapsed(),
       stopped,
+      scriptStopped: this.scriptStopped,
       error,
       actions: this.actions,
       actionCount: this.actions.length,

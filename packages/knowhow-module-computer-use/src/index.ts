@@ -12,6 +12,7 @@ import * as computerTools from "./tools";
 
 export { ComputerService } from "./ComputerService";
 export { HtmlOverlayService, getHtmlOverlayService } from "./htmlOverlay";
+export * from "./overlayPresets";
 export { RustCoreDriver } from "./drivers/RustCoreDriver";
 export { ComputerUseAgent } from "./ComputerUseAgent";
 export * from "./tools";

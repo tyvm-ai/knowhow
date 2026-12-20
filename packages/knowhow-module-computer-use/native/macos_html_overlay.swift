@@ -12,19 +12,34 @@ final class OverlayPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+final class OverlayWebView: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 final class ScreenOverlay {
     let index: Int
-    let isPrimary: Bool
-    let cgX: Double
-    let cgY: Double
-    let width: Double
-    let height: Double
+    var isPrimary: Bool
+    var cgX: Double
+    var cgY: Double
+    var width: Double
+    var height: Double
     let panel: OverlayPanel
     let webView: WKWebView
+    var frame: NSRect
+    // CGDirectDisplayID (NSScreenNumber) this panel belongs to; 0 when unknown.
+    let displayID: UInt32
+    // False while the display is disconnected (the panel is hidden and ignores gaze/pointer).
+    var active = true
     var isReady = false
+    // Interactive (click-capturing) rects in local top-left CSS coordinates.
+    var interactiveRects: [NSRect] = []
+    var lastInside = false
+    var lastGazeInside = false
 
-    init(index: Int, isPrimary: Bool, cgX: Double, cgY: Double, frame: NSRect, delegate: WKNavigationDelegate) {
+    init(index: Int, isPrimary: Bool, cgX: Double, cgY: Double, frame: NSRect, displayID: UInt32 = 0, delegate: WKNavigationDelegate & WKScriptMessageHandler) {
         self.index = index
+        self.displayID = displayID
+        self.frame = frame
         self.isPrimary = isPrimary
         self.cgX = cgX
         self.cgY = cgY
@@ -44,12 +59,35 @@ final class ScreenOverlay {
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.isReleasedWhenClosed = false
+        panel.acceptsMouseMovedEvents = true
 
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.mediaTypesRequiringUserActionForPlayback = []
 
-        let webView = WKWebView(frame: NSRect(origin: .zero, size: frame.size), configuration: config)
+        // Helper API for selective hit-testing: window.knowhowOverlay.setInteractiveRegions(rects)
+        let helperJS = """
+        (function() {
+          if (window.knowhowOverlay) return;
+          window.knowhowOverlay = {
+            setInteractiveRegions: function(rects) {
+              var list = Array.isArray(rects) ? rects : [];
+              var clean = list.map(function(r) {
+                return { x: Number(r.x) || 0, y: Number(r.y) || 0, width: Number(r.width) || 0, height: Number(r.height) || 0 };
+              });
+              window.webkit.messageHandlers.knowhowInteractive.postMessage({ rects: clean });
+              return clean.length;
+            },
+            clearInteractiveRegions: function() { return this.setInteractiveRegions([]); }
+          };
+        })();
+        """
+        config.userContentController.addUserScript(
+            WKUserScript(source: helperJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
+        config.userContentController.add(delegate, name: "knowhowInteractive")
+
+        let webView = OverlayWebView(frame: NSRect(origin: .zero, size: frame.size), configuration: config)
         webView.autoresizingMask = [.width, .height]
         webView.navigationDelegate = delegate
         webView.setValue(false, forKey: "drawsBackground")
@@ -73,8 +111,15 @@ final class ScreenOverlay {
     }
 }
 
-final class OverlayController: NSObject, WKNavigationDelegate {
+final class OverlayController: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     private var overlays: [ScreenOverlay] = []
+    private var globalInteractive = false
+    private var primaryHeight: Double = 0
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
+    private var lastPointerTime: TimeInterval = 0
+    private var trailingScheduled = false
+    private let pointerInterval: TimeInterval = 0.016
     private var allReady = false
     private var pendingCommands: [[String: Any]] = []
 
@@ -85,6 +130,7 @@ final class OverlayController: NSObject, WKNavigationDelegate {
             return
         }
         let primaryHeight = Double(primary.frame.size.height)
+        self.primaryHeight = primaryHeight
 
         let baseHTML = """
         <!DOCTYPE html>
@@ -233,11 +279,216 @@ final class OverlayController: NSObject, WKNavigationDelegate {
                 cgX: cgX,
                 cgY: cgY,
                 frame: f,
+                displayID: OverlayController.displayID(of: screen),
                 delegate: self
             )
             overlays.append(ov)
             ov.webView.loadHTMLString(baseHTML, baseURL: URL(string: "https://localhost/"))
         }
+        startPointerMonitors()
+        startScreenWatchdog()
+    }
+
+    // MARK: - Display topology changes
+
+    static func displayID(of screen: NSScreen) -> UInt32 {
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        return (screen.deviceDescription[key] as? NSNumber)?.uint32Value ?? 0
+    }
+
+    /// macOS relocates windows when a display sleeps, disconnects or is rearranged, and never moves them back.
+    /// Re-pin every panel to its NSScreen (and recompute the CG offsets used for gaze/pointer/mount math).
+    func syncScreens() {
+        let screens = NSScreen.screens
+        guard let primary = screens.first else { return }
+        primaryHeight = Double(primary.frame.size.height)
+        var seen = Set<UInt32>()
+        for (idx, screen) in screens.enumerated() {
+            let id = OverlayController.displayID(of: screen)
+            seen.insert(id)
+            guard let ov = overlays.first(where: { $0.displayID == id && id != 0 }) ?? (id == 0 ? overlays.first(where: { $0.displayID == 0 && $0.index == idx }) : nil) else { continue }
+            let f = screen.frame
+            ov.frame = f
+            ov.isPrimary = idx == 0
+            ov.cgX = Double(f.origin.x)
+            ov.cgY = primaryHeight - Double(f.origin.y + f.size.height)
+            ov.width = Double(f.size.width)
+            ov.height = Double(f.size.height)
+            if !ov.active || ov.panel.frame != f || !windowServerBoundsMatch(ov) {
+                // Nudge first: setFrame to an identical frame is a no-op even if the window server moved the window.
+                ov.panel.setFrame(f.offsetBy(dx: 1, dy: 1), display: false)
+                ov.panel.setFrame(f, display: true)
+            }
+            if !ov.active || !ov.panel.isVisible {
+                ov.panel.orderFrontRegardless()
+            }
+            ov.active = true
+        }
+        for ov in overlays where !seen.contains(ov.displayID) && ov.active {
+            // Display went away: hide its panel so macOS' relocation does not draw a duplicate on another monitor.
+            ov.active = false
+            ov.lastInside = false
+            ov.lastGazeInside = false
+            ov.panel.orderOut(nil)
+        }
+    }
+
+    /// True when the window server places the panel where its display is (AppKit's own frame can be stale after a relocation).
+    private func windowServerBoundsMatch(_ ov: ScreenOverlay) -> Bool {
+        let number = ov.panel.windowNumber
+        guard number > 0,
+              let infos = CGWindowListCreateDescriptionFromArray([NSNumber(value: number)] as CFArray) as? [[String: Any]],
+              let info = infos.first,
+              let b = info[kCGWindowBounds as String] as? [String: Any],
+              let x = (b["X"] as? NSNumber)?.doubleValue, let y = (b["Y"] as? NSNumber)?.doubleValue,
+              let w = (b["Width"] as? NSNumber)?.doubleValue, let h = (b["Height"] as? NSNumber)?.doubleValue else { return true }
+        return abs(x - ov.cgX) < 1 && abs(y - ov.cgY) < 1 && abs(w - ov.width) < 1 && abs(h - ov.height) < 1
+    }
+
+    private func startScreenWatchdog() {
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.syncScreens()
+        }
+        // Panels can also be displaced without a notification (sleep/wake, Spaces), so re-check cheaply.
+        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in self?.syncScreens() }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    // MARK: - Pointer / gaze forwarding and selective hit-testing
+
+    private let pointerMask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+
+    private func startPointerMonitors() {
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: pointerMask) { [weak self] _ in
+            self?.throttledPointerUpdate()
+        }
+        // Local monitor: events delivered to our own windows (when a region is interactive).
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: pointerMask) { [weak self] event in
+            self?.throttledPointerUpdate()
+            return event
+        }
+    }
+
+    private func throttledPointerUpdate() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = now - lastPointerTime
+        if elapsed >= pointerInterval {
+            lastPointerTime = now
+            updatePointer()
+        } else if !trailingScheduled {
+            // Trailing update so the final position (and hit-testing state) is never stale.
+            trailingScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + (pointerInterval - elapsed)) { [weak self] in
+                guard let self = self else { return }
+                self.trailingScheduled = false
+                self.lastPointerTime = ProcessInfo.processInfo.systemUptime
+                self.updatePointer()
+            }
+        }
+    }
+
+    private func localPoint(_ ov: ScreenOverlay, cocoaX: Double, cocoaY: Double) -> (x: Double, y: Double, inside: Bool) {
+        let lx = cocoaX - Double(ov.frame.minX)
+        let ly = Double(ov.frame.maxY) - cocoaY
+        let inside = ov.active && lx >= 0 && lx < ov.width && ly >= 0 && ly < ov.height
+        return (lx, ly, inside)
+    }
+
+    private func updatePointer() {
+        guard allReady else { return }
+        let loc = NSEvent.mouseLocation
+        let globalX = Double(loc.x)
+        let globalY = primaryHeight - Double(loc.y)
+        for ov in overlays {
+            let p = localPoint(ov, cocoaX: Double(loc.x), cocoaY: Double(loc.y))
+            applyHitTesting(ov, x: p.x, y: p.y, inside: p.inside)
+            // Only forward while inside, plus one final "outside" notification.
+            if p.inside || ov.lastInside {
+                forwardEvent(ov, kind: "pointer", x: p.x, y: p.y, globalX: globalX, globalY: globalY, inside: p.inside, extra: [:])
+            }
+            ov.lastInside = p.inside
+        }
+    }
+
+    private func applyHitTesting(_ ov: ScreenOverlay, x: Double, y: Double, inside: Bool) {
+        var shouldCapture = globalInteractive
+        if !shouldCapture && inside {
+            for r in ov.interactiveRects where x >= Double(r.minX) && x <= Double(r.maxX) && y >= Double(r.minY) && y <= Double(r.maxY) {
+                shouldCapture = true
+                break
+            }
+        }
+        let ignore = !shouldCapture
+        if ov.panel.ignoresMouseEvents != ignore {
+            ov.panel.ignoresMouseEvents = ignore
+        }
+    }
+
+    private func refreshHitTesting() {
+        let loc = NSEvent.mouseLocation
+        for ov in overlays {
+            let p = localPoint(ov, cocoaX: Double(loc.x), cocoaY: Double(loc.y))
+            applyHitTesting(ov, x: p.x, y: p.y, inside: p.inside)
+        }
+    }
+
+    private func forwardEvent(_ ov: ScreenOverlay, kind: String, x: Double, y: Double, globalX: Double, globalY: Double, inside: Bool, extra: [String: Any]) {
+        var detail: [String: Any] = ["x": x, "y": y, "globalX": globalX, "globalY": globalY, "inside": inside]
+        for (k, v) in extra { detail[k] = v }
+        guard JSONSerialization.isValidJSONObject(detail),
+              let data = try? JSONSerialization.data(withJSONObject: detail),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let isGaze = kind == "gaze"
+        let globalName = isGaze ? "__knowhowGaze" : "__knowhowPointer"
+        let eventName = isGaze ? "knowhow:gaze" : "knowhow:pointer"
+        let cssPrefix = isGaze ? "--knowhow-gaze" : "--knowhow-mouse"
+        let js = """
+        (function() {
+          var d = \(json);
+          window.\(globalName) = d;
+          var s = document.documentElement.style;
+          s.setProperty('\(cssPrefix)-x', d.x + 'px');
+          s.setProperty('\(cssPrefix)-y', d.y + 'px');
+          window.dispatchEvent(new CustomEvent('\(eventName)', { detail: d }));
+        })();
+        """
+        ov.webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private func handleGaze(_ cmd: [String: Any]) {
+        guard let gx = (cmd["x"] as? NSNumber)?.doubleValue,
+              let gy = (cmd["y"] as? NSNumber)?.doubleValue else { return }
+        var extra: [String: Any] = [:]
+        if let snapped = cmd["snapped"] { extra["snapped"] = snapped }
+        if let el = cmd["snappedElement"] { extra["snappedElement"] = el }
+        // Global CG (top-left origin) -> per-screen local coordinates.
+        for ov in overlays {
+            let lx = gx - ov.cgX
+            let ly = gy - ov.cgY
+            let inside = ov.active && lx >= 0 && lx < ov.width && ly >= 0 && ly < ov.height
+            if inside || ov.lastGazeInside {
+                forwardEvent(ov, kind: "gaze", x: lx, y: ly, globalX: gx, globalY: gy, inside: inside, extra: extra)
+            }
+            ov.lastGazeInside = inside
+        }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "knowhowInteractive",
+              let body = message.body as? [String: Any],
+              let rawRects = body["rects"] as? [[String: Any]] else { return }
+        guard let ov = overlays.first(where: { $0.webView === message.webView }) else { return }
+        var rects: [NSRect] = []
+        for r in rawRects {
+            let x = (r["x"] as? NSNumber)?.doubleValue ?? 0
+            let y = (r["y"] as? NSNumber)?.doubleValue ?? 0
+            let w = (r["width"] as? NSNumber)?.doubleValue ?? 0
+            let h = (r["height"] as? NSNumber)?.doubleValue ?? 0
+            if w > 0 && h > 0 { rects.append(NSRect(x: x, y: y, width: w, height: h)) }
+        }
+        ov.interactiveRects = rects
+        if rects.isEmpty && !globalInteractive { ov.panel.ignoresMouseEvents = true }
+        refreshHitTesting()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -302,7 +553,13 @@ final class OverlayController: NSObject, WKNavigationDelegate {
 
     private func handleCommand(_ cmd: [String: Any]) {
         let reqId = cmd["reqId"] as? String ?? ""
-        let op = cmd["op"] as? String ?? ""
+        let op = cmd["op"] as? String ?? cmd["cmd"] as? String ?? ""
+
+        if op == "gaze" {
+            handleGaze(cmd)
+            if !reqId.isEmpty { sendResponse(["reqId": reqId, "ok": true]) }
+            return
+        }
 
         if op == "quit" {
             sendResponse(["reqId": reqId, "ok": true])
@@ -321,9 +578,11 @@ final class OverlayController: NSObject, WKNavigationDelegate {
 
         if op == "setInteractive" {
             let interactive = cmd["interactive"] as? Bool ?? false
+            globalInteractive = interactive
             for ov in overlays {
                 ov.panel.ignoresMouseEvents = !interactive
             }
+            refreshHitTesting()
             sendResponse(["reqId": reqId, "ok": true, "result": ["interactive": interactive]])
             return
         }
@@ -390,6 +649,8 @@ final class OverlayController: NSObject, WKNavigationDelegate {
         }
 
         if op == "clear" {
+            for ov in overlays { ov.interactiveRects = [] }
+            refreshHitTesting()
             let script = "return window.__knowhowOverlay.clear();"
             evalAll(script: script, reqId: reqId, defaultResult: ["cleared": true])
             return

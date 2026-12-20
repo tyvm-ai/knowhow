@@ -176,6 +176,22 @@ export class HtmlOverlayService {
     return resp.result ?? { interactive };
   }
 
+  /**
+   * Forward live eye-gaze coordinates (global desktop coords) into the overlay WebViews as
+   * window.__knowhowGaze + 'knowhow:gaze' event + --knowhow-gaze-x/-y CSS vars.
+   * Does not auto-start the daemon (returns false if it is not running) so gaze streams stay cheap.
+   */
+  async sendGaze(gaze: {
+    x: number;
+    y: number;
+    snapped?: boolean;
+    snappedElement?: any;
+  }): Promise<boolean> {
+    if (!(await this.isDaemonAlive())) return false;
+    await this.request("POST", "/gaze", gaze, 2000);
+    return true;
+  }
+
   async getStateAsync(): Promise<HtmlOverlayState> {
     if (await this.isDaemonAlive()) {
       return this.cachedState;
@@ -190,6 +206,30 @@ export class HtmlOverlayService {
 
   getState(): HtmlOverlayState {
     return this.cachedState;
+  }
+
+  async restart(restore = true): Promise<HtmlOverlayState> {
+    this.getDaemonEntryPath(); // Check the replacement exists before stopping the daemon.
+    const previous = await this.getStateAsync();
+    if (previous.daemonPid) {
+      await this.request("POST", "/shutdown", {}, 3000);
+      const deadline = Date.now() + 6000;
+      while (await this.isDaemonAlive() && this.cachedState.daemonPid === previous.daemonPid) {
+        if (Date.now() >= deadline) throw new Error("Overlay daemon did not stop");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    await this.ensureDaemonRunning();
+    if (previous.daemonPid && this.cachedState.daemonPid === previous.daemonPid) {
+      throw new Error("Overlay daemon did not restart");
+    }
+    if (restore) {
+      for (const { updatedAt, screenIndex, ...input } of previous.layers) {
+        await this.mountLayer(input);
+      }
+      if (previous.interactive) await this.setInteractive(true);
+    }
+    return this.getStateAsync();
   }
 
   async close(): Promise<void> {

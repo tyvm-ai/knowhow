@@ -1,4 +1,11 @@
 import { getHtmlOverlayService } from "../htmlOverlay";
+import {
+  deleteOverlayPreset,
+  listOverlayPresets,
+  loadOverlayPreset,
+  saveCurrentOverlay,
+  unloadOverlayPreset,
+} from "../overlayPresets";
 import { ComputerUseService, Region } from "../contracts";
 import {
   ClickColorSequenceOptions,
@@ -1434,7 +1441,7 @@ export async function computerUseWriteAutomation(
     `Import { sdk } from "@tyvm/knowhow-module-computer-use" for editor types, then use await sdk.runEvery(callback, intervalMs).` +
     ` Run it with computerUseRunAutomation("${name}"), or dry-run first with computerUseTestAutomation("${name}").` +
     (missingDoc
-      ? ` Warning: no discoverable header found. Add a leading JSDoc block comment at the top with @description, @useWhen, @startState, @endState, and @window tags so a future agent knows WHEN to use this automation without reading its code.`
+      ? ` Warning: no discoverable header found. Add a leading JSDoc block comment at the top with @description, @useWhen, @startState, @endState, and @window tags (plus optional @targetUrl for browser automations) so a future agent knows WHEN to use this automation without reading its code.`
       : ` Parsed skill header: ${JSON.stringify(saved.doc)}.`) +
     (!script.includes("sdk.requiredWindow(") && !/requiredWindow\s*:/.test(script)
       ? " Warning: no required-window gate was found (neither sdk.requiredWindow(...) nor a { requiredWindow } option on sdk.runEvery). Without it, clicking away will NOT auto-pause the automation and a human can't easily reclaim the mouse. Note runs are hard-capped at 5 minutes regardless."
@@ -1443,9 +1450,12 @@ export async function computerUseWriteAutomation(
 }
 
 export async function computerUseListAutomations(
-  this: ToolsService
+  this: ToolsService,
+  query?: string
 ): Promise<string> {
-  const specs = listAutomations();
+  const needle = typeof query === 'string' ? query.trim().toLowerCase() : '';
+  const specs = listAutomations().filter(s => s.name.toLowerCase().includes(needle));
+  if (!specs.length && needle) return 'No matching automation names. Omit query to list all.';
   if (!specs.length) return "No automations defined.";
   const runningNow = new Set(listRunning());
   return JSON.stringify(
@@ -1479,6 +1489,7 @@ function summarizeRun(result: any): string {
       name: result.name,
       dryRun: result.dryRun,
       stopped: result.stopped,
+      scriptStopped: result.scriptStopped,
       error: result.error,
       elapsedMs: result.elapsedMs,
       pausedMs: result.pausedMs,
@@ -1487,6 +1498,7 @@ function summarizeRun(result: any): string {
       suppressedActions: suppressed.length,
       artifactCount: result.artifacts?.length ?? 0,
       artifacts: result.artifacts ?? [],
+      capture: result.capture,
       avgClickIntervalMs: avgInterval,
       requiredWindow: result.requiredWindow || null,
       ranWithoutWindowGate: !!result.ranWithoutWindowGate,
@@ -1504,8 +1516,15 @@ export async function computerUseRunAutomation(
   this: ToolsService,
   name: string,
   maxDurationMs?: number,
-  params?: Record<string, unknown>
+  params?: Record<string, unknown>,
+  ctx?: {
+    signal?: AbortSignal;
+    onLog?: import('../automation').RunOptions['onLog'];
+    onCapture?: import('../automation').RunOptions['onCapture'];
+    observePerformance?: (snapshot: () => ReturnType<AutomationRunner['performanceSnapshot']>) => void;
+  }
 ): Promise<string> {
+  if (ctx?.signal?.aborted) return "Automation cancelled before start.";
   const svc = getService(this) as ComputerService;
   const spec = loadAutomation(name);
   if (getRunning(name)) {
@@ -1514,11 +1533,20 @@ export async function computerUseRunAutomation(
   const runner = new AutomationRunner(spec, svc, {
     maxDurationMs,
     params,
+    onLog: ctx?.onLog,
+    onCapture: ctx?.onCapture,
     toolsService: this,
     extensions: getExtensions(this),
   });
-  const result = await runner.run();
-  return summarizeRun(result);
+  // Interrupting the agent releases its wait, but the runner owns real input.
+  const stop = () => runner.ctl.stop();
+  ctx?.signal?.addEventListener("abort", stop, { once: true });
+  try {
+    try { ctx?.observePerformance?.(() => runner.performanceSnapshot()); } catch { /* optional instrumentation */ }
+    return summarizeRun(await runner.run());
+  } finally {
+    ctx?.signal?.removeEventListener("abort", stop);
+  }
 }
 
 /**
@@ -1787,4 +1815,43 @@ export async function computerUseOverlayDraw(
   }
   await svc.showOverlay(shapes, durationMs);
   return JSON.stringify({ ok: true, count: shapes.length });
+}
+
+export async function computerUseOverlaySave(
+  this: ToolsService,
+  name: string,
+  layerIds?: string[],
+  description?: string
+): Promise<string> {
+  const result = await saveCurrentOverlay(name, { layerIds, description });
+  return JSON.stringify({ ok: true, ...result }, null, 2);
+}
+
+export async function computerUseOverlayLoad(
+  this: ToolsService,
+  name: string,
+  clearFirst?: boolean
+): Promise<string> {
+  const result = await loadOverlayPreset(name, { clearFirst });
+  return JSON.stringify(result, null, 2);
+}
+
+export async function computerUseOverlayUnload(
+  this: ToolsService,
+  name: string
+): Promise<string> {
+  const result = await unloadOverlayPreset(name);
+  return JSON.stringify(result, null, 2);
+}
+
+export async function computerUseOverlayListSaved(this: ToolsService): Promise<string> {
+  return JSON.stringify({ overlays: listOverlayPresets() }, null, 2);
+}
+
+export async function computerUseOverlayDeleteSaved(
+  this: ToolsService,
+  name: string
+): Promise<string> {
+  const result = deleteOverlayPreset(name);
+  return JSON.stringify(result, null, 2);
 }

@@ -44,7 +44,7 @@ knowhow computer screenshot --out /tmp/s.jpg [--display 2] \
 # BATCH RUNNER — run a whole sequence in ONE process (smooth, re-runnable demos)
 knowhow computer run demo.yaml [--continue-on-error] [--delay-ms 100]
 
-# spawn an agent that sees the screen and does a task (default model gpt-5.6-luna)
+# spawn an agent that sees the screen and does a task (default model gpt-6-luna)
 knowhow computer agent --input "open X and scroll the timeline, tell me what's on it"
 ```
 
@@ -185,6 +185,18 @@ if (before) {
 watcher.stop();
 ```
 
+**Stream first, including dry runs.** Omit `capture` or choose `"stream"` for
+`sdk.watchScreen()`. If native startup fails the SDK uses polling for that watcher
+only. The next watcher retries streaming. Reserve `capture: "polling"` for deliberate
+compatibility tests; it bypasses streaming, not a performance optimization.
+
+Inspect the run/test summary's `capture` array (distinct startup decisions, not FPS).
+It records requested and effective modes, reason, warning, native error and host
+executable/PID even when the initial event falls outside the log tail. For macOS
+permission denial check Screen Recording under Privacy & Security for the actual
+runner/launching app, restart that host, then dry-test again. A separate gesture
+server's access does not establish permission for an in-process tool run.
+
 The frame is encoded from its existing RGBA buffer, so animation timing stays
 aligned with the automation's observation. Artifacts include the nearest prior
 action index/kind, frame sequence, capture timestamp, desktop region, and an
@@ -324,6 +336,24 @@ form.show();                                    // forms are created hidden
   `backend.injectControl(backend.lastWindowId(), "ok", "click")` / `injectClose(windowId)`.
   The host worker passes `HostHotkeyProvider.gui()` so one connection serves hotkeys and GUI.
 
+#### Saved automation skill header
+
+Saved automations are discovered (`computerUseListAutomations`, returned as `doc`) via a leading
+JSDoc block. Recognised tags: `@description`, `@window`, `@targetUrl`, `@useWhen`, `@startState`,
+`@endState`, `@notes`. `@targetUrl` is **optional** and meant for browser automations: it records
+the exact page URL the automation expects to be open (for example `https://play2048.co/`), so an
+agent can navigate/verify the tab before running. It is metadata only — it is not enforced; keep
+the real gate in `requiredWindow`. Example:
+
+```ts
+/**
+ * @description Plays 2048 with arrow keys.
+ * @window Google Chrome, title containing "2048"
+ * @targetUrl https://play2048.co/
+ * @useWhen the user allowed autonomous 2048 play.
+ */
+```
+
 #### Library files and TypeScript in `.knowhow/automations/`
 
 Automation files run as an async function body: **top-level `await`** works, TypeScript syntax
@@ -456,7 +486,7 @@ content that does not expose a useful AX node.
 ```jsonc
 {
   "computerUse": {
-    "agent": { "model": "gpt-5.6-luna", "provider": "openai" }
+    "agent": { "model": "gpt-6-luna", "provider": "openai" }
   }
 }
 ```

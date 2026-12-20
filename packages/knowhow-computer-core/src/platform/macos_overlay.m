@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <dispatch/dispatch.h>
+#import <QuartzCore/QuartzCore.h>
 
 // Keep this ABI in sync with NativeOverlayPrimitive in macos_overlay.rs.
 typedef struct {
@@ -32,6 +33,7 @@ typedef struct {
 - (void)drawRect:(NSRect)dirtyRect {
   [super drawRect:dirtyRect];
   CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+  CGContextClearRect(context, NSRectToCGRect(dirtyRect));
   CGContextSetLineCap(context, kCGLineCapRound);
   CGContextSetLineJoin(context, kCGLineJoinRound);
 
@@ -108,22 +110,18 @@ static void knowhow_clear_panels(void) {
   [knowhowPanels removeAllObjects];
 }
 static void knowhow_drain_events(void) {
-  NSApplication *application = [NSApplication sharedApplication];
-  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:0.02];
-  NSEvent *event = nil;
-  do {
-    event = [application nextEventMatchingMask:NSEventMaskAny
-                                     untilDate:deadline
-                                        inMode:NSDefaultRunLoopMode
-                                       dequeue:YES];
-    if (event) [application sendEvent:event];
-  } while (event);
-  [application updateWindows];
+  // Never wait for events or drain an unbounded queue on the Node thread.
+  for (int i = 0; i < 16; i++) {
+    NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantPast
+                                         inMode:NSDefaultRunLoopMode dequeue:YES];
+    if (!event) break;
+    [NSApp sendEvent:event];
+  }
+  [NSApp updateWindows];
+  [CATransaction flush];
 }
 
-
-
-void knowhow_overlay_show(const KnowhowOverlayPrimitive *items, size_t count) {
+static void knowhow_render(const KnowhowOverlayPrimitive *items, size_t count) {
   // Copy across the FFI boundary before dispatching. The Rust Vec is only valid
   // for the duration of this call.
   NSMutableArray<NSDictionary *> *primitives = [NSMutableArray arrayWithCapacity:count];
@@ -141,30 +139,45 @@ void knowhow_overlay_show(const KnowhowOverlayPrimitive *items, size_t count) {
   }
 
   knowhow_on_main(^{
-    if (!knowhowPanels) knowhowPanels = [NSMutableArray array];
-    knowhow_clear_panels();
     if (primitives.count == 0) {
-      knowhow_drain_events();
+      if (knowhowPanels.count) {
+        knowhow_clear_panels();
+        knowhow_drain_events();
+      }
       return;
     }
 
-    NSApplication *application = [NSApplication sharedApplication];
-    // Command-line processes default to the prohibited activation policy,
-    // under which orderFrontRegardless does not register visible windows with
-    // WindowServer. Accessory mode permits panels without adding a Dock icon
-    // or taking focus from the automation's required window.
-    [application setActivationPolicy:NSApplicationActivationPolicyAccessory];
-    // sharedApplication alone does not complete AppKit initialization in a
-    // command-line executable. Finish launching so ordered panels are handed
-    // to WindowServer even though we deliberately do not enter NSApp.run.
-    if (!application.isRunning) [application finishLaunching];
+    if (!knowhowPanels) {
+      knowhowPanels = [NSMutableArray array];
+      NSApplication *application = [NSApplication sharedApplication];
+      [application setActivationPolicy:NSApplicationActivationPolicyAccessory];
+      if (!application.isRunning) [application finishLaunching];
+    }
     NSArray<NSScreen *> *screens = NSScreen.screens;
-    NSScreen *primary = NSScreen.mainScreen ?: screens.firstObject;
-    const CGFloat desktopTop = NSMaxY(primary.frame);
+    const CGFloat desktopTop = NSMaxY(screens.firstObject.frame);
 
-    for (NSScreen *screen in screens) {
+    // A gaze marker needs one tiny backing store, not a desktop per sample.
+    // Normalize to local coordinates so motion alone never requires repainting.
+    const KnowhowOverlayPrimitive p = items[0];
+    BOOL marker = count == 1 && p.kind == 0 && p.width <= 224 && p.height <= 224;
+    NSRect tile = NSMakeRect(floor(p.x) - 16, desktopTop - floor(p.y) - 240, 256, 256);
+    if (marker) {
+      NSMutableDictionary *local = [primitives.firstObject mutableCopy];
+      local[@"x"] = @(p.x - tile.origin.x);
+      local[@"y"] = @(p.y - floor(p.y) + 16);
+      local[@"x2"] = @0;
+      local[@"y2"] = @0;
+      primitives[0] = local;
+    }
+    NSUInteger needed = marker && screens.count ? 1 : screens.count;
+    while (knowhowPanels.count > needed) {
+      [knowhowPanels.lastObject close];
+      [knowhowPanels removeLastObject];
+    }
+
+    while (knowhowPanels.count < needed) {
       NSPanel *panel = [[NSPanel alloc]
-        initWithContentRect:screen.frame
+        initWithContentRect:(marker ? tile : screens[knowhowPanels.count].frame)
                   styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                     backing:NSBackingStoreBuffered
                       defer:NO];
@@ -184,40 +197,32 @@ void knowhow_overlay_show(const KnowhowOverlayPrimitive *items, size_t count) {
 
       KnowhowOverlayView *view = [[KnowhowOverlayView alloc] initWithFrame:panel.contentView.bounds];
       view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-      view.primitives = primitives;
-      view.desktopTop = desktopTop;
-      view.screenOrigin = screen.frame.origin;
       panel.contentView = view;
-      [panel orderFrontRegardless];
-      // The computer-use CLI is not an AppKit application and does not run an
-      // NSApplication event loop. setNeedsDisplay: only schedules a future
-      // draw on that absent loop, leaving the transparent panel blank. Render
-      // synchronously while we are on the main thread instead.
-      [view display];
       [knowhowPanels addObject:panel];
     }
 
-    // Node/libuv does not pump NSApplication's event queue. Drain the initial
-    // ordering/display work explicitly; the overlay is static after this, so
-    // no continuously running AppKit loop is required.
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:0.02];
-    NSEvent *event = nil;
-    do {
-      event = [application nextEventMatchingMask:NSEventMaskAny
-                                       untilDate:deadline
-                                          inMode:NSDefaultRunLoopMode
-                                         dequeue:YES];
-      if (event) [application sendEvent:event];
-    } while (event);
-    [application updateWindows];
+    for (NSUInteger i = 0; i < needed; i++) {
+      NSPanel *panel = knowhowPanels[i];
+      KnowhowOverlayView *view = (KnowhowOverlayView *)panel.contentView;
+      NSRect frame = marker ? tile : screens[i].frame;
+      BOOL resized = !NSEqualSizes(panel.frame.size, frame.size);
+      if (resized) [panel setFrame:frame display:NO];
+      else if (!NSEqualPoints(panel.frame.origin, frame.origin)) [panel setFrameOrigin:frame.origin];
+      BOOL repaint = !marker || resized || ![view.primitives isEqualToArray:primitives];
+      view.desktopTop = marker ? frame.size.height : desktopTop;
+      view.screenOrigin = marker ? NSZeroPoint : frame.origin;
+      view.primitives = primitives;
+      if (!panel.isVisible) [panel orderFrontRegardless];
+      if (repaint) [view display];
+    }
+    knowhow_drain_events();
   });
 }
 
+void knowhow_overlay_show(const KnowhowOverlayPrimitive *items, size_t count) {
+  @autoreleasepool { knowhow_render(items, count); }
+}
+
 void knowhow_overlay_clear(void) {
-  knowhow_on_main(^{
-    if (knowhowPanels) {
-      knowhow_clear_panels();
-      knowhow_drain_events();
-    }
-  });
+  knowhow_overlay_show(NULL, 0);
 }

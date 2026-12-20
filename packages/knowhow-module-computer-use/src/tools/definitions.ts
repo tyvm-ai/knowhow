@@ -79,6 +79,108 @@ export const computerToolDefinitions: Tool[] = [
   {
     type: "function",
     function: {
+      name: "computerUseOverlaySave",
+      description:
+        "Save currently mounted desktop overlay layers as a named preset in ~/.knowhow/overlays/<name>.json so they can be loaded or unloaded later.",
+      parameters: {
+        type: "object",
+        positional: true,
+        properties: {
+          name: {
+            type: "string",
+            description: "Preset name (e.g. 'youtube-corner', 'dev-hud').",
+          },
+          layerIds: {
+            type: "array",
+            items: { type: "string" },
+            description: "Optional subset of active layer ids to save. Omit to save all currently mounted layers.",
+          },
+          description: {
+            type: "string",
+            description: "Optional human-readable description for this overlay preset.",
+          },
+        },
+        required: ["name"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "computerUseOverlayLoad",
+      description:
+        "Load and mount a previously saved overlay preset from ~/.knowhow/overlays/<name>.json.",
+      parameters: {
+        type: "object",
+        positional: true,
+        properties: {
+          name: {
+            type: "string",
+            description: "Saved preset name to load.",
+          },
+          clearFirst: {
+            type: "boolean",
+            description: "If true, clear all currently mounted overlay layers before loading the preset. Default false.",
+          },
+        },
+        required: ["name"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "computerUseOverlayUnload",
+      description:
+        "Unload (unmount) all layers belonging to a saved overlay preset without deleting the preset file.",
+      parameters: {
+        type: "object",
+        positional: true,
+        properties: {
+          name: {
+            type: "string",
+            description: "Saved preset name whose layers should be unmounted.",
+          },
+        },
+        required: ["name"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "computerUseOverlayListSaved",
+      description:
+        "List all saved overlay presets in ~/.knowhow/overlays/.",
+      parameters: {
+        type: "object",
+        positional: true,
+        properties: {},
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "computerUseOverlayDeleteSaved",
+      description:
+        "Delete a saved overlay preset file from ~/.knowhow/overlays/<name>.json.",
+      parameters: {
+        type: "object",
+        positional: true,
+        properties: {
+          name: {
+            type: "string",
+            description: "Saved preset name to delete.",
+          },
+        },
+        required: ["name"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "computerUseOverlayMount",
       description:
         "Mount or update a transparent, borderless desktop overlay layer rendered in a native WKWebView (supports HTML, CSS, SVG, Canvas, and WebGL/Three.js). By default the overlay is click-through. Use `scripts` to load external libraries like Three.js (e.g. ['https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js']) and `js` to initialize animations/scenes (which receives `root` as the layer DOM element).",
@@ -423,7 +525,7 @@ export const computerToolDefinitions: Tool[] = [
     type: "function",
     function: {
       name: "computerUseGetPixelColors",
-      description: "Sample multiple desktop points from one screenshot frame and return colors in the same order.",
+      description: "Sample absolute desktop points from one frame per display and return colors in the same order.",
       parameters: {
         type: "object",
         positional: true,
@@ -1128,7 +1230,7 @@ export const computerToolDefinitions: Tool[] = [
     function: {
       name: "computerUseWriteAutomation",
       description:
-        "Author + persist an AUTOMATION as a readable .ts file. ALWAYS begin the file with a JSDoc header block documenting when to use it — order the tags @description, @window, @useWhen, @startState, @endState (put @window right after @description since the required window is the key safety detail). This header is the automation's discoverable 'skill card' that lets a future agent pick it without reading the code. Import `{ sdk }` from `@tyvm/knowhow-module-computer-use` for autocomplete; the runner strips that editor-only import and injects the live SDK. Registered Knowhow tools are also injected by name (for example `await prologQuery({ program, query })`) and through `await sdk.callTool(toolName, args)`, matching the scripting module. You may reuse helpers from sibling automations with a named import: `import { myHelper, otherFn as alias } from './sibling-name'` (`@automation/sibling-name` is also accepted). The runner inlines exported functions/consts at run time and supports aliases, nested imports, and cycle/missing-export detection. Only `export function`, `export async function`, `export const`, and `export { name }` forms are extractable. Other static imports are not supported (the body runs as an async function). Automations are trusted code that runs with the CLI's full privileges, so prefer the SDK and registered tools over raw Node APIs for portability and safety gating. Automations can inspect native controls with `sdk.accessibilityElements()` and use fresh element IDs with `sdk.setAccessibilityValue()` or `sdk.performAccessibilityAction()`; these mutations obey dry-run and focus-gate safety. For reviewable visual evidence, get a frame from `const watcher = await sdk.watchScreen(...)`, perform/log an action, then call `await watcher.logAction('label', { frame })`; this persists that exact streamed frame and returns its path, also included in run artifacts (writes are focus-gated and dry-runs suppress them unless captureInDryRun:true). If setup must activate an app, call `await sdk.focus(match)` before installing `requiredWindow` (it is suppressed in dry-run and while paused). Use `await sdk.runEvery(callback, intervalMs, { requiredWindow })` (intervalMs is a delay in milliseconds, like setInterval; 0 = as fast as possible) to scope repeated work AND gate it on a focused window in one call — this is REQUIRED so focus loss (clicking away) auto-pauses the automation and a human can reclaim the mouse. Note every live run is hard-capped at 5 minutes until the global kill switch (Ctrl+Alt+Esc, provided by the computer host) is armed; then the cap is lifted. The SDK also has click/keyDown/keyUp/withKeysHeld/keyState/clipboard/copySelection/random/window.isActive/store/ui/hotkeys and keepAlive/exit/onExit lifetime control.",
+        "Author + persist an AUTOMATION as a readable .ts file. ALWAYS begin the file with a JSDoc header block documenting when to use it — order the tags @description, @window, optional @targetUrl, @useWhen, @startState, @endState (put @window right after @description since the required window is the key safety detail; add @targetUrl right after @window for browser automations that expect a specific page URL). This header is the automation's discoverable 'skill card' that lets a future agent pick it without reading the code. Import `{ sdk }` from `@tyvm/knowhow-module-computer-use` for autocomplete; the runner strips that editor-only import and injects the live SDK. Registered Knowhow tools are also injected by name (for example `await prologQuery({ program, query })`) and through `await sdk.callTool(toolName, args)`, matching the scripting module. You may reuse helpers from sibling automations with a named import: `import { myHelper, otherFn as alias } from './sibling-name'` (`@automation/sibling-name` is also accepted). The runner inlines exported functions/consts at run time and supports aliases, nested imports, and cycle/missing-export detection. Only `export function`, `export async function`, `export const`, and `export { name }` forms are extractable. Other static imports are not supported (the body runs as an async function). Automations are trusted code that runs with the CLI's full privileges, so prefer the SDK and registered tools over raw Node APIs for portability and safety gating. Automations can inspect native controls with `sdk.accessibilityElements()` and use fresh element IDs with `sdk.setAccessibilityValue()` or `sdk.performAccessibilityAction()`; these mutations obey dry-run and focus-gate safety. For reviewable visual evidence, get a frame from `const watcher = await sdk.watchScreen(...)`, perform/log an action, then call `await watcher.logAction('label', { frame })`; this persists that exact streamed frame and returns its path, also included in run artifacts (writes are focus-gated and dry-runs suppress them unless captureInDryRun:true). If setup must activate an app, call `await sdk.focus(match)` before installing `requiredWindow` (it is suppressed in dry-run and while paused). Use `await sdk.runEvery(callback, intervalMs, { requiredWindow })` (intervalMs is a delay in milliseconds, like setInterval; 0 = as fast as possible) to scope repeated work AND gate it on a focused window in one call — this is REQUIRED so focus loss (clicking away) auto-pauses the automation and a human can reclaim the mouse. Note every live run is hard-capped at 5 minutes until the global kill switch (Ctrl+Alt+Esc, provided by the computer host) is armed; then the cap is lifted. The SDK also has click/keyDown/keyUp/withKeysHeld/keyState/clipboard/copySelection/random/window.isActive/store/ui/hotkeys and keepAlive/exit/onExit lifetime control.",
       parameters: {
         type: "object",
         positional: true,
@@ -1149,8 +1251,13 @@ export const computerToolDefinitions: Tool[] = [
     function: {
       name: "computerUseListAutomations",
       description:
-        "List saved automations with their FULL filepath, running state, size, and their parsed skill header (doc: @description/@useWhen/@startState/@endState/@window). ALWAYS check this before solving a repetitive or real-time task or creating an automation. Enable readFile and inspect the full source of every plausible match, including documented entries; metadata is only for discovery. Reuse or incrementally update a match rather than creating a duplicate. `documented:false` means the source has no usable discovery header.",
-      parameters: noArgs,
+        "List saved automations with their FULL filepath, running state, size, and their parsed skill header (doc: @description/@useWhen/@startState/@endState/@window/@targetUrl). ALWAYS check this before solving a repetitive or real-time task or creating an automation. Enable readFile and inspect the full source of every plausible match, including documented entries; metadata is only for discovery. Reuse or incrementally update a match rather than creating a duplicate. `documented:false` means the source has no usable discovery header.",
+      parameters: {
+        type: "object",
+        positional: true,
+        properties: { query: { type: "string", description: "Filter by automation name substring, e.g. 2048. Prefer this for known games." } },
+        required: [],
+      },
     },
   },
   {
@@ -1158,10 +1265,11 @@ export const computerToolDefinitions: Tool[] = [
     function: {
       name: "computerUseRunAutomation",
       description:
-        "Run a saved automation LIVE (it moves the real mouse/keyboard). It runs in-process to completion (or until maxDurationMs, or until it loses window focus and you call stop). EVERY run is HARD-CAPPED at 5 minutes (unless the global kill switch is armed) so a human can always reclaim the mouse — re-launch it if you need more time. The automation should configure a required window (via sdk.requiredWindow or the { requiredWindow } option on sdk.runEvery) so clicking away auto-pauses it; a run that moved the mouse without a window gate returns a ranWithoutWindowGate warning. Returns a summary: how it stopped, elapsed/paused ms, number of clicks, average click interval, persisted ScreenWatcher.logAction artifact paths, and the tail of the telemetry log. Use readFile on an artifact path to inspect action-aligned screenshots after the run. TIP: dry-run first with computerUseTestAutomation to verify targeting before letting it act.",
+        "Run a saved automation LIVE (it moves the real mouse/keyboard). It runs in-process to completion (or until maxDurationMs, or until it loses window focus and you call stop). EVERY run is HARD-CAPPED at 5 minutes (unless the global kill switch is armed) so a human can always reclaim the mouse — re-launch it if you need more time. The automation should configure a required window (via sdk.requiredWindow or the { requiredWindow } option on sdk.runEvery) so clicking away auto-pauses it; a run that moved the mouse without a window gate returns a ranWithoutWindowGate warning. Prefer streaming; omit capture, including for tests. Inspect summary.capture for effective mode, fallback reason and host. Report slower polling and remediation. Returns a summary: how it stopped, elapsed/paused ms, number of clicks, average click interval, persisted ScreenWatcher.logAction artifact paths, and the tail of the telemetry log. Use readFile on an artifact path to inspect action-aligned screenshots after the run. TIP: dry-run first with computerUseTestAutomation to verify targeting before letting it act.",
       parameters: {
         type: "object",
         positional: true,
+        usesContext: true,
         properties: {
           name: { type: "string", description: "Automation name to run." },
           maxDurationMs: {
@@ -1182,7 +1290,7 @@ export const computerToolDefinitions: Tool[] = [
     function: {
       name: "computerUseTestAutomation",
       description:
-        "DRY-RUN a saved automation against LIVE perception WITHOUT moving the real mouse. Perception reads real pixels, but every clickAt/moveMouse/type is RECORDED instead of performed. Use this on the game to confirm the automation is locking onto the right targets (and how fast) BEFORE switching to computerUseRunAutomation. Returns the same summary with dryRun:true and the would-be actions.",
+        "DRY-RUN a saved automation against LIVE perception WITHOUT moving the real mouse. Perception reads real pixels, but every clickAt/moveMouse/type is RECORDED instead of performed. Use this on the game to confirm the automation is locking onto the right targets (and how fast) BEFORE switching to computerUseRunAutomation. Test with default streaming, not forced polling. Check capture for fallback warnings. Returns the same summary with dryRun:true and the would-be actions.",
       parameters: {
         type: "object",
         positional: true,

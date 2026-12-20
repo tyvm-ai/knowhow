@@ -209,6 +209,27 @@ class NativeOverlayHost {
     return (await this.send({ op: "setInteractive", interactive })) ?? { interactive };
   }
 
+  /** Forward live eye-gaze coordinates (global CG desktop coords) to the Swift overlay helper. */
+  async gaze(input: { x: number; y: number; snapped?: boolean; snappedElement?: any }) {
+    const x = Number(input?.x);
+    const y = Number(input?.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error("gaze requires numeric x and y");
+    }
+    return (
+      (await this.send(
+        {
+          cmd: "gaze",
+          x,
+          y,
+          snapped: Boolean(input.snapped),
+          snappedElement: input.snappedElement ?? null,
+        },
+        5000
+      )) ?? { forwarded: true }
+    );
+  }
+
   getState() {
     return {
       ok: true,
@@ -259,6 +280,7 @@ export async function startOverlayDaemon(port = DEFAULT_OVERLAY_PORT): Promise<h
   const host = new NativeOverlayHost();
   await host.ensureRunning();
 
+  const streams = new Set<import("stream").Duplex>();
   const server = http.createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     try {
@@ -294,10 +316,17 @@ export async function startOverlayDaemon(port = DEFAULT_OVERLAY_PORT): Promise<h
           res.end(JSON.stringify({ ok: true, result }));
           return;
         }
+        if (url === "/gaze") {
+          const result = await host.gaze(body);
+          res.end(JSON.stringify({ ok: true, result }));
+          return;
+        }
         if (url === "/shutdown") {
           res.end(JSON.stringify({ ok: true, shuttingDown: true }));
           await host.shutdown();
           server.close(() => process.exit(0));
+          // Upgraded gaze connections otherwise keep server.close waiting indefinitely.
+          for (const stream of streams) stream.destroy();
           return;
         }
       }
@@ -307,6 +336,44 @@ export async function startOverlayDaemon(port = DEFAULT_OVERLAY_PORT): Promise<h
       res.statusCode = 500;
       res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
     }
+  });
+
+  // One JSON line per sample, one newline acknowledgement after Swift accepts it.
+  // Keep at most one pending update if a producer outruns the helper.
+  server.on("upgrade", (req, socket, head) => {
+    socket.on("error", () => socket.destroy());
+    if (req.url !== "/gaze-stream" || req.headers.upgrade !== "knowhow-gaze") {
+      socket.destroy();
+      return;
+    }
+    streams.add(socket);
+    socket.once("close", () => streams.delete(socket));
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: knowhow-gaze\r\n\r\n");
+    let buffer = "";
+    let pending = "";
+    let busy = false;
+    async function flush() {
+      if (busy) return;
+      busy = true;
+      while (pending && !socket.destroyed) {
+        const line = pending;
+        pending = "";
+        await host.gaze(JSON.parse(line));
+        if (!socket.write("\n")) socket.destroy();
+      }
+      busy = false;
+    }
+    socket.on("end", () => socket.destroy());
+    if (head.length) socket.unshift(head);
+    const decoder = new TextDecoder();
+    socket.on("data", (chunk) => {
+      buffer += decoder.decode(chunk, { stream: true });
+      if (buffer.length > 65536) return socket.destroy();
+      const lines = buffer.split("\n");
+      buffer = lines.pop()!;
+      if (lines.length) pending = lines[lines.length - 1];
+      flush().catch(() => socket.destroy());
+    });
   });
 
   await new Promise<void>((resolve, reject) => {
