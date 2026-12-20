@@ -9,6 +9,7 @@
  */
 
 import { replyLayoutTool } from './replyLayout';
+import { launchReviews } from './sourceReview';
 import { AutomationHandoff, checkLaunch } from './automationHandoff';
 import { AutomationPolicy, findAutomationPolicy } from './automationPolicy';
 import { CaptureNotice, Review, watchRun } from './performanceReview';
@@ -90,17 +91,32 @@ export function installVoiceTeamTools(agent: any, controls: VoiceTeamControls): 
   const tools = scopeTools(agent.tools);
   if (controls.handoff) {
     tools.registerWrapper('computerUseRunAutomation', async (run, args) => {
-      await checkLaunch(controls.handoff(), args[0], args[2], () =>
+      const report = controls.handoff();
+      await checkLaunch(report, args[0], args[2], () =>
         tools.getFunction('computerUseGetActiveBrowserTab')(), controls.policies);
-      const result = await watchRun(run, args, controls.review ?? (() => {}), controls.captureNotice, controls.trace, controls.policies);
-      if (controls.trace) {
-        // Read only the runner summary. A completed tool call is not a success.
+      const snapshot = launchReviews.get(report!);
+      snapshot?.assertCurrent();
+      let succeeded: boolean | undefined = false;
+      try {
+        const result = await watchRun(run, args, controls.review ?? (() => {}), controls.captureNotice, controls.trace, controls.policies);
         try {
-          const telemetry = automationTelemetry(result, args[0], controls.policies);
-          if (telemetry) controls.trace(`automation result: ${JSON.stringify(telemetry)}`);
+          const summary = typeof result === 'string' ? JSON.parse(result) : result as any;
+          const telemetry = automationTelemetry(summary, args[0], controls.policies);
+          if (summary?.stopped === 'manual' && summary.scriptStopped === false && !summary.error) {
+            succeeded = undefined; // Operator cancellation neither certifies nor revokes a review.
+          } else if (telemetry?.stop === 'duration' && summary.stopped === 'duration' &&
+                     !summary.ranWithoutWindowGate && Number(telemetry.actionCount) > 0) {
+            succeeded = undefined; // A bounded observation is not proof of completion.
+          } else if (telemetry && !summary.ranWithoutWindowGate && Number(telemetry.actionCount) > 0) {
+            succeeded = (summary.stopped === 'completed' || summary.scriptStopped === true) &&
+              !/error|fail|stale|unchanged|mismatch|unresolved|invalid|blocked|lost|timeout/i.test(String(telemetry.stop));
+          }
+          if (telemetry) controls.trace?.(`automation result: ${JSON.stringify(telemetry)}`);
         } catch { /* Diagnostics must never turn a completed action into a retry. */ }
+        return result;
+      } finally {
+        if (succeeded !== undefined) snapshot?.record(succeeded);
       }
-      return result;
     });
   }
 

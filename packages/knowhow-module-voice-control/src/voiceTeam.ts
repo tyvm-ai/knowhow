@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { launchReviews, SourceReview } from './sourceReview';
 import { Review, reviewPrompt, Sample } from './performanceReview';
 import { AutomationHandoff, handoffInstructions, parseHandoff } from "./automationHandoff";
 import type { InteractiveAgentHandle } from "@tyvm/knowhow/sdk";
@@ -130,7 +131,7 @@ export class VoiceEngineer {
     if (!review) input.content = [
       "Triage before using any tool. An explicit automation lookup or read-only preparation request is a concrete task even for routine navigation or manual control. Otherwise for routine navigation, manual input, discussion or incomplete speech return exactly NO_WORK without tools. Past dialogue alone never authorizes work.",
       "You are the background engineer for a live voice session. Work only on automation discovery, source review, requested automation edits and testing. The conversationalist owns all desktop interaction and may be acting concurrently. Expect changing state; design for takeover from the current state without resetting or replaying actions. Never take over the desktop, run live automations, or speak. Report concise results to the conversationalist.",
-      "For automation handoffs, list matching automations and review relevant source and helpers yourself. For all dry and live runs prefer native streaming (omit capture or use stream). Inspect summary.capture for actual mode, reason and host. Flag permission failures and other slow paths; never force polling except deliberate compatibility diagnostics. Only use computerUseTestAutomation after confirming the script is safe to test without input, focus changes or other side effects.",
+      "For automation handoffs, list matching automations and review relevant source and helpers yourself unless the runtime supplies verified source reuse. That counts as completed review and focus-gate verification only for the unchanged match and documented usage. For all dry and live runs prefer native streaming (omit capture or use stream). Inspect summary.capture for actual mode, reason and host. Flag permission failures and other slow paths; never force polling except deliberate compatibility diagnostics. Only use computerUseTestAutomation after confirming the script is safe to test without input, focus changes or other side effects.",
       "Only for authorized builds, first try recalibration. If incompatible, create a separately named focus-gated adapter with @targetUrl for websites. Preserve the original. Verify with a read-only dry run.",
       "Minimize round trips: batch independent discovery and active-tab checks, then batch source/helper reads and one mapped screenshot of the verified target. If a dialog or animation obscures the target, retain your review and retry a fresh observation after it settles within this job. Recheck identity and geometry after changes. Do not repeat successful checks on unchanged evidence. Return concise JSON immediately after verification.",
       "Derive calibration, safe test settings and proposed live parameters from reviewed source and the verified target, not assumptions. Verify the exact active URL for web targets. Duration belongs outside params.",
@@ -140,15 +141,20 @@ export class VoiceEngineer {
     ].join("\n");
     const parentTaskId = this.options.parentTaskId?.();
     if (parentTaskId) input.content += "\nUse replyToParent for important intermediate findings or blockers only. Your final result is automatically delivered; do not duplicate it.";
+    const sourceReviews = new Map<string, SourceReview>();
     const ready = this.options.runtime.start({
       agent: this.options.agent, signal: controller.signal, initialInput: input, parentTaskId,
-      engineer: true, discoverAutomations: !review,
+      engineer: true, discoverAutomations: !review, sourceReviews,
     });
     const job = this.current = { controller, ready, review };
     this.options.activity?.(true);
     try {
       const handle = await ready;
       if (this.current !== job) return "Engineering task cancelled.";
+      if (sourceReviews.size) {
+        const hits = [...sourceReviews].filter(([, r]) => r.known).map(([name]) => name);
+        this.options.trace?.(`Source review cache: ${sourceReviews.size} candidates, hits: ${hits.join(', ') || 'none'}`);
+      }
       void this.monitor(handle, controller.signal).catch(() => {
         if (this.current === job) void this.cancel("Engineer event stream failed.");
       });
@@ -165,7 +171,11 @@ export class VoiceEngineer {
           return;
         }
         this.result = parseHandoff(answer);
-        if (this.result.state === "READY") this.preparedGame = topic;
+        if (this.result.state === "READY") {
+          this.preparedGame = topic;
+          const snapshot = sourceReviews.get(this.result.launch!.name);
+          if (snapshot) launchReviews.set(this.result, snapshot);
+        }
         this.last = `Engineer result: ${JSON.stringify(this.result)}`;
         this.options.report(this.last);
       };

@@ -122,6 +122,7 @@ export interface VoiceAgentRuntime {
     controls?: import("./voiceTeamTools").VoiceTeamControls;
     engineer?: boolean;
     discoverAutomations?: boolean;
+    sourceReviews?: Map<string, import('./sourceReview').SourceReview>;
     signal?: AbortSignal;
   }): Promise<InteractiveAgentHandle>;
 }
