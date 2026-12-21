@@ -167,6 +167,12 @@ export class BrowserLoginService {
               "Authentication session expired",
               "SESSION_EXPIRED"
             );
+          } else if (status.status.toLowerCase() === "used") {
+            // Already redeemed (e.g. by an earlier attempt of this process): polling further can never succeed.
+            throw new BrowserLoginError(
+              "This login session was already used. Run 'knowhow login' again.",
+              "SESSION_USED"
+            );
           }
         } catch (error) {
           // Our own terminal errors (denied / expired / cancelled / device confirmation
@@ -223,7 +229,16 @@ export class BrowserLoginService {
    * Stores the JWT token in the secrets vault (never a file)
    */
   private async storeJwt(jwt: string): Promise<void> {
-    await storeJwtForApi(jwt, this.baseUrl);
+    try {
+      await storeJwtForApi(jwt, this.baseUrl);
+    } catch (error) {
+      // Must end the login: the session is already redeemed (USED), so a swallowed error here would leave the poll
+      // loop waiting silently until it times out (e.g. after a wrong vault passphrase).
+      throw new BrowserLoginError(
+        `Signed in, but could not save the login token in the secrets vault: ${(error as Error).message}`,
+        "TOKEN_STORE_FAILED"
+      );
+    }
   }
 
   /**
@@ -286,6 +301,7 @@ export class BrowserLoginService {
 
           if (response.status === 200) {
             // Device confirmed: session is now ACTIVE. Only now is the token persisted.
+            spinner.stop(); // storing may prompt for the vault passphrase
             await this.storeJwt(jwt as string);
             cleanup();
             console.log("✅ Device confirmed! You are now logged in.");

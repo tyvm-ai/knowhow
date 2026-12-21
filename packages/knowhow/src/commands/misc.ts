@@ -6,6 +6,7 @@ import { embed, upload, download, purge } from "../index";
 import { generate, buildWaves, normalizeInputPattern, GenerateOptions } from "../generate";
 import { getConfig, init } from "../config";
 import { login } from "../login";
+import { BrowserLoginError } from "../auth/errors";
 import { registerIdentity } from "../auth/registerIdentity";
 import { ensureIdentityKeyPair } from "../auth/keyManager";
 import { KnowhowSimpleClient } from "../services/KnowhowClient";
@@ -110,10 +111,19 @@ export function addLoginCommand(program: Command): void {
         return;
       }
 
-      await login(options.jwt, options.identity, apiUrl, options.remote, {
-        org: options.org,
-        ...(options.scope?.length ? { scopes: parseScopeOptions(options.scope) } : {}),
-      });
+      try {
+        await login(options.jwt, options.identity, apiUrl, options.remote, {
+          org: options.org,
+          ...(options.scope?.length ? { scopes: parseScopeOptions(options.scope) } : {}),
+        });
+      } catch (error) {
+        // login() already printed the reason; a stack trace only buries it.
+        if (error instanceof BrowserLoginError) {
+          process.exitCode = 1;
+          return;
+        }
+        throw error;
+      }
     });
 }
 

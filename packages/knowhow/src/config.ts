@@ -255,6 +255,8 @@ export async function updateLanguageConfig(language: Language) {
  * `mode` only applies when a file is created, so chmod explicitly as well.
  */
 export async function writeConfigFileSecure(filePath: string, config: unknown) {
+  // e.g. `knowhow login` in a directory that never ran `knowhow init`: create .knowhow/ instead of failing ENOENT.
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
   if (fs.existsSync(filePath)) {
     const bak = filePath + ".bak";
     await fs.promises.copyFile(filePath, bak);

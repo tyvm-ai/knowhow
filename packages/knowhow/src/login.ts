@@ -227,9 +227,11 @@ async function postLoginConfigUpdate(
   remote: KnowhowRemote,
   identityPath?: string
 ): Promise<void> {
+  let fetchedUser = false;
   try {
     const storedJwt = await loadJwt(remote);
     const { user, currentOrg } = await checkJwt(storedJwt, remote.apiUrl);
+    fetchedUser = true;
     const orgId = currentOrg?.organizationId;
 
     console.log(
@@ -271,9 +273,17 @@ async function postLoginConfigUpdate(
       const detail = errData?.error?.message || errData?.message || (error as any).message || "Unknown error";
       throw new Error(`Error: ${(error as any).status} - ${detail}`);
     }
+    const reason = (error as Error)?.message ?? String(error);
+    if (fetchedUser) {
+      // Login itself worked; only persisting the remote/org into .knowhow/knowhow.json failed. Don't blame the JWT.
+      console.log(
+        `Logged in, but could not save the login settings to .knowhow/knowhow.json: ${reason}\n` +
+          "Run 'knowhow init' in your project directory, then 'knowhow login' again."
+      );
+      return;
+    }
     console.log(
-      "Error: Unable to fetch user information. Please check your JWT and try again.",
-      error
+      `Error: Unable to fetch user information (${reason}). Please check your JWT and try again.`
     );
   }
 }

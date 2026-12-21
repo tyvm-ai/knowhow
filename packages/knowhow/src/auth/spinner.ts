@@ -17,7 +17,9 @@ export class Spinner {
     if (this.interval) {
       clearInterval(this.interval);
       this.interval = undefined;
-      process.stdout.write("\r"); // Clear the spinner line
+      // Return to column 0 AND erase the line, so a following prompt (e.g. the vault passphrase) isn't
+      // printed over leftover spinner text like "...token...".
+      process.stdout.write(process.stdout.isTTY ? "\r\x1b[K" : "\r");
     }
   }
 }

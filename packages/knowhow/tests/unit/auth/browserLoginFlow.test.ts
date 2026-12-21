@@ -183,6 +183,31 @@ describe("BrowserLoginService device confirmation (CLI-4)", () => {
     expect(mockGet).toHaveBeenCalledTimes(1);
     expect(mockStore).not.toHaveBeenCalled();
   });
+
+  it("fails fast (does not silently keep polling) when storing the token fails, e.g. wrong vault passphrase", async () => {
+    mockPost.mockImplementation(async (url: string) => {
+      if (url.endsWith("/api/cli-login/session")) {
+        return { data: { sessionId: "sess1", browserUrl: "https://knowhow.tyvm.ai/cli/sess1" } };
+      }
+      return { data: { jwt: SECRET_JWT } };
+    });
+    mockGet.mockResolvedValue({ data: { status: "approved" }, status: 200 });
+    mockStore.mockRejectedValue(new Error("Wrong passphrase for secrets group 'knowhow'"));
+    const err = await fastService().login().catch((e) => e);
+    expect(err).toMatchObject({ code: "TOKEN_STORE_FAILED" });
+    expect(err.message).toContain("Wrong passphrase");
+    expect(err.message).not.toContain(SECRET_JWT);
+    expect(mockGet).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends the login when the session was already used", async () => {
+    mockPost.mockResolvedValue({
+      data: { sessionId: "sess1", browserUrl: "https://knowhow.tyvm.ai/cli/sess1" },
+    });
+    mockGet.mockResolvedValue({ data: { status: "USED" }, status: 200 });
+    await expect(fastService().login()).rejects.toMatchObject({ code: "SESSION_USED" });
+    expect(mockGet).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("BrowserLoginService login URL origin (CLI-7)", () => {
