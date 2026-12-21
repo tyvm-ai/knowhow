@@ -40,6 +40,11 @@ export function addLoginCommand(program: Command): void {
       "Change organization: bare --org picks it in the browser; with a value logs in to that org"
     )
     .option("--scope <scope>", "Request only these scopes for the login token (repeatable / comma-separated)", (v: string, p: string[] = []) => [...p, v])
+    .option(
+      "--vault <store>",
+      "Where to keep the passphrase of the 'knowhow' secrets group that holds your login: keychain | 1password | prompt"
+    )
+    .option("--vault-ref <op-ref>", "with --vault 1password: op://vault/item/field holding the passphrase (default item knowhow-vault-knowhow)")
     .option("--status", "chatgpt: show the ChatGPT sign-in status and exit")
     .option("--reconsent", "chatgpt: ask ChatGPT to show the consent screen again")
     .option("--port <port>", "chatgpt: loopback callback port (default 1455, 0 = random)")
@@ -55,6 +60,8 @@ export function addLoginCommand(program: Command): void {
       status?: boolean;
       reconsent?: boolean;
       port?: string;
+      vault?: string;
+      vaultRef?: string;
     }) => {
       if (provider) {
         if (provider.toLowerCase() !== "chatgpt") {
@@ -109,6 +116,19 @@ export function addLoginCommand(program: Command): void {
           apiUrl,
         });
         return;
+      }
+
+      if (options.vaultRef && !options.vault) options.vault = "1password";
+      if (options.vault) {
+        const { configureLoginVault } = await import("../services/secrets/sessionUnlock");
+        try {
+          const { message } = await configureLoginVault(options.vault, { ref: options.vaultRef });
+          console.log(`🔐 ${message}`);
+        } catch (error) {
+          console.error(`❌ ${(error as Error).message}`);
+          process.exitCode = 1;
+          return;
+        }
       }
 
       try {

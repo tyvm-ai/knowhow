@@ -137,6 +137,17 @@ knowhow secrets 1password enable knowhow --ref op://Private/knowhow-vault/passwo
 knowhow secrets 1password disable ai                                      # archives only the default item
 ```
 
+Or pick the store for your login token's group (`knowhow`) when you log in:
+
+```bash
+knowhow login --vault 1password                                   # or: keychain | prompt
+knowhow login --vault 1password --vault-ref op://Private/knowhow-vault/password
+```
+
+`--vault` creates the `knowhow` group (one new-passphrase prompt, or none when the store already holds one) or moves an
+existing group to the new store without prompting when its current store still opens it. `keychain` and `1password`
+need `@tyvm/knowhow-module-keychain` installed and listed in `modules`; `1password` also needs `op` signed in.
+
 These are per-group settings in `groups.json`, not top-level config:
 `{ "groups": { "knowhow": { "unlock": "session", "passphraseSource": "1password", "passphraseRef": "op://Private/knowhow-vault/password" } } }`.
 Without `passphraseRef`, the default item is created in your default vault, or in `$KNOWHOW_OP_VAULT` if set.

@@ -126,3 +126,126 @@ export async function ensureLoginGroup(
   }
   return false;
 }
+
+/** `knowhow login --vault <choice>`: where the passphrase of the `knowhow` (login) group is kept. */
+export const LOGIN_VAULT_CHOICES = ["keychain", "1password", "prompt"] as const;
+export type LoginVaultChoice = (typeof LOGIN_VAULT_CHOICES)[number];
+
+const KEYCHAIN_MODULE_HINT =
+  "install the keychain module: `npm i -g @tyvm/knowhow-module-keychain` and add it to the \"modules\" list in " +
+  "~/.knowhow/knowhow.json";
+
+function missingSourceHint(choice: LoginVaultChoice): string {
+  if (choice === "1password") {
+    return (
+      `Passphrase source '1password' is not available. It needs the 1Password CLI \`op\` on PATH (signed in, e.g. via ` +
+      `the 1Password app's CLI integration) and the keychain module; ${KEYCHAIN_MODULE_HINT}`
+    );
+  }
+  return `Passphrase source 'keychain' is not available (no OS keychain backend, or the module is not loaded); ${KEYCHAIN_MODULE_HINT}`;
+}
+
+/**
+ * Point the `knowhow` login group at a passphrase store before logging in:
+ *  - `keychain` / `1password`: the group unlocks from that source. A new group is created with the passphrase the
+ *    source already holds (1Password item / `ref`) or one new-passphrase prompt; an existing group moves over using
+ *    the passphrase its current source holds, else one prompt for the current passphrase. The old source's copy is
+ *    removed (a user-managed 1Password `ref` item is never touched).
+ *  - `prompt`: no source, the passphrase is asked once per session.
+ * Throws with an install hint when the requested source is not registered.
+ */
+export async function configureLoginVault(
+  choice: string,
+  opts: { ref?: string; log?: (msg: string) => void } = {}
+): Promise<{ changed: boolean; message: string }> {
+  const wanted = choice.toLowerCase() as LoginVaultChoice;
+  if (!LOGIN_VAULT_CHOICES.includes(wanted)) {
+    throw new Error(`Unknown --vault '${choice}'. Use one of: ${LOGIN_VAULT_CHOICES.join(", ")}`);
+  }
+  if (opts.ref && wanted !== "1password") throw new Error("--vault-ref only applies to --vault 1password");
+  if (opts.ref && !/^op:\/\/[^/]+\/[^/]+\/.+/.test(opts.ref)) {
+    throw new Error(`--vault-ref must look like op://vault/item/field (got '${opts.ref}')`);
+  }
+  const vault = getJwtVault();
+  const group = KNOWHOW_SECRET_GROUP;
+  const log = opts.log ?? ((m: string) => console.error(m));
+  const current = vault.hasGroup(group) ? vault.getGroup(group) : undefined;
+
+  if (wanted === "prompt") {
+    if (!current) return { changed: false, message: `Login group '${group}' will prompt for its passphrase` };
+    if (!current.passphraseSource) return { changed: false, message: `Login group '${group}' already prompts for its passphrase` };
+    const old = await vault.disablePassphraseSource(group);
+    return { changed: true, message: `Login group '${group}' no longer uses '${old}'; its passphrase is asked once per session` };
+  }
+
+  const source = vault.getPassphraseSource(wanted);
+  if (!source) throw new Error(missingSourceHint(wanted));
+  const meta = { passphraseSource: wanted, passphraseRef: opts.ref };
+
+  if (!current) {
+    let existing: string | undefined;
+    try {
+      existing = await source.get(group, { unlock: "session", ...meta });
+    } catch {
+      existing = undefined;
+    }
+    if (!existing && !opts.ref) {
+      // Reuse the passphrase another group already keeps in this source (no prompt).
+      const found = await vault.findSourcePassphrase();
+      if (found?.source.name === wanted) existing = found.passphrase;
+    }
+    if (existing) {
+      await vault.createGroup(group, existing, meta);
+      if (!opts.ref) {
+        try {
+          await source.store?.(group, existing, vault.getGroup(group));
+        } catch {
+          // unlocks this run; next run prompts once
+        }
+      }
+      return { changed: true, message: `Created login group '${group}' using the passphrase already in ${wanted}` };
+    }
+    log(`🔐 creating secrets group '${group}' to keep your login between runs (passphrase kept in ${wanted})`);
+    await vault.createGroup(group, undefined, meta);
+    if (vault.getGroup(group).passphraseSource !== wanted) {
+      return {
+        changed: true,
+        message: `⚠ Created login group '${group}', but could not store its passphrase in ${wanted}; it will prompt once per session`,
+      };
+    }
+    return { changed: true, message: `Created login group '${group}'; its passphrase is kept in ${wanted}` };
+  }
+
+  if (current.passphraseSource === wanted && (current.passphraseRef || undefined) === (opts.ref || undefined)) {
+    return { changed: false, message: `Login group '${group}' already unlocks from ${wanted}` };
+  }
+
+  // Moving between sources: take the passphrase from the current source when it still opens the group (no prompt).
+  const oldSource = current.passphraseSource ? vault.getPassphraseSource(current.passphraseSource) : undefined;
+  let passphrase: string | undefined;
+  if (oldSource) {
+    try {
+      const p = await oldSource.get(group, current);
+      if (p) {
+        vault.verifyPassphrase(group, p);
+        passphrase = p;
+      }
+    } catch {
+      passphrase = undefined;
+    }
+  }
+  const { stored } = await vault.enablePassphraseSource(group, wanted, passphrase, { passphraseRef: opts.ref });
+  // Remove the old copy when the location changed (forget() never touches a user-managed 1Password ref item).
+  if (oldSource?.forget && (oldSource.name !== wanted || current.passphraseRef !== opts.ref)) {
+    try {
+      await oldSource.forget(group, current);
+    } catch {
+      // leaving a stale copy behind is harmless
+    }
+  }
+  const from = current.passphraseSource ? ` (was ${current.passphraseSource})` : "";
+  return {
+    changed: true,
+    message: `Login group '${group}' now unlocks from ${wanted}${from}${stored ? "" : ", using the passphrase already there"}`,
+  };
+}

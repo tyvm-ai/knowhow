@@ -83,6 +83,8 @@ knowhow secrets 1password status
 knowhow secrets 1password disable ai   # archives knowhow-vault-ai; a --ref item is never deleted
 ```
 
+For the login group, `knowhow login --vault 1password` (or `--vault keychain`) does the same before signing in.
+
 That writes the opt-in into `~/.knowhow/secrets/groups.json`:
 
 ```json

@@ -202,3 +202,94 @@ describe("unlockDefaultGroups", () => {
     });
   });
 });
+
+describe("configureLoginVault (knowhow login --vault)", () => {
+  const originalEnv = { ...process.env };
+  let root: string;
+  let prompts: number;
+  let vault: VaultProvider;
+
+  const memorySource = (name: string) => {
+    const store = new Map<string, string>();
+    return {
+      store,
+      source: {
+        name,
+        get: async (group: string, meta?: any) => store.get(meta?.passphraseRef || group),
+        store: async (group: string, pass: string, meta?: any) => {
+          store.set(meta?.passphraseRef || group, pass);
+        },
+        forget: async (group: string, meta?: any) => {
+          if (!meta?.passphraseRef) store.delete(group);
+        },
+      },
+    };
+  };
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "knowhow-loginvault-"));
+    prompts = 0;
+    delete process.env.KNOWHOW_SECRETS_SESSION;
+    delete process.env.KNOWHOW_VAULT_PASSPHRASE;
+    vault = new VaultProvider({
+      dir: path.join(root, "secrets"),
+      getPassphrase: async () => {
+        prompts++;
+        return "pw";
+      },
+    });
+    setJwtVaultForTests(vault);
+  });
+
+  afterEach(() => {
+    setJwtVaultForTests(undefined);
+    process.env = { ...originalEnv };
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const { configureLoginVault } = require("../../../src/services/secrets/sessionUnlock");
+
+  it("rejects unknown stores and a missing module with an install hint", async () => {
+    await expect(configureLoginVault("lastpass")).rejects.toThrow(/keychain, 1password, prompt/);
+    await expect(configureLoginVault("1password")).rejects.toThrow(/knowhow-module-keychain/);
+    await expect(configureLoginVault("keychain", { ref: "op://a/b/c" })).rejects.toThrow(/only applies/);
+  });
+
+  it("creates the login group with one prompt and keeps the passphrase in the chosen source", async () => {
+    const op = memorySource("1password");
+    vault.addPassphraseSource(op.source);
+    const r = await configureLoginVault("1password", { log: () => {} });
+    expect(r.changed).toBe(true);
+    expect(prompts).toBe(1);
+    expect(vault.getGroup("knowhow").passphraseSource).toBe("1password");
+    expect(op.store.get("knowhow")).toBe("pw");
+  });
+
+  it("creates the group without prompting from an existing 1Password ref", async () => {
+    const op = memorySource("1password");
+    op.store.set("op://Private/kh/password", "from-op");
+    vault.addPassphraseSource(op.source);
+    await configureLoginVault("1password", { ref: "op://Private/kh/password" });
+    expect(prompts).toBe(0);
+    expect(vault.getGroup("knowhow")).toMatchObject({ passphraseSource: "1password", passphraseRef: "op://Private/kh/password" });
+    expect(() => vault.verifyPassphrase("knowhow", "from-op")).not.toThrow();
+  });
+
+  it("moves an existing group from keychain to 1password without prompting and removes the keychain copy", async () => {
+    const kc = memorySource("keychain");
+    const op = memorySource("1password");
+    vault.addPassphraseSource(kc.source).addPassphraseSource(op.source);
+    await vault.createGroup("knowhow", "pw", { passphraseSource: "keychain" });
+    kc.store.set("knowhow", "pw");
+    const r = await configureLoginVault("1password");
+    expect(r.message).toMatch(/was keychain/);
+    expect(prompts).toBe(0);
+    expect(vault.getGroup("knowhow").passphraseSource).toBe("1password");
+    expect(op.store.get("knowhow")).toBe("pw");
+    expect(kc.store.has("knowhow")).toBe(false);
+
+    expect((await configureLoginVault("1password")).changed).toBe(false);
+    await configureLoginVault("prompt");
+    expect(vault.getGroup("knowhow").passphraseSource).toBeUndefined();
+  });
+});
