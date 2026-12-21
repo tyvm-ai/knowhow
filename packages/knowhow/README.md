@@ -231,6 +231,8 @@ MCP servers get an isolated env (safe defaults plus their own `env`). Use `vault
 Secret values are redacted (`[REDACTED:vault://ai/OPENAI_API_KEY]`) in tool output, agent messages and saved or synced sessions. `knowhow secrets audit [--fix] [--push]` scrubs leaks that are already there.
 Guide: [`docs/secrets.md`](docs/secrets.md)
 
+**Tool rules:** `.knowhow/tool-policies.json` (shareable via `knowhow files`, plus an optional personal `~/.knowhow/tool-policies.json`) adds CEL validate/filter rules around every tool call. A bad file fails closed. Guide: [`docs/tool-policies.md`](docs/tool-policies.md)
+
 ---
 
 ## 🔌 Plugins

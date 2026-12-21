@@ -3,9 +3,10 @@ import os from "os";
 import path from "path";
 import { includedTools } from "../agents/tools/list";
 import * as allTools from "../agents/tools";
-import { LazyToolsService, services, MinimalToolsService, TracingService } from "../services";
+import { LazyToolsService, ToolsService, services, MinimalToolsService, TracingService } from "../services";
 import { agents, createAgent } from "../agents";
 import { defaultClaudeCodeAgent } from "../agents/external";
+import { loadAndRegisterToolRules } from "../services/toolRulesLoader";
 import { ModulesService } from "../services/modules";
 import { getConfig, getConfigSync } from "../config";
 import { authenticateWithKey } from "../auth/keyAuth";
@@ -19,6 +20,18 @@ function readGlobalConfigQuiet(): unknown {
   } catch {
     return {};
   }
+}
+
+/** Share trusted evaluators with the CLI tools and (re)load tool-policies.json on both. */
+function applyToolRules(Tools: LazyToolsService, AllTools: ToolsService) {
+  // Modules register evaluators on either instance; make both see all of them.
+  for (const [from, to] of [[AllTools, Tools], [Tools, AllTools]] as const) {
+    for (const [name, evaluator] of from.getToolRuleEvaluators()) {
+      to.registerToolRuleEvaluator(name, evaluator);
+    }
+  }
+  loadAndRegisterToolRules(Tools);
+  loadAndRegisterToolRules(AllTools);
 }
 
 /**
@@ -81,6 +94,10 @@ export async function setupServices() {
   Agents.loadAgentsFromConfig(agentContext);
 
   Tools.defineTools(includedTools, allTools);
+  // Tool rules (repo + personal tool-policies.json); a bad file fails closed.
+  // Loaded before MCP connects / modules run, and again once module evaluators
+  // exist (see applyToolRules below and the reload hook).
+  applyToolRules(Tools, AllTools);
 
   Tools.addContext("Mcp", Mcp);
 
@@ -168,6 +185,8 @@ export async function setupServices() {
     process.exit(0);
   });
   await modulesService.loadModulesFromConfig(moduleContext);
+  // Modules may register tool-rule evaluators: re-resolve the rules files.
+  applyToolRules(Tools, AllTools);
 
   RuntimeReload.configure(async () => {
     await modulesService.destroyModules();
@@ -188,6 +207,7 @@ export async function setupServices() {
     await Mcp.connectToConfigured(Tools);
     await Clients.registerConfiguredModels();
     await modulesService.loadModulesFromConfig(moduleContext);
+    applyToolRules(Tools, AllTools);
 
     const config = await getConfig();
     return {

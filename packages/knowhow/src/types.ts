@@ -92,6 +92,14 @@ export type AllowedTunnelPort = number | {
 };
 
 export type Config = {
+  /**
+   * Tool rules settings (see docs/tool-policies.md). Only honored from the
+   * user's ~/.knowhow/knowhow.json — a repo config can never opt itself in.
+   */
+  toolRules?: {
+    /** Let the repo's .knowhow/tool-policies.json select registered extension evaluators. Default false. */
+    allowRepoExtensionEvaluators?: boolean;
+  };
   openaiBaseUrl?: string;
   promptsDir: string;
   lintCommands?: { [fileExtension: string]: string };

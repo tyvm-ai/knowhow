@@ -28,6 +28,8 @@ import {
   assertValidPolicy,
   defaultResolveToolName,
 } from "./toolPolicy";
+import type { CompiledToolRules, ToolRuleEvaluator } from "./toolRules";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   assertToolAllowedByActiveAllowlist,
   getActiveToolAllowlists,
@@ -44,6 +46,21 @@ export interface ToolPolicyRegistration {
   id: string;
   check: ToolPolicyCheck;
 }
+
+/** A registered set of compiled tool rules (see ./toolRules.ts). */
+export interface ToolRulesRegistration {
+  id: string;
+  rules: CompiledToolRules;
+}
+
+/**
+ * Serializable per-call context handed to tool rules as `context`. Set by
+ * callTool; never contains the caller object or other non-cloneable values.
+ */
+const toolRuleContextStorage = new AsyncLocalStorage<Record<string, unknown>>();
+
+/** Name reserved for the built-in CEL evaluator. */
+export const BUILTIN_TOOL_RULE_EVALUATOR = "cel";
 
 /**
  * Agent-control tools that touch nothing outside the agent itself. They are
@@ -118,6 +135,9 @@ export class ToolsService {
   private originalFunctions: { [key: string]: (...args: any[]) => any } = {};
   private policies: ToolPolicyRegistration[] = [];
   private policyEvalOptions: EvaluateOptions = {};
+  private toolRules: ToolRulesRegistration[] = [];
+  private toolRuleEvaluators = new Map<string, ToolRuleEvaluator>();
+  private mcpToolNames = new Set<string>();
 
   functions = {};
 
@@ -222,7 +242,7 @@ export class ToolsService {
       if (matchingOverride) {
         this.functions[functionName] = this.withPolicy(
           functionName,
-          matchingOverride.override as any
+          this.withToolRules(functionName, matchingOverride.override as any)
         );
       } else {
         return undefined;
@@ -378,9 +398,16 @@ export class ToolsService {
         : functionArgs;
 
       // Execute the function
-      const rawResponse = isPositional
-        ? functionToCall.call(this, ...fnArgs)
-        : functionToCall.call(this, fnArgs);
+      // Only plain, serializable ids reach tool rules (never `caller`).
+      const ruleContext: Record<string, unknown> = {};
+      if (typeof ctx.taskId === "string") ruleContext.taskId = ctx.taskId;
+      if (typeof ctx.parentTaskId === "string")
+        ruleContext.parentTaskId = ctx.parentTaskId;
+      const rawResponse = toolRuleContextStorage.run(ruleContext, () =>
+        isPositional
+          ? functionToCall.call(this, ...fnArgs)
+          : functionToCall.call(this, fnArgs)
+      );
       const functionResponse = await Promise.resolve(rawResponse).catch((e) => {
         throw new Error("ERROR: " + e.message);
       });
@@ -559,7 +586,10 @@ export class ToolsService {
         // Override functions expect (originalArgs: any[], originalTool: Tool)
         return matchingOverride.override.call(this, args, toolDefinition);
       }).bind(this);
-      this.functions[name] = this.withPolicy(name, this.functions[name]);
+      this.functions[name] = this.withPolicy(
+        name,
+        this.withToolRules(name, this.functions[name])
+      );
       return;
     }
 
@@ -585,8 +615,12 @@ export class ToolsService {
       this.functions[name] = originalFunc;
     }
 
-    // Policies are always the outermost layer (outside overrides and wrappers).
-    this.functions[name] = this.withPolicy(name, this.functions[name]);
+    // Policies are always the outermost layer (outside overrides and wrappers);
+    // tool rules sit just inside them, outside every wrapper and override.
+    this.functions[name] = this.withPolicy(
+      name,
+      this.withToolRules(name, this.functions[name])
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -718,6 +752,91 @@ export class ToolsService {
       return fn.apply(this, args);
     };
     (guarded as any).__policyWrapped = true;
+    return guarded;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tool rules (declarative validate/filter rules). See ./toolRules.ts.
+  // Rules run after grants/policies/allowlists and outside every wrapper and
+  // override, on every call path (callTool, getFunction/MCP, parallel sub-calls).
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Register an extension evaluator for tool rules. This is a code-level
+   * (trusted) API for modules; a rules file can only select it when the loader
+   * allows it. "cel" is built in and cannot be replaced.
+   */
+  registerToolRuleEvaluator(name: string, evaluator: ToolRuleEvaluator): void {
+    if (!name || name === BUILTIN_TOOL_RULE_EVALUATOR) {
+      throw new Error("Invalid tool rule evaluator name");
+    }
+    this.toolRuleEvaluators.set(name, evaluator);
+  }
+
+  removeToolRuleEvaluator(name: string): void {
+    this.toolRuleEvaluators.delete(name);
+  }
+
+  /** Snapshot of the registered extension evaluators. */
+  getToolRuleEvaluators(): ReadonlyMap<string, ToolRuleEvaluator> {
+    return new Map(this.toolRuleEvaluators);
+  }
+
+  /**
+   * Register compiled rules under an id (replaces an existing id). Every
+   * registration must allow a call; the first registered is the outermost.
+   */
+  registerToolRules(id: string, rules: CompiledToolRules): string {
+    this.toolRules = this.toolRules.filter((r) => r.id !== id);
+    this.toolRules.push({ id, rules });
+    this.reapplyAll();
+    return id;
+  }
+
+  removeToolRules(id: string): void {
+    this.toolRules = this.toolRules.filter((r) => r.id !== id);
+    this.reapplyAll();
+  }
+
+  getToolRulesIds(): string[] {
+    return this.toolRules.map((r) => r.id);
+  }
+
+  /** Mark tool names as MCP tools: their results are raw MCP envelopes (runMcp). */
+  registerMcpToolNames(names: string[]): void {
+    for (const n of names) this.mcpToolNames.add(n);
+  }
+
+  private isMcpTool(name: string): boolean {
+    return name.startsWith("mcp_") || this.mcpToolNames.has(name);
+  }
+
+  private withToolRules(name: string, fn: (...args: any[]) => any) {
+    if (typeof fn !== "function") return fn;
+    // Owner-tagged so functions copied from another service still get this
+    // service's rules.
+    const self = this;
+    if ((fn as any).__rulesWrapped === self) return fn;
+    const guarded = function (this: any, ...args: any[]) {
+      // The parallel meta-tool is covered per sub-call (each goes through its
+      // own guarded function), like grants/allowlists.
+      if (name === "multi_tool_use.parallel") return fn.apply(this, args);
+      const layers = self.toolRules.filter((r) => r.rules.applies(name));
+      if (!layers.length) return fn.apply(this, args);
+      const named = normalizeArgs(self.getTool(name), args);
+      const context = toolRuleContextStorage.getStore() ?? {};
+      const mcp = self.isMcpTool(name);
+      let invoke: () => Promise<any> = async () => fn.apply(this, args);
+      for (const layer of [...layers].reverse()) {
+        const inner = invoke;
+        invoke = () =>
+          mcp
+            ? layer.rules.runMcp(name, named, inner, context)
+            : layer.rules.run(name, named, inner, context);
+      }
+      return invoke();
+    };
+    (guarded as any).__rulesWrapped = self;
     return guarded;
   }
 

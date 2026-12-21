@@ -577,7 +577,10 @@ export class McpService {
   }
 
   async addTools(tools: ToolsService) {
-    tools.addTools(await this.getTools());
+    const mcpTools = await this.getTools();
+    // Tool rules decode MCP envelopes (runMcp) for these names.
+    tools.registerMcpToolNames(mcpTools.map((t) => t.function.name));
+    tools.addTools(mcpTools);
     tools.addFunctions(await this.getToolMap());
   }
 
