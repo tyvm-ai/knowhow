@@ -114,7 +114,8 @@ For each group, the vault tries these in order:
 
 1. the key already unlocked in this process
 2. the session cache (`session` groups only, see below)
-3. **a passphrase source, only if the group opted in** (`groups.json` → `"passphraseSource": "keychain"`).
+3. **a passphrase source, only if the group opted in** (`groups.json` → `"passphraseSource": "keychain"` or
+   `"1password"`, optionally with `"passphraseRef": "op://vault/item/field"` for 1Password).
    Sources are registered by modules (`Secrets.registerPassphraseSource({ name, get, store?, forget? })`).
    If the stored passphrase is wrong or missing, the vault warns and falls through.
 4. `KNOWHOW_VAULT_PASSPHRASE`
@@ -127,6 +128,18 @@ knowhow secrets keychain enable ai    # verifies the passphrase, stores it as ke
 knowhow secrets keychain status       # backend + which groups use it
 knowhow secrets keychain disable ai   # removes the keychain item and the opt-in
 ```
+
+Or with 1Password (needs the `op` CLI, signed in):
+
+```bash
+knowhow secrets 1password enable ai                                       # item knowhow-vault-ai (field password)
+knowhow secrets 1password enable knowhow --ref op://Private/knowhow-vault/password  # your own item
+knowhow secrets 1password disable ai                                      # archives only the default item
+```
+
+These are per-group settings in `groups.json`, not top-level config:
+`{ "groups": { "knowhow": { "unlock": "session", "passphraseSource": "1password", "passphraseRef": "op://Private/knowhow-vault/password" } } }`.
+Without `passphraseRef`, the default item is created in your default vault, or in `$KNOWHOW_OP_VAULT` if set.
 
 The keychain only holds the passphrase. The vault files themselves are unchanged, so the vault works
 the same with or without the keychain: on a machine without the module, an opted-in group just prompts.

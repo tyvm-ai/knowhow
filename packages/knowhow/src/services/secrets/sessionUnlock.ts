@@ -100,11 +100,16 @@ export async function ensureLoginGroup(
   try {
     const found = await vault.findSourcePassphrase();
     if (found) {
-      await vault.createGroup(KNOWHOW_SECRET_GROUP, found.passphrase, { passphraseSource: found.source.name });
-      try {
-        await found.source.store?.(KNOWHOW_SECRET_GROUP, found.passphrase);
-      } catch {
-        // the session unlock still works this run; the next run prompts once
+      // A shared custom location (e.g. a 1Password `passphraseRef`) already holds this passphrase: point the new
+      // group at it instead of writing a second copy.
+      const passphraseRef = found.passphraseRef;
+      await vault.createGroup(KNOWHOW_SECRET_GROUP, found.passphrase, { passphraseSource: found.source.name, passphraseRef });
+      if (!passphraseRef) {
+        try {
+          await found.source.store?.(KNOWHOW_SECRET_GROUP, found.passphrase, vault.getGroup(KNOWHOW_SECRET_GROUP));
+        } catch {
+          // the session unlock still works this run; the next run prompts once
+        }
       }
       log(`🔐 created secrets group '${KNOWHOW_SECRET_GROUP}' (login) using the ${found.source.name} passphrase of '${found.from}'`);
       return true;

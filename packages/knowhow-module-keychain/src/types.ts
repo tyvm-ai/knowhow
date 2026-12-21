@@ -25,11 +25,19 @@ export interface CredentialProvider {
   missingHint?(ref: SecretRef): string;
 }
 
+/** The groups.json entry of a vault group (subset). */
+export interface GroupMetaLike {
+  unlock?: string;
+  passphraseSource?: string;
+  /** Source-specific location of the passphrase, e.g. `op://Private/knowhow-vault/password`. */
+  passphraseRef?: string;
+}
+
 export interface PassphraseSource {
   name: string;
-  get(group: string): Promise<string | undefined>;
-  store?(group: string, passphrase: string): Promise<void>;
-  forget?(group: string): Promise<void>;
+  get(group: string, meta?: GroupMetaLike): Promise<string | undefined>;
+  store?(group: string, passphrase: string, meta?: GroupMetaLike): Promise<void>;
+  forget?(group: string, meta?: GroupMetaLike): Promise<void>;
 }
 
 /** The subset of core's SecretsService used by this module. */
@@ -39,8 +47,13 @@ export interface SecretsLike {
   registerPassphraseSource?(source: PassphraseSource): unknown;
   vault?: {
     listGroups(): string[];
-    getGroup(group: string): { unlock: string; passphraseSource?: string };
-    enablePassphraseSource?(group: string, source: string, passphrase?: string): Promise<void>;
+    getGroup(group: string): { unlock: string; passphraseSource?: string; passphraseRef?: string };
+    enablePassphraseSource?(
+      group: string,
+      source: string,
+      passphrase?: string,
+      options?: { passphraseRef?: string }
+    ): Promise<{ stored: boolean } | void>;
     disablePassphraseSource?(group: string): Promise<string | undefined>;
     getPassphraseSource?(name: string): PassphraseSource | undefined;
   };

@@ -17,6 +17,12 @@ export interface GroupMeta {
    */
   passphraseSource?: string;
   /**
+   * Optional source-specific location of the passphrase, e.g. for the
+   * "1password" source an `op://vault/item/field` reference to an item you
+   * manage yourself. Unset = the source's default location.
+   */
+  passphraseRef?: string;
+  /**
    * Names of entries in this group that are public / non-sensitive (emails,
    * usernames, hosts): stored like the rest but never redacted. Set with
    * `knowhow secrets mark <group/NAME> --public`.
@@ -33,9 +39,10 @@ export interface GroupMeta {
  */
 export interface PassphraseSource {
   name: string;
-  get(group: string): Promise<string | undefined>;
-  store?(group: string, passphrase: string): Promise<void>;
-  forget?(group: string): Promise<void>;
+  /** `meta` is the group's groups.json entry (e.g. for `passphraseRef`). */
+  get(group: string, meta?: GroupMeta): Promise<string | undefined>;
+  store?(group: string, passphrase: string, meta?: GroupMeta): Promise<void>;
+  forget?(group: string, meta?: GroupMeta): Promise<void>;
 }
 
 /** Write a file atomically (temp file in the same dir + rename). */
@@ -69,6 +76,8 @@ export interface VaultProviderOptions {
  * `session` groups. Group metadata lives in `<dir>/groups.json`.
  */
 export class VaultProvider implements CredentialProvider {
+  /** Interactive attempts allowed for a group's passphrase before giving up. */
+  static MAX_PASSPHRASE_TRIES = 3;
   scheme = "vault";
   aliases = ["secret"];
   readonly dir: string;
@@ -135,26 +144,54 @@ export class VaultProvider implements CredentialProvider {
   /**
    * Let `sourceName` supply this group's passphrase: verifies the passphrase
    * (prompting if not given), stores it in the source and records the opt-in
-   * in groups.json.
+   * in groups.json. `options.passphraseRef` records a source-specific location
+   * (e.g. `op://Private/my-item/password`). When no passphrase is given and the
+   * source already holds one that opens the group, it is used as-is (no prompt, no write).
    */
-  async enablePassphraseSource(group: string, sourceName: string, passphrase?: string) {
+  async enablePassphraseSource(
+    group: string,
+    sourceName: string,
+    passphrase?: string,
+    options: { passphraseRef?: string } = {}
+  ): Promise<{ stored: boolean }> {
     const source = this.passphraseSources.get(sourceName);
     if (!source) throw new Error(`Passphrase source '${sourceName}' is not available (is its module loaded?)`);
+    const optIn: Partial<GroupMeta> = { passphraseSource: sourceName, passphraseRef: options.passphraseRef };
+    const meta: GroupMeta = { ...this.getGroup(group), ...optIn };
+    if (passphrase === undefined) {
+      let existing: string | undefined;
+      try {
+        existing = await source.get(group, meta);
+      } catch {
+        existing = undefined; // not there / not signed in: prompt below
+      }
+      if (existing) {
+        try {
+          this.verifyPassphrase(group, existing);
+          this.setGroup(group, optIn);
+          return { stored: false };
+        } catch {
+          // stale passphrase in the source: prompt and overwrite below
+        }
+      }
+    }
     if (!source.store) throw new Error(`Passphrase source '${sourceName}' cannot store passphrases`);
     const pass = passphrase ?? (await this.getPassphrase(`Passphrase for secrets group '${group}': `, false));
     this.verifyPassphrase(group, pass);
-    await source.store(group, pass);
-    this.setGroup(group, { passphraseSource: sourceName });
+    await source.store(group, pass, meta);
+    this.setGroup(group, optIn);
+    return { stored: true };
   }
 
   /** Stop using the group's passphrase source and remove the stored passphrase. */
   async disablePassphraseSource(group: string) {
     const meta = this.getGroup(group);
     const source = meta.passphraseSource ? this.passphraseSources.get(meta.passphraseSource) : undefined;
-    if (source?.forget) await source.forget(group);
+    if (source?.forget) await source.forget(group, meta);
     const groups = this.readGroups();
     if (groups[group]) {
       delete groups[group].passphraseSource;
+      delete groups[group].passphraseRef;
       this.writeGroups(groups);
     }
     return meta.passphraseSource;
@@ -248,7 +285,7 @@ export class VaultProvider implements CredentialProvider {
     const source = meta.passphraseSource ? this.passphraseSources.get(meta.passphraseSource) : undefined;
     if (source) {
       try {
-        const stored = await source.get(group);
+        const stored = await source.get(group, meta);
         if (stored) {
           const candidate = keyForEnvelope(stored, env);
           decryptWithKey(candidate, env);
@@ -272,10 +309,26 @@ export class VaultProvider implements CredentialProvider {
     }
     if (!key) {
       const why = options?.reason ? ` (${options.reason})` : "";
-      const pass = await this.getPassphrase(`Passphrase for secrets group '${group}'${why}: `, false);
-      key = keyForEnvelope(pass, env);
-      decryptWithKey(key, env); // throws on wrong passphrase
-      if (this.reusePassphrase !== undefined) this.reusePassphrase = pass;
+      // Re-prompt on a typo when the passphrase is typed interactively; an env-provided one would just fail again.
+      const maxTries = process.env.KNOWHOW_VAULT_PASSPHRASE ? 1 : VaultProvider.MAX_PASSPHRASE_TRIES;
+      for (let attempt = 1; !key; attempt++) {
+        const pass = await this.getPassphrase(`Passphrase for secrets group '${group}'${why}: `, false);
+        const candidate = keyForEnvelope(pass, env);
+        try {
+          decryptWithKey(candidate, env); // throws on wrong passphrase
+        } catch (error) {
+          if (attempt >= maxTries) {
+            throw new Error(
+              `Wrong passphrase for secrets group '${group}' (${(error as Error).message}). ` +
+                `If you forgot it, see 'knowhow secrets --help' (rekey / reset the group).`
+            );
+          }
+          process.stderr.write(`Wrong passphrase for secrets group '${group}', try again (${attempt}/${maxTries}).\n`);
+          continue;
+        }
+        key = candidate;
+        if (this.reusePassphrase !== undefined) this.reusePassphrase = pass;
+      }
     }
     if (meta.unlock === "session") {
       this.keys.set(group, key);
@@ -423,7 +476,7 @@ export class VaultProvider implements CredentialProvider {
     if (prompted && meta.passphraseSource) {
       try {
         if (!source?.store) throw new Error("source cannot store passphrases");
-        await source.store(group, pass);
+        await source.store(group, pass, this.getGroup(group));
       } catch {
         const groups = this.readGroups();
         if (groups[group]) {
@@ -443,7 +496,9 @@ export class VaultProvider implements CredentialProvider {
    * A passphrase that a registered passphrase source (e.g. the OS keychain) holds for an existing group, verified
    * against that group. Never prompts. Used to create a new group under the same passphrase without asking.
    */
-  async findSourcePassphrase(): Promise<{ source: PassphraseSource; passphrase: string; from: string } | undefined> {
+  async findSourcePassphrase(): Promise<
+    { source: PassphraseSource; passphrase: string; from: string; passphraseRef?: string } | undefined
+  > {
     const groups = this.readGroups();
     for (const group of this.listGroups()) {
       const meta = groups[group];
@@ -451,10 +506,10 @@ export class VaultProvider implements CredentialProvider {
       const source = this.passphraseSources.get(meta.passphraseSource);
       if (!source) continue;
       try {
-        const passphrase = await source.get(group);
+        const passphrase = await source.get(group, meta);
         if (!passphrase) continue;
         this.verifyPassphrase(group, passphrase);
-        return { source, passphrase, from: group };
+        return { source, passphrase, from: group, passphraseRef: meta.passphraseRef };
       } catch {
         // stale / unavailable: try the next group
       }
@@ -493,8 +548,15 @@ export class VaultProvider implements CredentialProvider {
     const source = meta.passphraseSource ? this.passphraseSources.get(meta.passphraseSource) : undefined;
     let sourceUpdated: string | undefined;
     if (source?.store) {
-      await source.store(group, pass);
-      sourceUpdated = source.name;
+      try {
+        await source.store(group, pass, meta);
+        sourceUpdated = source.name;
+      } catch (err: any) {
+        // The group is already re-encrypted: never fail the rekey over the copy in the source.
+        process.stderr.write(
+          `⚠️  Could not update the passphrase in '${source.name}' for group '${group}': ${String(err?.message || err)}\n`
+        );
+      }
     } else if (meta.passphraseSource) {
       process.stderr.write(
         `⚠️  Group '${group}' uses passphrase source '${meta.passphraseSource}', which is not loaded; update it manually\n`
@@ -583,7 +645,7 @@ export class VaultProvider implements CredentialProvider {
     for (const [group, { meta, envelope }] of Object.entries(bundle.groups)) {
       if (!this.readEnvelope(group)) {
         // Never carry over a passphrase-source opt-in from another machine.
-        const { passphraseSource: _ignored, ...portableMeta } = meta || ({ unlock: "session" } as GroupMeta);
+        const { passphraseSource: _ignored, passphraseRef: _ignoredRef, ...portableMeta } = meta || ({ unlock: "session" } as GroupMeta);
         this.setGroup(group, portableMeta);
         writeFileAtomic(this.groupFile(group), JSON.stringify(envelope));
         result.push({ group, action: "created" });

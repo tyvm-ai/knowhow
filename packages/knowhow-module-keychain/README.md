@@ -71,6 +71,44 @@ updates the keychain copy automatically. Imported bundles never carry the opt-in
 Security note: anything that can read your login keychain item (normally only after OS approval
 on macOS) can then decrypt that group. Keep `unlock: "always"` groups on prompt-only if that matters.
 
+## Vault passphrase in 1Password
+
+If the `op` CLI is on PATH, the module also registers a `1password` passphrase source. Like the keychain,
+it is opted into **per group**. There is no top-level setting.
+
+```bash
+knowhow secrets 1password enable ai                                   # item "knowhow-vault-ai", field "password"
+knowhow secrets 1password enable knowhow --ref op://Private/knowhow-vault/password   # an item you manage
+knowhow secrets 1password status
+knowhow secrets 1password disable ai   # archives knowhow-vault-ai; a --ref item is never deleted
+```
+
+That writes the opt-in into `~/.knowhow/secrets/groups.json`:
+
+```json
+{
+  "groups": {
+    "ai":      { "unlock": "session", "passphraseSource": "1password" },
+    "knowhow": { "unlock": "session", "passphraseSource": "1password",
+                 "passphraseRef": "op://Private/knowhow-vault/password" }
+  }
+}
+```
+
+- No `passphraseRef`: the passphrase is in an item titled `knowhow-vault-<group>`, field `password`. It is
+  looked up in every vault you can access, and `enable` creates it in your default vault, or in
+  `$KNOWHOW_OP_VAULT` if that is set.
+- With `passphraseRef` (`op://vault/item/field` or `op://vault/item/section/field`): the passphrase is read
+  with `op read`. If that field already holds the right passphrase, `enable` just records the opt-in without
+  prompting or writing. Otherwise it prompts, verifies the passphrase, and writes it into that field (the
+  item must already exist).
+- `rekey` updates the 1Password copy. A wrong or missing value warns and falls back to the prompt.
+- `op` has to be signed in: either the 1Password desktop app CLI integration (Touch ID) or
+  `OP_SERVICE_ACCOUNT_TOKEN`. The passphrase is never passed on argv; writes go through a 0600 temp
+  template file that is deleted right away.
+
+Security note: anyone who can read that 1Password item can decrypt the group.
+
 ## Programmatic use
 
 ```ts

@@ -3,6 +3,7 @@ import {
   BitwardenProvider,
   KeychainPassphraseSource,
   KeychainProvider,
+  OnePasswordPassphraseSource,
   OnePasswordProvider,
 } from "./providers";
 import { SecretsLike } from "./types";
@@ -16,7 +17,7 @@ let secretsRef: SecretsLike | undefined;
 let keychainProvider: KeychainProvider | undefined;
 const getKeychain = () => (keychainProvider ||= new KeychainProvider());
 
-/** Register keychain://, op://, bw:// providers and the keychain passphrase source. Idempotent. */
+/** Register keychain://, op://, bw:// providers and the keychain / 1password passphrase sources. Idempotent. */
 export function registerWithSecrets(secrets: SecretsLike | undefined) {
   if (!secrets) return;
   secretsRef = secrets;
@@ -24,6 +25,10 @@ export function registerWithSecrets(secrets: SecretsLike | undefined) {
   if (keychain.isAvailable() && !secrets.getProvider("keychain")) secrets.register(keychain);
   if (secrets.registerPassphraseSource && !secrets.vault?.getPassphraseSource?.("keychain") && keychain.isAvailable()) {
     secrets.registerPassphraseSource(new KeychainPassphraseSource());
+  }
+  if (secrets.registerPassphraseSource && !secrets.vault?.getPassphraseSource?.("1password")) {
+    const opSource = new OnePasswordPassphraseSource();
+    if (opSource.isAvailable()) secrets.registerPassphraseSource(opSource);
   }
   if (!secrets.getProvider("op")) {
     const op = new OnePasswordProvider();
