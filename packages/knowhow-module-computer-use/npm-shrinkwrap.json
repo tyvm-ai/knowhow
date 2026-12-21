@@ -1,12 +1,12 @@
 {
   "name": "@tyvm/knowhow-module-computer-use",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@tyvm/knowhow-module-computer-use",
-      "version": "0.0.4",
+      "version": "0.0.5",
       "dependencies": {
         "@tyvm/knowhow-computer-core": "*",
         "@tyvm/knowhow-computer-host": "*",
@@ -38,9 +38,9 @@
       }
     },
     "node_modules/@babel/runtime": {
-      "version": "7.29.19",
-      "resolved": "https://registry.npmjs.org/@babel/runtime/-/runtime-7.29.19.tgz",
-      "integrity": "sha512-+JezpAGYSxs8/Yd+4fNxF/LkLzqd/YXn6RGpTsU4peX1EhXkUUYJ/A4fgEDh74BRCaznV/1jaN7ovUS+xN/Hbg==",
+      "version": "7.29.20",
+      "resolved": "https://registry.npmjs.org/@babel/runtime/-/runtime-7.29.20.tgz",
+      "integrity": "sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ==",
       "license": "MIT",
       "peer": true,
       "engines": {
@@ -543,9 +543,9 @@
       "peer": true
     },
     "node_modules/@hono/node-server": {
-      "version": "2.1.12",
-      "resolved": "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.12.tgz",
-      "integrity": "sha512-OgjlUO5pFUPNRYfymDdtefyUZyzD8cEf5PspbyL/zypoJpQnJVpkllrVA52JUhIM4te4f7atommq9hqij4MqHQ==",
+      "version": "2.1.13",
+      "resolved": "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.13.tgz",
+      "integrity": "sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==",
       "license": "MIT",
       "peer": true,
       "engines": {
@@ -1245,9 +1245,9 @@
       "peer": true
     },
     "node_modules/@modelcontextprotocol/sdk": {
-      "version": "1.32.2",
-      "resolved": "https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.2.tgz",
-      "integrity": "sha512-SWsVtH/0vULSQStoZ6xxH2K09Li8fXYTMC64ZeogCdpZ3XSi1eCPOByV1OpuJxuI3OcmHhosDWYyii07tpPsLw==",
+      "version": "1.32.3",
+      "resolved": "https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.3.tgz",
+      "integrity": "sha512-S6tReHTa9RR8WYYnofFPnLG4nqKWAQV6Oso4565HRMaPf0UwwMnfjM1SM+7wwVWhnleXTxuf0C1C6CAqUjE90w==",
       "license": "MIT",
       "peer": true,
       "dependencies": {
@@ -1959,9 +1959,9 @@
       "peer": true
     },
     "node_modules/@tyvm/knowhow": {
-      "version": "0.0.187",
-      "resolved": "https://registry.npmjs.org/@tyvm/knowhow/-/knowhow-0.0.187.tgz",
-      "integrity": "sha512-nwux0hloRQ/kulELPRrIQJC8tN9joXQG15JNpoWvCe87rbQWnMwdsJBOO+RBrA92fYTNxxvlTGgBcc9Fx3Y5yQ==",
+      "version": "0.0.190",
+      "resolved": "https://registry.npmjs.org/@tyvm/knowhow/-/knowhow-0.0.190.tgz",
+      "integrity": "sha512-PhJT7ilX1s3wCPUleBr+ri3U8lDDXJBVlDbMZH7qJlvAtSdPNu+nw2aAFhJJK3MrCykUejdAKzLxXieJTXQ8ig==",
       "license": "MIT",
       "peer": true,
       "dependencies": {
@@ -1970,7 +1970,7 @@
         "@inquirer/editor": "^4.2.18",
         "@modelcontextprotocol/sdk": "^1.13.3",
         "@simplewebauthn/server": "^13.3.0",
-        "@tyvm/knowhow-tunnel": "0.0.8",
+        "@tyvm/knowhow-tunnel": "0.0.9",
         "commander": "^14.0.0",
         "diff": "^5.2.0",
         "express": "^4.19.2",
@@ -1997,9 +1997,9 @@
       }
     },
     "node_modules/@tyvm/knowhow-computer-core": {
-      "version": "0.0.3",
-      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-computer-core/-/knowhow-computer-core-0.0.3.tgz",
-      "integrity": "sha512-B04X2YnCKxwqyveQe3l0f1paFskohqXu/NsgKoy31RirE7blwpsw3WGzxT0LJvmtbML09Kw65eoRWcNnq/qSlg==",
+      "version": "0.0.4",
+      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-computer-core/-/knowhow-computer-core-0.0.4.tgz",
+      "integrity": "sha512-gqnvBDjPY5fVNsJ2Wm/xmWp7dGU3CHIhSn0jTVlMX0KLsBPFIc++XB/UW1be4tasZO6Cn7dundQQ+WSI/1AVCg==",
       "license": "MIT",
       "engines": {
         "node": ">= 16"
@@ -2015,10 +2015,9 @@
       }
     },
     "node_modules/@tyvm/knowhow-module-prolog": {
-      "version": "0.0.1",
-      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-module-prolog/-/knowhow-module-prolog-0.0.1.tgz",
-      "integrity": "sha512-ljGGxMsLnppch18/sESNpIokzNd/K0J+1yJWQzW3vGBl8MdKf97mTVo08M3ekg/2udIB2BuLez3Q/moqfmxieg==",
-      "hasShrinkwrap": true,
+      "version": "0.0.2",
+      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-module-prolog/-/knowhow-module-prolog-0.0.2.tgz",
+      "integrity": "sha512-k4gfAmNDVFyq7lPXY8hMmnwhcuJXlevvc9rY8xxcPvQgXh/hvO48G5cVqVaCXVGeHjLKnC77Ab86zjwDwa0d9w==",
       "license": "MIT",
       "dependencies": {
         "tau-prolog": "^0.3.4"
@@ -2027,37 +2026,19 @@
         "@tyvm/knowhow": "*"
       }
     },
-    "node_modules/@tyvm/knowhow-module-prolog/node_modules/readline-sync": {
-      "version": "1.4.9",
-      "resolved": "https://registry.npmjs.org/readline-sync/-/readline-sync-1.4.9.tgz",
-      "integrity": "sha512-mp5h1N39kuKbCRGebLPIKTBOhuDw55GaNg5S+K9TW9uDAS1wIHpGUc2YokdUMZJb8GqS49sWmWEDijaESYh0Hg==",
-      "license": "MIT",
-      "engines": {
-        "node": ">= 0.8.0"
-      }
-    },
-    "node_modules/@tyvm/knowhow-module-prolog/node_modules/tau-prolog": {
-      "version": "0.3.4",
-      "resolved": "https://registry.npmjs.org/tau-prolog/-/tau-prolog-0.3.4.tgz",
-      "integrity": "sha512-CEEa6C3IRPGN5GuXptBjLWOrF2x7aE06CP/p54oXJciBBfokkPom30uRNhKgbBAz1+AeuM1KtK2JMa0R3u+pRA==",
-      "license": "BSD-3-Clause",
-      "dependencies": {
-        "readline-sync": "1.4.9"
-      }
-    },
     "node_modules/@tyvm/knowhow-module-worldlines": {
-      "version": "0.0.1",
-      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-module-worldlines/-/knowhow-module-worldlines-0.0.1.tgz",
-      "integrity": "sha512-RzA8Wm3WtVSZrS89UWK5ODdvYopSG2F19pa+DTCg5r/5reJ/VMiJremyihLi8hGRnfgTDlr4EN7eyPMkrh5Agw==",
+      "version": "0.0.2",
+      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-module-worldlines/-/knowhow-module-worldlines-0.0.2.tgz",
+      "integrity": "sha512-hpYnhQY45UsyyT+yqjET/eGoQKtqkDwx0z1MM9M/CX4c7CkIC9p98n9eMpal2HUTQdM5tsOTo/zpRqsEcsJGkg==",
       "license": "MIT",
       "peerDependencies": {
         "@tyvm/knowhow": "*"
       }
     },
     "node_modules/@tyvm/knowhow-tunnel": {
-      "version": "0.0.8",
-      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-tunnel/-/knowhow-tunnel-0.0.8.tgz",
-      "integrity": "sha512-WVFnXaQmCLhqtpLAYjmtkpqJcmr2NpgaXYwF69tUkSR64EZjbuwqc0yX3W9qwL13CdnysomLSOxKAndymJEj0w==",
+      "version": "0.0.9",
+      "resolved": "https://registry.npmjs.org/@tyvm/knowhow-tunnel/-/knowhow-tunnel-0.0.9.tgz",
+      "integrity": "sha512-4Tiqud/mTjFrkmdbM4+62qmOcU7i5s6rb4ZvK1Qo+f9RZ3DG8Otz3IywlfklGThdnXU2Uza9WKY0aCmTIye10w==",
       "license": "MIT",
       "peer": true,
       "dependencies": {
@@ -2337,9 +2318,9 @@
       }
     },
     "node_modules/brace-expansion": {
-      "version": "5.1.4",
-      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.1.4.tgz",
-      "integrity": "sha512-67xbBmHsLUybwUsV3GakzDq/IcaE7bdwqj3BVasf47RkxthHS8jWUTDVydoODGiIUJbsgqDlII9SAIA83YlfHQ==",
+      "version": "5.1.6",
+      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.1.6.tgz",
+      "integrity": "sha512-5lEFQ+l0ycwynRkc7f9Cny32Pe2tmBvE2G7qtlXR+bFo270j9N0v5pUDuJQDzbzFPwVjEEijs70FMeAnv4bsSw==",
       "license": "MIT",
       "peer": true,
       "dependencies": {
@@ -3771,9 +3752,9 @@
       "peer": true
     },
     "node_modules/lru-cache": {
-      "version": "11.6.0",
-      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.0.tgz",
-      "integrity": "sha512-YkzBl7mf6lJnQyG73hQg/cP4ScPVne3glI5MWlBRdHawpugolNHSQE6hQQ98JhSLldiMpC0JC38DUgZsKqXrDQ==",
+      "version": "11.6.4",
+      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.4.tgz",
+      "integrity": "sha512-DGhmmNO2DWLt3F78HM4TyqPfT3sFdQMOwqKvDRqdLfBPBnPeyGrXi+haxlZqTEKiyHO0RPNnlJVs5DrqvTAg+w==",
       "license": "BlueOak-1.0.0",
       "peer": true,
       "engines": {
@@ -4351,6 +4332,15 @@
         "node": ">= 0.10"
       }
     },
+    "node_modules/readline-sync": {
+      "version": "1.4.9",
+      "resolved": "https://registry.npmjs.org/readline-sync/-/readline-sync-1.4.9.tgz",
+      "integrity": "sha512-mp5h1N39kuKbCRGebLPIKTBOhuDw55GaNg5S+K9TW9uDAS1wIHpGUc2YokdUMZJb8GqS49sWmWEDijaESYh0Hg==",
+      "license": "MIT",
+      "engines": {
+        "node": ">= 0.8.0"
+      }
+    },
     "node_modules/reflect-metadata": {
       "version": "0.2.2",
       "resolved": "https://registry.npmjs.org/reflect-metadata/-/reflect-metadata-0.2.2.tgz",
@@ -4801,6 +4791,15 @@
         "node": ">=18"
       }
     },
+    "node_modules/tau-prolog": {
+      "version": "0.3.4",
+      "resolved": "https://registry.npmjs.org/tau-prolog/-/tau-prolog-0.3.4.tgz",
+      "integrity": "sha512-CEEa6C3IRPGN5GuXptBjLWOrF2x7aE06CP/p54oXJciBBfokkPom30uRNhKgbBAz1+AeuM1KtK2JMa0R3u+pRA==",
+      "license": "BSD-3-Clause",
+      "dependencies": {
+        "readline-sync": "1.4.9"
+      }
+    },
     "node_modules/temp-dir": {
       "version": "3.0.0",
       "resolved": "https://registry.npmjs.org/temp-dir/-/temp-dir-3.0.0.tgz",
@@ -5060,9 +5059,9 @@
       "peer": true
     },
     "node_modules/ws": {
-      "version": "8.23.2",
-      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.2.tgz",
-      "integrity": "sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==",
+      "version": "8.23.4",
+      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.4.tgz",
+      "integrity": "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==",
       "license": "MIT",
       "peer": true,
       "engines": {
