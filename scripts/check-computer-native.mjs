@@ -5,6 +5,8 @@
  *   node scripts/check-computer-native.mjs core|host|all     verify (exit 1 on problems)
  *   node scripts/check-computer-native.mjs record core|host <target...>
  *   node scripts/check-computer-native.mjs merge core|host <other-manifest.json>   (CI artifacts)
+ *   node scripts/check-computer-native.mjs fresh <target>    exit 0 if core AND host artifacts for
+ *                                                             <target> are recorded + built from current sources
  *                                                             (used by build-computer-native.sh)
  *
  * Wired as `prepublishOnly` in both packages. Verifies that every shipped platform
@@ -25,6 +27,7 @@ import {
   sourceHash,
   writeManifestEntries,
   mergeManifest,
+  isTargetFresh,
 } from "./lib/computer-native.mjs";
 
 const red = (s) => `\x1b[31m${s}\x1b[0m`;
@@ -98,6 +101,16 @@ function check(pkgKey) {
 
 function main() {
   const [cmd, ...rest] = process.argv.slice(2);
+
+  if (cmd === "fresh") {
+    const [target] = rest;
+    if (!TARGETS.includes(target)) {
+      console.error(`usage: check-computer-native.mjs fresh <${TARGETS.join("|")}>`);
+      process.exit(2);
+    }
+    const stale = Object.keys(PACKAGES).filter((k) => !isTargetFresh(k, target));
+    process.exit(stale.length ? 1 : 0);
+  }
 
   if (cmd === "record") {
     const [pkgKey, ...targets] = rest;

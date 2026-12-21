@@ -24,7 +24,7 @@ import { readdirSync, existsSync } from "fs";
 import { readFileSync } from "fs";
 import { join, resolve } from "path";
 import { fileURLToPath } from "url";
-import { ensureFreshBuild } from "./lib/monorepo.mjs";
+import { hasDiff } from "./lib/monorepo.mjs";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -63,25 +63,6 @@ function getPublishedVersion(packageName) {
   } catch {
     return null; // Package not published yet
   }
-}
-
-function hasDiff(pkgDir) {
-  ensureFreshBuild(pkgDir);
-  const result = spawnSync(
-    "npm",
-    ["diff"],
-    {
-      cwd: pkgDir,
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "pipe"],
-    }
-  );
-  // If npm diff produces output, there are differences
-  const stdout = result.stdout || "";
-  const stderr = result.stderr || "";
-  // Filter out warnings
-  const diffLines = stdout.split("\n").filter((l) => !l.startsWith("npm warn"));
-  return diffLines.some((l) => l.startsWith("diff ") || l.startsWith("---") || l.startsWith("+++"));
 }
 
 function compareVersions(a, b) {

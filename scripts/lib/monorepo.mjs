@@ -138,6 +138,7 @@ export function ensureFreshBuild(pkgDir) {
 
 export function hasDiff(pkgDir) {
   ensureFreshBuild(pkgDir);
+  if (isNativePackage(pkgDir)) return nativeHasDiff(pkgDir);
   const result = spawnSync("npm", ["diff"], {
     cwd: pkgDir,
     encoding: "utf8",
@@ -150,6 +151,86 @@ export function hasDiff(pkgDir) {
   return lines.some(
     (l) => l.startsWith("diff ") || l.startsWith("---") || l.startsWith("+++")
   );
+}
+
+function npmDiff(pkgDir, args) {
+  const result = spawnSync("npm", ["diff", ...args], {
+    cwd: pkgDir,
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+    shell: process.platform === "win32",
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  return (result.stdout || "")
+    .split("\n")
+    .filter((l) => !l.startsWith("npm warn"))
+    .join("\n");
+}
+
+/** Prebuilt binaries + their manifest: rebuild noise, judged via the manifest's sourceHash instead. */
+function isNativeArtifactPath(f) {
+  return f === "native-manifest.json" || f.endsWith(".node") || f.startsWith("bin/");
+}
+
+/**
+ * Native packages: a rebuild from identical sources rewrites builtAt and, on toolchains
+ * that are not byte-reproducible (MSVC embeds timestamps), the binaries + their sha256.
+ * That is not a code change. So: any non-artifact file differing => diff. If only
+ * artifacts/manifest differ, compare the manifests ignoring builtAt/gitHead/gitDirty/sha256,
+ * i.e. by version + per-target sourceHash.
+ */
+function nativeHasDiff(pkgDir) {
+  const names = npmDiff(pkgDir, ["--diff-name-only"])
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!names.length) return false;
+  if (names.some((f) => !isNativeArtifactPath(f))) return true;
+  // Binaries changed but the manifest didn't: they were swapped outside the build script.
+  if (!names.includes("native-manifest.json")) return true;
+  const sides = manifestSidesFromDiff(
+    npmDiff(pkgDir, ["--diff-unified=100000", "--", "native-manifest.json"])
+  );
+  if (!sides) return true;
+  try {
+    return manifestFingerprint(JSON.parse(sides.old)) !== manifestFingerprint(JSON.parse(sides.new));
+  } catch {
+    return true;
+  }
+}
+
+/** Rebuild both sides of a single-file unified diff produced with an all-encompassing context. */
+function manifestSidesFromDiff(diff) {
+  const lines = diff.split("\n");
+  const start = lines.findIndex((l) => l.startsWith("@@"));
+  if (start < 0) return null;
+  const oldL = [];
+  const newL = [];
+  for (const l of lines.slice(start + 1)) {
+    if (l.startsWith("@@") || l.startsWith("diff ")) return null; // more than one hunk: be safe
+    if (l.startsWith("\\")) continue; // "\ No newline at end of file"
+    const body = l.slice(1);
+    if (l.startsWith("-")) oldL.push(body);
+    else if (l.startsWith("+")) newL.push(body);
+    else {
+      oldL.push(body);
+      newL.push(body);
+    }
+  }
+  return { old: oldL.join("\n"), new: newL.join("\n") };
+}
+
+/**
+ * Build-relevant identity of a native manifest (mirrors manifestFingerprint() in
+ * computer-native.mjs): drops builtAt, gitHead, gitDirty and the binary sha256s.
+ */
+function manifestFingerprint(manifest) {
+  const targets = {};
+  for (const t of Object.keys(manifest.targets || {}).sort()) {
+    const e = manifest.targets[t] || {};
+    targets[t] = { artifact: e.artifact, sourceHash: e.sourceHash, extra: (e.extra || []).map((x) => x.artifact).sort() };
+  }
+  return JSON.stringify({ package: manifest.package, version: manifest.version, cargoVersion: manifest.cargoVersion, inputs: manifest.inputs, targets });
 }
 
 /** Native (Rust) packages ship prebuilt artifacts tracked by native-manifest.json. */

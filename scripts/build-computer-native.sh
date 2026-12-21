@@ -13,6 +13,10 @@
 #
 # Usage: scripts/build-computer-native.sh [target ...]
 #   targets: darwin-arm64 darwin-x64 linux-x64 linux-arm64 win32-x64 (default: all)
+#
+# Targets whose core + host artifacts are already recorded in the manifests and were built
+# from the current sources/version are skipped (a no-op rebuild would only churn builtAt and,
+# for non-reproducible toolchains like MSVC, the binary checksum). Force with FORCE_NATIVE_BUILD=1.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -68,6 +72,10 @@ windows() {
 }
 
 for t in "${TARGETS[@]}"; do
+  if [ "${FORCE_NATIVE_BUILD:-0}" != "1" ] && $MANIFEST fresh "$t"; then
+    echo "==> $t: up to date (sources unchanged since last recorded build), skipping. FORCE_NATIVE_BUILD=1 to rebuild."
+    continue
+  fi
   echo "==> $t"
   case "$t" in
     darwin-arm64) mac darwin-arm64 aarch64-apple-darwin ;;

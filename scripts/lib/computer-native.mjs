@@ -120,6 +120,49 @@ function git(args) {
   }
 }
 
+function extrasMatch(p, t, entry) {
+  for (const x of p.extraArtifacts ? p.extraArtifacts(t) : []) {
+    const f = join(p.dir, x);
+    const rec = (entry.extra || []).find((e) => e.artifact === x);
+    if (!existsSync(f) || !rec || rec.sha256 !== sha256File(f)) return false;
+  }
+  return true;
+}
+
+/**
+ * True when the recorded artifact(s) for `target` exist, match their recorded sha256,
+ * were built from the current sources and the manifest/Cargo versions match package.json.
+ * Such a target does not need rebuilding (used by build-computer-native.sh to skip it).
+ */
+export function isTargetFresh(pkgKey, target) {
+  const p = PACKAGES[pkgKey];
+  const manifest = readManifest(pkgKey);
+  const pv = packageVersion(pkgKey);
+  if (!manifest || manifest.version !== pv || cargoVersion(pkgKey) !== pv) return false;
+  const entry = manifest.targets?.[target];
+  if (!entry) return false;
+  const full = join(p.dir, p.artifact(target));
+  if (!existsSync(full) || entry.sha256 !== sha256File(full)) return false;
+  if (entry.sourceHash !== sourceHash(pkgKey).hash) return false;
+  return extrasMatch(p, target, entry);
+}
+
+/**
+ * The build-relevant identity of a manifest: everything except per-build noise
+ * (builtAt, gitHead, gitDirty and the binary sha256s, which are not reproducible
+ * on every toolchain, e.g. MSVC embeds timestamps). Two manifests with equal
+ * fingerprints describe artifacts built from the same sources for the same version.
+ */
+export function manifestFingerprint(manifest) {
+  if (!manifest) return null;
+  const targets = {};
+  for (const t of Object.keys(manifest.targets || {}).sort()) {
+    const e = manifest.targets[t] || {};
+    targets[t] = { artifact: e.artifact, sourceHash: e.sourceHash, extra: (e.extra || []).map((x) => x.artifact).sort() };
+  }
+  return JSON.stringify({ package: manifest.package, version: manifest.version, cargoVersion: manifest.cargoVersion, inputs: manifest.inputs, targets });
+}
+
 /** Record (or refresh) manifest entries for the given targets. */
 export function writeManifestEntries(pkgKey, targets) {
   const p = PACKAGES[pkgKey];
@@ -137,9 +180,17 @@ export function writeManifestEntries(pkgKey, targets) {
     const rel = p.artifact(t);
     const full = join(p.dir, rel);
     if (!existsSync(full)) throw new Error(`cannot record ${pkgKey}/${t}: ${rel} does not exist`);
+    const sha = sha256File(full);
+    const old = prev.targets?.[t];
+    // Byte-identical artifact from the same sources: keep the existing entry (and its
+    // builtAt/gitHead) so a no-op rebuild doesn't churn the manifest.
+    if (old && old.sha256 === sha && old.sourceHash === hash && extrasMatch(p, t, old)) {
+      manifest.targets[t] = old;
+      continue;
+    }
     manifest.targets[t] = {
       artifact: rel,
-      sha256: sha256File(full),
+      sha256: sha,
       sourceHash: hash,
       builtAt: new Date().toISOString(),
       gitHead: git("rev-parse HEAD"),
