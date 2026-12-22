@@ -733,10 +733,12 @@ export class KnowhowSimpleClient {
           mint = (async () => {
             const minted = await exchangeAvailablePublicKeyJwt(orgId, baseUrl, identityPath);
             processJwtCache.set(mintKey, minted);
-            // Persisting is best-effort: with a locked vault and no TTY (unattended workers) the identity itself is
-            // the durable credential, so the renewed token stays in memory (processJwtCache) only.
+            // Persisting is best-effort and NEVER prompts: this runs in the background (e.g. model loading while
+            // `knowhow login` waits for the browser), so a passphrase prompt here would collide with the foreground
+            // UI and use up the user's tries. With a locked vault the identity itself is the durable credential,
+            // so the renewed token stays in memory (processJwtCache) only.
             try {
-              await storeJwt(minted, baseUrl);
+              await storeJwt(minted, baseUrl, { prompt: false });
             } catch {
               // keep the token in memory only
             }

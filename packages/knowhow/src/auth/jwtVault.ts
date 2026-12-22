@@ -99,18 +99,33 @@ export function readVaultRefSync(ref: string, what = "login token"): string {
 }
 
 /** Write a vault ref (prompts for the passphrase when the group is locked / new). */
-export async function writeVaultRef(ref: string, value: string): Promise<void> {
+export async function writeVaultRef(ref: string, value: string, options: VaultWriteOptions = {}): Promise<void> {
   const parsed = parseVaultRef(ref);
   if (!parsed) throw new Error(`Not a vault reference: ${ref}`);
-  await writeVaultEntries(parsed.group, { [parsed.name]: value });
+  await writeVaultEntries(parsed.group, { [parsed.name]: value }, options);
+}
+
+export interface VaultWriteOptions {
+  /**
+   * false: never prompt (no passphrase, no new group). Throws VaultLockedError unless the group already exists and is
+   * unlocked in this process / session. For background writes (e.g. a renewed token) that must not grab the terminal.
+   */
+  prompt?: boolean;
 }
 
 /**
  * Set (string) or delete (undefined) several entries of one group in a single read-modify-write.
  * Creates the `knowhow` group on first use, like writeVaultRef.
  */
-export async function writeVaultEntries(group: string, entries: Record<string, string | undefined>): Promise<void> {
+export async function writeVaultEntries(
+  group: string,
+  entries: Record<string, string | undefined>,
+  options: VaultWriteOptions = {}
+): Promise<void> {
   const vault = getJwtVault();
+  if (options.prompt === false && (!vault.hasGroup(group) || !vault.readGroupIfUnlocked(group))) {
+    throw new VaultLockedError(group, "secret");
+  }
   if (group === KNOWHOW_SECRET_GROUP && !vault.hasGroup(group)) {
     // First vault use: create the group with the keychain passphrase source (like the user's other groups).
     // Lazy require: sessionUnlock imports this module.

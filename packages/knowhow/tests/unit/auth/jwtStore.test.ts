@@ -92,6 +92,28 @@ describe("vault-backed JWT storage", () => {
     for (const f of files) expect(fs.readFileSync(f, "utf8")).not.toContain("super-secret-token-value");
   });
 
+  it("never prompts for a background ({ prompt: false }) write when the group is locked or missing", async () => {
+    const getPassphrase = jest.fn(async () => "test-passphrase");
+    setJwtVaultForTests(new VaultProvider({ dir: path.join(workDir, "secrets"), getPassphrase }));
+    // Missing group: no "New passphrase" prompt, no group created.
+    await expect(storeJwtForApi("bg-token", PROD, undefined, { prompt: false })).rejects.toThrow(VaultLockedError);
+    expect(getPassphrase).not.toHaveBeenCalled();
+
+    await storeJwtForApi("fg-token", PROD); // foreground write creates the group (prompts)
+    // Fresh process view: the group exists but is locked.
+    delete process.env.KNOWHOW_SECRETS_SESSION;
+    const locked = jest.fn(async () => "test-passphrase");
+    setJwtVaultForTests(new VaultProvider({ dir: path.join(workDir, "secrets"), getPassphrase: locked }));
+    await expect(storeJwtForApi("bg-token", PROD, undefined, { prompt: false })).rejects.toThrow(VaultLockedError);
+    expect(locked).not.toHaveBeenCalled();
+  });
+
+  it("writes in the background ({ prompt: false }) when the group is already unlocked", async () => {
+    await storeJwtForApi("fg-token", PROD);
+    await storeJwtForApi("bg-token", PROD, undefined, { prompt: false });
+    expect(loadJwtForApiSync(PROD)).toBe("bg-token");
+  });
+
   it("returns an empty token when nothing is stored yet", async () => {
     expect(loadJwtForApiSync("https://api.dev.knowhow.tyvm.ai")).toBe("");
     expect(await loadJwtFromRef("vault://knowhow/JWT_DEV")).toBe("");

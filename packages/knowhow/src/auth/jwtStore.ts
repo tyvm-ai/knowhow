@@ -17,6 +17,7 @@ import {
   parseVaultRef,
   getJwtVault,
   jwtRefForRemoteName,
+  VaultWriteOptions,
 } from "./jwtVault";
 
 /**
@@ -199,10 +200,15 @@ export async function loadJwtFromRef(ref: string): Promise<string> {
  * Without an explicit ref the entry is chosen by the token's OWN org claim, so logging in to another org (here or
  * in another project sharing the global vault) never overwrites this org's token.
  */
-export async function storeJwtForApi(jwt: string, apiUrl: string, ref?: string): Promise<string> {
+export async function storeJwtForApi(
+  jwt: string,
+  apiUrl: string,
+  ref?: string,
+  options: VaultWriteOptions = {}
+): Promise<string> {
   const clean = sanitizeJwt(jwt);
   const target = ref ?? jwtRefForApi(apiUrl, jwtOrgClaim(clean));
-  await writeVaultRef(target, clean);
+  await writeVaultRef(target, clean, options);
   lastStoredRefs.set(normalizeApiKey(apiUrl), target);
   return target;
 }

@@ -2,6 +2,7 @@ import os from "os";
 import http from "../utils/http";
 import { getCliUserAgent } from "./browserLogin";
 import { storeJwtForApi } from "./jwtStore";
+import type { VaultWriteOptions } from "./jwtVault";
 import {
   getDefaultPrivateKeyPath,
   keyPairExists,
@@ -157,6 +158,10 @@ export async function registerPublicKey(
   );
 }
 
-export async function storeJwt(jwt: string, apiUrl: string = DEFAULT_API_URL): Promise<void> {
-  await storeJwtForApi(jwt, apiUrl);
+export async function storeJwt(
+  jwt: string,
+  apiUrl: string = DEFAULT_API_URL,
+  options?: VaultWriteOptions
+): Promise<void> {
+  await storeJwtForApi(jwt, apiUrl, undefined, options);
 }
